@@ -68,7 +68,9 @@ export function readCondFormats(ws: ExcelJS.Worksheet): CfRule[] {
       const f = (rule.formulae as unknown[] | undefined) ?? [];
       const base = { ref: cf.ref, raw: rule };
       const type = rule.type as string;
-      if (type === "cellIs" && OPS_REV[String(rule.operator)]) {
+      // Toán hạng là công thức/tham chiếu (không phải số hay chuỗi trong ngoặc kép) → giữ nguyên dạng gốc để không biến thành chuỗi hằng.
+      const formulaOperand = f.some((x) => typeof x !== "number" && !/^\s*"[\s\S]*"\s*$/.test(String(x ?? "")) && !Number.isFinite(Number(String(x ?? "").trim())));
+      if (type === "cellIs" && OPS_REV[String(rule.operator)] && !formulaOperand) {
         out.push({ ...base, kind: OPS_REV[String(rule.operator)], values: f.map(num), ...fmt });
       } else if (type === "expression" && f.length === 1) {
         const m = /^COUNTIF\(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?,\s*\$?[A-Z]+\$?\d+\)\s*([>=]+)\s*1$/i.exec(String(f[0]).replace(/^=/, ""));

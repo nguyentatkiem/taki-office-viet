@@ -99,6 +99,16 @@ function readValue(cell: ExcelCell): Pick<CellModel, "v" | "t" | "f" | "cached">
   }
 }
 
+/** Drawing có đối tượng sẽ mất khi lưu: hình vẽ/nhóm/đường nối, khung đồ họa không phải biểu đồ, nội dung thay thế (mc:). */
+export function drawingAtRisk(xml: string): boolean {
+  for (const m of xml.matchAll(/<xdr:(twoCellAnchor|oneCellAnchor|absoluteAnchor)\b[\s\S]*?<\/xdr:\1>/g)) {
+    const a = m[0];
+    if (/<xdr:(sp|grpSp|cxnSp|contentPart)\b/.test(a) || /<mc:AlternateContent\b/.test(a)) return true;
+    if (/<xdr:graphicFrame\b/.test(a) && !/<(?:\w+:)?chart\b[^>]*\br:id=/.test(a)) return true;
+  }
+  return /<mc:AlternateContent\b/.test(xml.replace(/<xdr:(twoCellAnchor|oneCellAnchor|absoluteAnchor)\b[\s\S]*?<\/xdr:\1>/g, ""));
+}
+
 async function inspectParts(bytes: Uint8Array): Promise<string[]> {
   const warnings: string[] = [];
   try {
@@ -108,7 +118,9 @@ async function inspectParts(bytes: Uint8Array): Promise<string[]> {
     if (names.some((n) => n.startsWith("xl/pivotTables/") || n.startsWith("xl/pivotCache/"))) warnings.push("pivotsMayBeLost");
     if (names.some((n) => n.startsWith("xl/externalLinks/"))) warnings.push("externalLinks");
     if (names.some((n) => /vbaProject\.bin$/i.test(n))) warnings.push("macrosDropped");
-    if (names.some((n) => n.startsWith("xl/drawings/") && n.endsWith(".xml") && !n.includes("_rels"))) warnings.push("drawingsMayBeLost");
+    // Chỉ cảnh báo khi drawing có thứ ExcelJS/TAKI không giữ được (hình vẽ, nhóm, đường nối, khung không phải biểu đồ).
+    const drawingXml = await Promise.all(names.filter((n) => /^xl\/drawings\/[^/]+\.xml$/.test(n)).slice(0, 50).map((n) => zip.file(n)!.async("string")));
+    if (drawingXml.some(drawingAtRisk)) warnings.push("drawingsMayBeLost");
     if (names.some((n) => n.startsWith("xl/slicers/") || n.startsWith("xl/timelines/"))) warnings.push("slicersMayBeLost");
     const sheetXml = await Promise.all(names.filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).slice(0, 50).map((n) => zip.file(n)!.async("string")));
     if (sheetXml.some((x) => x.includes("<conditionalFormatting"))) warnings.push("conditionalFormatsMayChange");
@@ -208,9 +220,34 @@ async function readFilterColumns(zip: JSZip, sheetPath: string): Promise<Record<
   return out;
 }
 
+/**
+ * Phần xl/drawings/*.xml không phải drawing của sheet (vd. c:userShapes của biểu đồ) làm ExcelJS lỗi khi có rels.
+ * Bỏ chúng khỏi bản đưa cho ExcelJS; biểu đồ (kèm userShapes) được đọc/ghi riêng từ gói gốc.
+ */
+async function withoutChartDrawings(bytes: Uint8Array): Promise<Uint8Array> {
+  let zip: JSZip;
+  try {
+    zip = await JSZip.loadAsync(bytes);
+  } catch {
+    return bytes;
+  }
+  const names = Object.keys(zip.files).filter((n) => /^xl\/drawings\/[^/]+\.xml$/.test(n));
+  let changed = false;
+  for (const n of names) {
+    const head = (await zip.file(n)!.async("string")).slice(0, 600);
+    if (/<(?:\w+:)?userShapes\b/.test(head) || !/<(?:\w+:)?wsDr\b/.test(head)) {
+      zip.remove(n);
+      zip.remove(n.replace(/([^/]+)$/, "_rels/$1.rels"));
+      changed = true;
+    }
+  }
+  return changed ? new Uint8Array(await zip.generateAsync({ type: "uint8array" })) : bytes;
+}
+
 export async function loadXlsx(bytes: Uint8Array): Promise<LoadResult> {
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+  const forExcelJs = await withoutChartDrawings(bytes);
+  await wb.xlsx.load(forExcelJs.buffer.slice(forExcelJs.byteOffset, forExcelJs.byteOffset + forExcelJs.byteLength) as ArrayBuffer);
   const warnings = await inspectParts(bytes);
   const sheets = wb.worksheets.map(sheetFromWorksheet);
   if (!sheets.length) sheets.push(newSheet("Trang tính 1"));

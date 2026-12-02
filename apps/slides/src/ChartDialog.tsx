@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { ChartModel, ChartType } from "@taki/pptx-engine";
+import { parseNumber } from "@taki/vn-tools";
 import { ChartView } from "./chart";
 
 const TYPES: [ChartType, string][] = [
@@ -9,19 +10,23 @@ const TYPES: [ChartType, string][] = [
   ["pie", "Tròn"],
 ];
 
-function parseNum(v: string): number | null {
-  const t = v.trim().replace(/\s/g, "");
-  if (!t) return null;
-  // Hỗ trợ kiểu Việt Nam "1.234,5" lẫn "1234.5"
-  const norm = /,\d{1,}$/.test(t) ? t.replace(/\./g, "").replace(",", ".") : t.replace(/,/g, "");
-  const n = Number(norm);
-  return Number.isFinite(n) ? n : null;
+/** Số nhập tay: kiểu Việt trước (1.234,5), kiểu Anh (1234.5) khi kiểu Việt không đọc được. */
+export function parseNum(v: string): number | null {
+  if (!v.trim()) return null;
+  const vi = parseNumber(v, "vi");
+  if (vi.ok) return vi.value;
+  const en = parseNumber(v, "en");
+  return en.ok ? en.value : null;
+}
+/** Hiện số theo kiểu Việt, không phân nhóm (đọc lại bằng parseNum không đổi giá trị). */
+export function showNum(n: number): string {
+  return n.toLocaleString("vi-VN", { useGrouping: false, maximumFractionDigits: 15 });
 }
 
 /** Hộp thoại dữ liệu biểu đồ: loại, tiêu đề, lưới danh mục × chuỗi (PPT-06). */
 export function ChartDialog({ initial, title, onOk, onCancel }: { initial: ChartModel; title: string; onOk: (m: ChartModel) => void; onCancel: () => void }) {
   const [m, setM] = useState<ChartModel>(() => structuredClone(initial));
-  const [cells, setCells] = useState<string[][]>(() => initial.categories.map((_, r) => initial.series.map((s) => (s.values[r] ?? "") === "" ? "" : String(s.values[r] ?? ""))));
+  const [cells, setCells] = useState<string[][]>(() => initial.categories.map((_, r) => initial.series.map((s) => typeof s.values[r] === "number" ? showNum(s.values[r] as number) : "")));
 
   const model = (): ChartModel => ({
     ...m,

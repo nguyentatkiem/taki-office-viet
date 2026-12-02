@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Button, Field, Modal } from "@taki/ui";
+import { formatDateVN, parseDate, parseNumber } from "@taki/vn-tools";
 import {
   CF_LABEL,
   DV_LABEL,
@@ -127,19 +128,24 @@ export function ValidationDialog({ range, current, onClose, onApply }: { range: 
   const [ref, setRef] = useState(current?.ref ?? rangeA1(range));
   const [type, setType] = useState<DvRule["type"]>(current?.type && current.type !== "custom" ? current.type : "list");
   const [op, setOp] = useState<NonNullable<DvRule["operator"]>>(current?.operator ?? "between");
-  const [a, setA] = useState(current ? String(current.formulae[0] ?? "").replace(/^"|"$/g, "") : "");
-  const [b, setB] = useState(current ? String(current.formulae[1] ?? "") : "");
+  // Ngày trong quy tắc gốc là Date → hiện dd/mm/yyyy (String(Date) không đọc lại được).
+  const show = (v: unknown) => (v instanceof Date ? formatDateVN(v) : String(v ?? ""));
+  const [a, setA] = useState(current ? show(current.formulae[0]).replace(/^"|"$/g, "") : "");
+  const [b, setB] = useState(current ? show(current.formulae[1]) : "");
   const [error, setError] = useState(current?.error ?? "");
   const [blank, setBlank] = useState(current?.allowBlank ?? true);
   const two = op === "between" || op === "notBetween";
   const refOk = ref.split(/\s+/).every((p) => !!parseRangeA1(p.replace(/\$/g, "")));
   const parseVal = (s: string): string | number | Date => {
     if (type === "date") {
-      const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s.trim());
-      if (m) return new Date(Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1])));
+      const d = parseDate(s, "dmy");
+      if (d.ok) return d.value;
     }
-    const n = Number(s.replace(",", "."));
-    return Number.isFinite(n) && s.trim() !== "" ? n : s;
+    // Số kiểu Việt (1.234,5) trước; kiểu Anh (1234.5) khi kiểu Việt không đọc được.
+    const n = parseNumber(s, "vi");
+    if (n.ok) return n.value;
+    const e = parseNumber(s, "en");
+    return e.ok ? e.value : s.trim();
   };
   const listFormula = () => {
     const t = a.trim();

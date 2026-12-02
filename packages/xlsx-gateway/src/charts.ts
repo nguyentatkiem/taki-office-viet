@@ -1,6 +1,6 @@
 import JSZip from "jszip";
 import { formatValue } from "./format";
-import { colName, key, parseRangeA1, type CellModel, type ChartModel, type ChartSeriesCache, type ChartType, type Range, type SheetModel, type WorkbookModel } from "./model";
+import { colName, key, parseRangeA1, quoteSheet, type CellModel, type ChartModel, type ChartSrcPart, type ChartSeriesCache, type ChartType, type Range, type SheetModel, type WorkbookModel } from "./model";
 
 /* =====================================================================
  * Biểu đồ (XLS-07): dữ liệu từ vùng nguồn, vẽ SVG, đọc/ghi DrawingML.
@@ -26,9 +26,6 @@ export function newChartId(): string {
 
 /* ---------- Vùng nguồn ---------- */
 
-export function quoteSheet(name: string): string {
-  return /^[A-Za-z_][A-Za-z0-9_.]*$/.test(name) ? name : `'${name.replace(/'/g, "''")}'`;
-}
 
 /** "'Doanh thu'!$A$1:$D$5" → { sheet, range }. Không có tên sheet → sheet mặc định. */
 export function parseSourceRef(source: string, defaultSheet: string): { sheet: string; range: Range } | null {
@@ -673,9 +670,12 @@ export async function readCharts(bytes: Uint8Array): Promise<{ bySheet: Map<stri
     return { bySheet, externalLinks };
   }
   const ct = (await zip.file("[Content_Types].xml")?.async("string")) ?? "";
-  const ctOf = (p: string) => {
+  const ctOf = (p: string, xml = true) => {
     const m = new RegExp(`<Override[^>]*PartName="/${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*ContentType="([^"]+)"`).exec(ct) ?? new RegExp(`<Override[^>]*ContentType="([^"]+)"[^>]*PartName="/${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`).exec(ct);
-    return m?.[1] ?? "application/xml";
+    if (m) return m[1];
+    const ext = p.slice(p.lastIndexOf(".") + 1).toLowerCase();
+    const d = new RegExp(`<Default[^>]*Extension="${ext}"[^>]*ContentType="([^"]+)"`, "i").exec(ct) ?? new RegExp(`<Default[^>]*ContentType="([^"]+)"[^>]*Extension="${ext}"`, "i").exec(ct);
+    return d?.[1] ?? (xml ? "application/xml" : "application/octet-stream");
   };
   // Liên kết ngoài
   for (const name of Object.keys(zip.files).filter((n) => /^xl\/externalLinks\/_rels\/.+\.rels$/.test(n))) {
@@ -705,15 +705,34 @@ export async function readCharts(bytes: Uint8Array): Promise<{ bySheet: Map<stri
         const cRels = parseRels(await zip.file(relsPath(cPath))?.async("string"));
         const srcParts: NonNullable<ChartModel["srcParts"]> = [];
         let portable = true;
+        const readPart = async (from: string, r: Rel, depth: number): Promise<ChartSrcPart | null> => {
+          const p = resolvePath(from, r.target);
+          const f = zip.file(p);
+          if (!f) return null;
+          const xml = /\.xml$/i.test(p);
+          const part: ChartSrcPart = { rel: r.id, type: r.type, target: p.slice(p.lastIndexOf("/") + 1), data: await f.async(xml ? "string" : "base64"), b64: xml ? undefined : true, contentType: ctOf(p, xml) };
+          // Quan hệ của phần phụ (userShapes → ảnh…): chép kèm một cấp; sâu hơn thì coi là không mang theo được.
+          const sub = parseRels(await zip.file(relsPath(p))?.async("string")).filter((x) => x.mode !== "External");
+          if (sub.length) {
+            if (depth > 0) return null;
+            const nested: ChartSrcPart[] = [];
+            for (const x of sub) {
+              const n = await readPart(p, x, depth + 1);
+              if (!n) return null;
+              nested.push(n);
+            }
+            part.nested = nested;
+          }
+          return part;
+        };
         for (const cr of cRels) {
           if (cr.mode === "External") continue;
-          const p = resolvePath(cPath, cr.target);
-          const f = zip.file(p);
-          if (!f || !/\.xml$/i.test(p)) {
+          const part = await readPart(cPath, cr, 0);
+          if (!part) {
             portable = false;
             continue;
           }
-          srcParts.push({ rel: cr.id, type: cr.type, target: p.slice(p.lastIndexOf("/") + 1), data: await f.async("string"), contentType: ctOf(p) });
+          srcParts.push(part);
         }
         charts.push({
           id: newChartId(),
@@ -756,9 +775,17 @@ function insertDrawingEl(sheetXml: string, rid: string): string {
   let xml = sheetXml;
   if (!/xmlns:r="/.test(xml.slice(0, 2000))) xml = xml.replace(/<worksheet\b/, '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"');
   const el = `<drawing r:id="${rid}"/>`;
-  for (const t of ["<legacyDrawing", "<legacyDrawingHF", "<drawingHF", "<picture", "<oleObjects", "<controls", "<webPublishItems", "<tableParts", "<extLst"]) {
-    const i = xml.indexOf(t);
-    if (i >= 0) return xml.slice(0, i) + el + xml.slice(i);
+  // Chỉ xét phần tử con trực tiếp của <worksheet> (extLst lồng trong conditionalFormatting/dataBar không tính).
+  const after = new Set(["legacyDrawing", "legacyDrawingHF", "drawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"]);
+  let depth = 0;
+  for (const m of xml.matchAll(/<(\/?)([\w:]+)[^>]*?(\/?)>/g)) {
+    if (m[2].startsWith("?") || m[0].startsWith("<?") || m[0].startsWith("<!")) continue;
+    if (m[1]) {
+      depth--;
+      continue;
+    }
+    if (depth === 1 && after.has(m[2].replace(/^\w+:/, ""))) return xml.slice(0, m.index) + el + xml.slice(m.index);
+    if (!m[3]) depth++;
   }
   return xml.replace("</worksheet>", `${el}</worksheet>`);
 }
@@ -808,20 +835,25 @@ export async function injectCharts(bytes: Uint8Array, model: WorkbookModel): Pro
       chartNo += 1;
       const cPath = `xl/charts/chart${chartNo}.xml`;
       const keep = !!chart.srcXml && !chart.dirty;
-      zip.file(cPath, keep ? chart.srcXml! : chartXml(chart, model, sheet));
+      zip.file(cPath, keep ? refreshChartCaches(chart.srcXml!, model, sheet.name) : chartXml(chart, model, sheet));
       ct = addOverride(ct, cPath, CT_CHART);
       if (keep && chart.srcParts?.length) {
-        const cRels: Rel[] = [];
-        for (const p of chart.srcParts) {
-          partNo += 1;
-          const ext = p.target.includes(".") ? p.target.slice(p.target.lastIndexOf(".")) : ".xml";
-          const base = p.target.replace(/\d*\.[^.]+$/, "") || "part";
-          const name = `${base}${chartNo}_${partNo}${ext}`;
-          zip.file(`xl/charts/${name}`, p.data);
-          ct = addOverride(ct, `xl/charts/${name}`, p.contentType || "application/xml");
-          cRels.push({ id: p.rel, type: p.type, target: name });
-        }
-        zip.file(relsPath(cPath), relsXml(cRels));
+        // Mọi phần phụ đặt cạnh biểu đồ (xl/charts/) với tên mới; quan hệ lồng (userShapes → ảnh) ghi kèm.
+        const writeParts = (owner: string, parts: ChartSrcPart[]) => {
+          const rels: Rel[] = [];
+          for (const p of parts) {
+            partNo += 1;
+            const ext = p.target.includes(".") ? p.target.slice(p.target.lastIndexOf(".")) : ".xml";
+            const base = p.target.replace(/\d*\.[^.]+$/, "") || "part";
+            const name = `${base}${chartNo}_${partNo}${ext}`;
+            zip.file(`xl/charts/${name}`, p.data, p.b64 ? { base64: true } : undefined);
+            ct = addOverride(ct, `xl/charts/${name}`, p.contentType || "application/xml");
+            rels.push({ id: p.rel, type: p.type, target: name });
+            if (p.nested?.length) writeParts(`xl/charts/${name}`, p.nested);
+          }
+          zip.file(relsPath(owner), relsXml(rels));
+        };
+        writeParts(cPath, chart.srcParts);
       }
       const rid = nextRid(dRels);
       dRels.push({ id: rid, type: REL_CHART, target: `../charts/chart${chartNo}.xml` });
@@ -839,6 +871,44 @@ export async function injectCharts(bytes: Uint8Array, model: WorkbookModel): Pro
   }
   zip.file("[Content_Types].xml", ct);
   return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}
+
+/**
+ * Biểu đồ gốc không sửa nhưng ô nguồn đã đổi: cập nhật giá trị đệm (c:numCache/c:strCache) tại chỗ,
+ * phần còn lại của XML giữ nguyên. Tham chiếu không giải được (đa vùng, sheet không có) → để nguyên.
+ */
+export function refreshChartCaches(xml: string, model: WorkbookModel, defaultSheet: string): string {
+  return xml.replace(/<c:(numRef|strRef)>\s*<c:f>([\s\S]*?)<\/c:f>\s*<c:(numCache|strCache)>([\s\S]*?)<\/c:\3>/g, (whole, kind: string, fRaw: string, cacheTag: string, cache: string) => {
+    const ref = parseSourceRef(unesc(fRaw).replace(/^\(|\)$/g, ""), defaultSheet);
+    if (!ref) return whole;
+    const sh = model.sheets.find((x) => x.name.toLowerCase() === ref.sheet.toLowerCase());
+    if (!sh) return whole;
+    const cells: (CellModel | undefined)[] = [];
+    for (let r = ref.range.r1; r <= ref.range.r2; r++) for (let c = ref.range.c1; c <= ref.range.c2; c++) cells.push(sh.cells.get(key(r, c)));
+    const old = new Map<number, string>();
+    for (const m of cache.matchAll(/<c:pt idx="(\d+)"[^>]*>\s*<c:v>([\s\S]*?)<\/c:v>\s*<\/c:pt>/g)) old.set(Number(m[1]), unesc(m[2]));
+    const next = new Map<number, string>();
+    cells.forEach((cell, i) => {
+      if (kind === "numRef") {
+        const n = cellNum(cell);
+        if (n !== null) next.set(i, String(n));
+      } else {
+        const t = cellText(cell);
+        if (t !== "") next.set(i, t);
+      }
+    });
+    const ptCount = Number(/<c:ptCount val="(\d+)"/.exec(cache)?.[1] ?? NaN);
+    const same = ptCount === cells.length && old.size === next.size && [...next].every(([i, v]) => {
+      const o = old.get(i);
+      return o !== undefined && (kind === "numRef" ? Number(o) === Number(v) : o === v);
+    });
+    if (same) return whole;
+    const fmt = /<c:formatCode>[\s\S]*?<\/c:formatCode>/.exec(cache)?.[0] ?? "";
+    const ext = /<c:extLst>[\s\S]*<\/c:extLst>/.exec(cache)?.[0] ?? "";
+    const pts = [...next].map(([i, v]) => `<c:pt idx="${i}"><c:v>${xmlEsc(v)}</c:v></c:pt>`).join("");
+    const head = whole.slice(0, whole.indexOf(`<c:${cacheTag}>`));
+    return `${head}<c:${cacheTag}>${fmt}<c:ptCount val="${cells.length}"/>${pts}${ext}</c:${cacheTag}>`;
+  });
 }
 
 /** Áp phép biến đổi lên mọi tham chiếu c:f trong XML biểu đồ gốc (dời hàng/cột, đổi tên sheet). */

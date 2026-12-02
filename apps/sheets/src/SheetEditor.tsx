@@ -55,6 +55,7 @@ import {
   precedents,
   removeDuplicates,
   ruleAt,
+  subtractRef,
   setDefinedName,
   textToColumns,
   trimNormalize,
@@ -278,6 +279,8 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
     if (fn() === false) return;
     const after = snapWorkbook(modelRef.current);
     push({ kind: "wb", label, before, after });
+    // Bộ lọc theo chỉ số sheet: đọc lại từ model (thêm/xóa/di chuyển sheet làm lệch chỉ số) mà không ghi ngược.
+    loadFilters(modelRef.current);
     afterMutation();
   };
   const doUndo = () => {
@@ -368,9 +371,10 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
     pickStart.current = null;
   };
 
-  const commitEdit = (move?: { dr: number; dc: number }) => {
+  /** Ghi ô đang sửa; trả false khi giá trị bị xác thực dữ liệu từ chối (ô vẫn ở chế độ sửa). */
+  const commitEdit = (move?: { dr: number; dc: number }): boolean => {
     const e = editing;
-    if (!e) return;
+    if (!e) return true;
     setEditing(null);
     pickStart.current = null;
     const k = key(e.r, e.c);
@@ -388,7 +392,7 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
       if (err) {
         host.notify(`${rule?.errorTitle ? `${rule.errorTitle}: ` : ""}${err}`, "error");
         setEditing(e);
-        return;
+        return false;
       }
       commitCells(`Sửa ${a1(e.r, e.c)}`, [{ sheet: si, k, before, after }]);
     }
@@ -397,6 +401,7 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
       select(single(nr, Math.max(0, e.c + move.dc)));
     }
     requestAnimationFrame(() => sinkRef.current?.focus());
+    return true;
   };
   const cancelEdit = () => {
     setEditing(null);
@@ -720,8 +725,15 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
   /* ---------- Sheet ---------- */
   const visibleSheets = model.sheets.map((s, i) => ({ s, i })).filter((x) => x.s.state === "visible");
   const switchSheet = (i: number) => {
-    if (editing) commitEdit();
+    if (i === si) return;
+    // Giá trị đang sửa bị xác thực từ chối → ở lại sheet hiện tại (không để ô sửa dở "trôi" sang sheet khác).
+    if (editing && !commitEdit()) return;
     modelRef.current.activeSheet = i;
+    // Trạng thái gắn với sheet cũ: biểu đồ đang chọn, menu lọc/danh sách, menu ngữ cảnh.
+    setSelChart(null);
+    setFilterMenu(null);
+    setDvMenu(null);
+    setCtx(null);
     setSel(single(0, 0));
     setScrollTarget((t) => ({ r: 0, c: 0, n: (t?.n ?? 0) + 1 }));
     bump();
@@ -756,7 +768,6 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
       const nextVisible = m.sheets.findIndex((s, j) => j >= Math.min(i, m.sheets.length - 1) && s.state === "visible");
       m.activeSheet = nextVisible >= 0 ? nextVisible : m.sheets.findIndex((s) => s.state === "visible");
     });
-    setFilters({});
   };
   const moveSheet = (i: number, dir: -1 | 1) => {
     if (doc.readOnly) return;
@@ -768,7 +779,6 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
       m.sheets.splice(j, 0, s);
       m.activeSheet = j;
     });
-    setFilters({});
   };
   const hideSheet = (i: number) => {
     if (doc.readOnly) return;
@@ -1780,16 +1790,15 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
           onClose={() => setDialog(null)}
           onApply={(rule, ref) => {
             setDialog(null);
-            const target = parseRangeA1(ref.replace(/\$/g, ""));
-            if (!target) return host.notify(`Vùng “${ref}” không hợp lệ.`, "error");
+            // Vùng có thể gồm nhiều khối cách nhau bởi khoảng trắng (sqref gốc của quy tắc).
+            const parts = ref.split(/\s+/).filter(Boolean).map((p) => parseRangeA1(p.replace(/\$/g, "")));
+            if (!parts.length || parts.some((p) => !p)) return host.notify(`Vùng “${ref}” không hợp lệ.`, "error");
+            const targets = parts as Range[];
             structural(rule ? "Xác thực dữ liệu" : "Xóa xác thực dữ liệu", () => {
               const sh = modelRef.current.sheets[si];
-              const inside = (r: string) => {
-                const g = parseRangeA1(r.replace(/\$/g, ""));
-                return !!g && g.r1 >= target.r1 && g.r2 <= target.r2 && g.c1 >= target.c1 && g.c2 <= target.c2;
-              };
-              const rest = (sh.validations ?? []).filter((v) => !v.ref.split(/\s+/).every(inside));
-              sh.validations = rule ? [...rest, { ...rule, ref: rangeA1(target) }] : rest;
+              // Quy tắc cũ giao một phần với vùng: cắt bỏ phần giao (không để hai quy tắc chồng lên cùng ô).
+              const rest = (sh.validations ?? []).map((v) => ({ ...v, ref: targets.reduce((acc, t) => (acc ? subtractRef(acc, t) : acc), v.ref) })).filter((v) => v.ref);
+              sh.validations = rule ? [...rest, { ...rule, ref: targets.map((t) => rangeA1(t)).join(" ") }] : rest;
               sh.dvChanged = true;
             });
           }}

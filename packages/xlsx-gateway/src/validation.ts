@@ -173,3 +173,23 @@ export function validateCell(rule: DvRule, cell: CellModel | undefined, model: W
     }
   }
 }
+
+/** Trừ vùng `cut` khỏi danh sách vùng (sqref, cách nhau bởi khoảng trắng); trả sqref còn lại ("" nếu hết). */
+export function subtractRef(ref: string, cut: Range): string {
+  const out: Range[] = [];
+  for (const part of ref.split(/\s+/).filter(Boolean)) {
+    const g = parseRangeA1(part.replace(/\$/g, ""));
+    if (!g) continue;
+    if (g.r2 < cut.r1 || g.r1 > cut.r2 || g.c2 < cut.c1 || g.c1 > cut.c2) {
+      out.push(g);
+      continue;
+    }
+    // Tách phần không giao thành tối đa 4 hình chữ nhật: trên, dưới, trái, phải.
+    if (g.r1 < cut.r1) out.push({ ...g, r2: cut.r1 - 1 });
+    if (g.r2 > cut.r2) out.push({ ...g, r1: cut.r2 + 1 });
+    const r1 = Math.max(g.r1, cut.r1), r2 = Math.min(g.r2, cut.r2);
+    if (g.c1 < cut.c1) out.push({ r1, r2, c1: g.c1, c2: cut.c1 - 1 });
+    if (g.c2 > cut.c2) out.push({ r1, r2, c1: cut.c2 + 1, c2: g.c2 });
+  }
+  return out.map((r) => rangeA1(r)).join(" ");
+}

@@ -20,7 +20,7 @@ describe("P1 slides UI ops", () => {
     const s = resizeDeck(d, SLIDE_SIZES["4:3"], "scale");
     expect(s.sizeMode).toBe("scale");
     expect(s.slides[0].shapes[0].x).toBe(Math.round(11000000 * 0.75));
-    expect(s.slides[0].shapes[1].x).toBe(0); // không sửa được → giữ nguyên
+    expect(s.slides[0].shapes[1].w).toBe(Math.round(1000000 * 0.75)); // không sửa được (nhóm…) cũng co giãn, khi lưu đổi xfrm ngoài
     expect(overflowingShapes(s, SLIDE_SIZES["4:3"])).toBe(0);
     const k = resizeDeck(d, SLIDE_SIZES["4:3"], "keep");
     expect(k.slides[0].shapes[0].x).toBe(11000000);

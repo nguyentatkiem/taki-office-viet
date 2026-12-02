@@ -1,6 +1,6 @@
 import { offsetFormula, renameSheetInFormula, shiftFormula, shiftSpan } from "./formula";
-import { cloneChart, transformChartXmlRefs } from "./charts";
-import { key, parseKey, parseRangeA1, rangeA1, type CellModel, type Range, type SheetModel, type WorkbookModel } from "./model";
+import { cloneChart, newChartId, transformChartXmlRefs } from "./charts";
+import { cloneCell, key, parseKey, parseRangeA1, rangeA1, type CellModel, type Range, type SheetModel, type WorkbookModel } from "./model";
 
 /** So sánh kiểu Excel: số < chuỗi < logic; ô trống luôn cuối. Chuỗi so theo vi. */
 const collator = new Intl.Collator("vi", { sensitivity: "base", numeric: true });
@@ -68,8 +68,53 @@ function shiftAllFormulas(model: WorkbookModel, target: SheetModel, kind: "rows"
       if (ch.srcXml) ch.srcXml = transformChartXmlRefs(ch.srcXml, (ref) => shiftFormula(ref, { ...opts, formulaSheet: "" }));
     }
   }
+  // Công thức trong định dạng có điều kiện / xác thực dữ liệu (ở mọi sheet).
+  for (const s of model.sheets) mapRuleFormulas(s, (f) => shiftFormula(f, { formulaSheet: s.name, targetSheet: target.name, kind, at, delta }));
   // Tên định nghĩa luôn có tiền tố sheet → dời như tham chiếu tuyệt đối (ExcelJS cũng dời khi ghi).
   if (model.names) for (const [n, ref] of Object.entries(model.names)) model.names[n] = shiftFormula(ref, { formulaSheet: "", targetSheet: target.name, kind, at, delta });
+}
+
+/** Áp phép biến đổi lên công thức của quy tắc CF (gốc) và DV; chỉ thay mảng/đối tượng khi có đổi (không sửa ảnh chụp hoàn tác). */
+function mapRuleFormulas(sheet: SheetModel, fn: (f: string) => string) {
+  const mapList = <T,>(list: T[]): T[] | null => {
+    let changed = false;
+    const out = list.map((x) => {
+      if (typeof x !== "string") return x;
+      const eq = x.startsWith("=");
+      const next = (eq ? "=" : "") + fn(eq ? x.slice(1) : x);
+      if (next !== x) changed = true;
+      return next as unknown as T;
+    });
+    return changed ? out : null;
+  };
+  if (sheet.condFormats?.length) {
+    let changed = false;
+    const next = sheet.condFormats.map((r) => {
+      const raw = r.raw as { formulae?: unknown[] } | undefined;
+      if (r.kind !== "raw" || !raw || !Array.isArray(raw.formulae)) return r;
+      const fl = mapList(raw.formulae);
+      if (!fl) return r;
+      changed = true;
+      return { ...r, raw: { ...raw, formulae: fl } };
+    });
+    if (changed) {
+      sheet.condFormats = next;
+      sheet.cfChanged = true;
+    }
+  }
+  if (sheet.validations?.length) {
+    let changed = false;
+    const next = sheet.validations.map((r) => {
+      const fl = mapList(r.formulae);
+      if (!fl) return r;
+      changed = true;
+      return { ...r, formulae: fl };
+    });
+    if (changed) {
+      sheet.validations = next;
+      sheet.dvChanged = true;
+    }
+  }
 }
 
 function moveCells(sheet: SheetModel, kind: "rows" | "cols", at: number, delta: number) {
@@ -175,6 +220,7 @@ export function renameSheet(model: WorkbookModel, sheet: SheetModel, newName: st
       if (ch.source) ch.source = renameSheetInFormula(ch.source, old, newName);
       if (ch.srcXml) ch.srcXml = transformChartXmlRefs(ch.srcXml, (ref) => renameSheetInFormula(ref, old, newName));
     }
+  for (const s of model.sheets) mapRuleFormulas(s, (f) => renameSheetInFormula(f, old, newName));
   sheet.name = newName;
 }
 
@@ -195,6 +241,37 @@ export function snapshotSheet(sheet: SheetModel): SheetModel {
     validations: sheet.validations?.map((r) => ({ ...r, formulae: [...r.formulae] })),
     filterCols: sheet.filterCols ? Object.fromEntries(Object.entries(sheet.filterCols).map(([k, v]) => [k, { ...v, values: v.values ? [...v.values] : null }])) : undefined,
     filterHidden: sheet.filterHidden ? [...sheet.filterHidden] : undefined,
+  };
+}
+
+/**
+ * Nhân bản sheet: bản sao sâu ô, biểu đồ, định dạng có điều kiện, xác thực, bộ lọc — không chia sẻ mảng với sheet nguồn.
+ * Biểu đồ trỏ vào sheet nguồn được trỏ lại sang sheet mới (như Excel khi sao chép trang tính).
+ */
+export function cloneSheet(s: SheetModel, name: string): SheetModel {
+  const cells = new Map<string, CellModel>();
+  for (const [k, v] of s.cells) cells.set(k, { ...cloneCell(v), styleChanged: true });
+  const snap = snapshotSheet(s);
+  const charts = snap.charts?.map((ch) => ({
+    ...ch,
+    id: newChartId(),
+    source: ch.source ? renameSheetInFormula(ch.source, s.name, name) : ch.source,
+    srcXml: ch.srcXml ? transformChartXmlRefs(ch.srcXml, (ref) => renameSheetInFormula(ref, s.name, name)) : undefined,
+  }));
+  return {
+    ...snap,
+    name,
+    state: "visible",
+    cells,
+    sourceId: undefined,
+    duplicateOf: s.sourceId,
+    ops: [],
+    sourceMerges: [],
+    colWidthsChanged: true,
+    charts,
+    cfChanged: !!snap.condFormats?.length,
+    dvChanged: !!snap.validations?.length,
+    autoFilterChanged: !!snap.autoFilter,
   };
 }
 

@@ -50,6 +50,8 @@ export interface PptxHandle {
   theme: Theme;
   /** Theme part của slide master đầu tiên (để ghi theme). */
   themePath?: string;
+  /** Theme của mọi master (đầu tiên = themePath). */
+  themePaths?: string[];
   /** Kích thước slide gốc. */
   size: { cx: number; cy: number };
 }
@@ -692,6 +694,12 @@ export async function loadPptx(bytes: Uint8Array): Promise<LoadResult> {
       themePath = t.resolved;
     }
   }
+  // Mọi theme của các master: đổi chủ đề áp cho cả bản trình bày (mọi master), khớp với cách trình biên tập hiển thị.
+  const themePaths = themePath ? [themePath] : [];
+  for (const mr of presRels.filter((r) => r.type === REL_MASTER)) {
+    const { rels: mRels } = await readRels(zip, mr.resolved);
+    for (const t of mRels) if (t.type === REL_THEME && !themePaths.includes(t.resolved)) themePaths.push(t.resolved);
+  }
   const warnings = new Set<PptxWarning>();
   const fonts = new Set<string>();
   const media = new Map<string, string>();
@@ -708,5 +716,5 @@ export async function loadPptx(bytes: Uint8Array): Promise<LoadResult> {
     parts.set(rel.resolved, res.part);
   }
   const themeModel: ThemeModel = { name: theme.name, colors: { ...theme.colors }, major: theme.major, minor: theme.minor };
-  return { deck: { size, slides, theme: themeModel }, warnings: [...warnings], fonts: [...fonts], handle: { bytes, zip, presentation, presRels, slides: parts, theme, themePath, size: { ...size } } };
+  return { deck: { size, slides, theme: themeModel }, warnings: [...warnings], fonts: [...fonts], handle: { bytes, zip, presentation, presRels, slides: parts, theme, themePath, themePaths, size: { ...size } } };
 }

@@ -213,18 +213,21 @@ export function overflowingShapes(deck: Deck, size: { cx: number; cy: number }):
 }
 
 /**
- * Đổi kích thước slide. "scale": co giãn vị trí/kích thước đối tượng sửa được theo tỉ lệ (layout/master co giãn khi lưu);
+ * Đổi kích thước slide. "scale": co giãn vị trí/kích thước mọi đối tượng theo tỉ lệ (layout/master co giãn khi lưu);
  * "keep": giữ nguyên đối tượng (có thể tràn ra ngoài — UI cảnh báo trước).
  */
 export function resizeDeck(deck: Deck, size: { cx: number; cy: number }, mode: "scale" | "keep"): Deck {
   const fx = size.cx / deck.size.cx;
   const fy = size.cy / deck.size.cy;
+  // Con của nhóm dùng tọa độ slide tuyệt đối → co giãn cùng tỉ lệ để hiển thị khớp với tệp đã lưu.
+  const scale = (sh: Shape): Shape => ({ ...sh, x: Math.round(sh.x * fx), y: Math.round(sh.y * fy), w: Math.round(sh.w * fx), h: Math.round(sh.h * fy), children: sh.children?.map(scale) });
   const slides =
     mode === "keep"
       ? deck.slides
       : deck.slides.map((s) => ({
           ...s,
-          shapes: s.shapes.map((sh) => (sh.editable ? { ...sh, x: Math.round(sh.x * fx), y: Math.round(sh.y * fy), w: Math.round(sh.w * fx), h: Math.round(sh.h * fy) } : sh)),
+          // Mọi đối tượng (kể cả nhóm/không sửa được) co giãn cùng tỉ lệ; khi lưu, nhóm chỉ đổi off/ext ngoài cùng.
+          shapes: s.shapes.map(scale),
         }));
   return { ...deck, size: { ...size }, sizeMode: mode, slides };
 }

@@ -94,8 +94,9 @@ function freePartName(zip: JSZip, dir: string, prefix: string, ext: string): str
  * Sao chép một part (và rels của nó) sang tên mới khi nhân bản slide, để slide mới không dùng chung
  * ghi chú/biểu đồ với slide nguồn. `backRef` đổi quan hệ trỏ về slide nguồn sang slide mới.
  */
-async function clonePart(zip: JSZip, ct: ContentTypes, src: string, backRef?: { from: string; to: string }): Promise<string | null> {
-  const file = zip.file(src);
+async function clonePart(zip: JSZip, ct: ContentTypes, src: string, backRef?: { from: string; to: string }, from: JSZip = zip): Promise<string | null> {
+  // Đọc từ gói gốc (from): part nguồn có thể đã bị sửa/ghi chờ (biểu đồ, ghi chú) trong lần lưu này.
+  const file = from.file(src);
   if (!file) return null;
   const m = /^(.*)\/([A-Za-z]+?)(\d*)\.(\w+)$/.exec(src);
   if (!m) return null;
@@ -103,7 +104,7 @@ async function clonePart(zip: JSZip, ct: ContentTypes, src: string, backRef?: { 
   zip.file(dst, await file.async("uint8array"));
   const type = ct.typeOf(src);
   if (type) ct.addOverride(dst, type);
-  const relsSrc = zip.file(relsPathOf(src));
+  const relsSrc = from.file(relsPathOf(src));
   if (relsSrc) {
     const doc = parseXml(await relsSrc.async("string"));
     for (const r of childrenNamed(doc.root, "Relationship")) {
@@ -360,8 +361,36 @@ function patchTxBody(node: XEl, s: Shape, origParas: Para[] | null, anchorChange
 }
 
 /** Áp thay đổi của một shape vào node gốc. Trả về true nếu có thay đổi. */
+/** xfrm cấp ngoài cùng của một đối tượng trên slide (nhóm, hình, ảnh, khung đồ họa, mc:AlternateContent). */
+function outerXfrms(node: XEl): XEl[] {
+  if (node.name === "mc:AlternateContent") return els(node).flatMap((alt) => els(alt).flatMap(outerXfrms));
+  if (node.name === "p:grpSp") return [path(node, "p:grpSpPr", "a:xfrm")].filter((x): x is XEl => !!x);
+  if (node.name === "p:graphicFrame") return [child(node, "p:xfrm")].filter((x): x is XEl => !!x);
+  if (node.name === "p:contentPart") return els(node).filter((c) => /:xfrm$/.test(c.name));
+  return [path(node, "p:spPr", "a:xfrm")].filter((x): x is XEl => !!x);
+}
+
 function patchShape(node: XEl, s: Shape, origJson: string | undefined): boolean {
-  if (!s.editable) return false;
+  if (!s.editable) {
+    // Đối tượng không sửa được (nhóm, ink…): chỉ ghi vị trí/kích thước khi đổi (vd. thu phóng khi đổi kích thước slide).
+    // Nhóm giữ chOff/chExt nên các hình con co giãn theo.
+    const orig = origJson ? JSON.parse(origJson) : null;
+    if (!orig || (orig.x === s.x && orig.y === s.y && orig.w === s.w && orig.h === s.h)) return false;
+    const xs = outerXfrms(node);
+    for (const x of xs) {
+      const off = child(x, "a:off");
+      const ext = child(x, "a:ext");
+      if (off) {
+        setAttr(off, "x", emu(s.x));
+        setAttr(off, "y", emu(s.y));
+      }
+      if (ext) {
+        setAttr(ext, "cx", emu(Math.max(0, s.w)));
+        setAttr(ext, "cy", emu(Math.max(0, s.h)));
+      }
+    }
+    return xs.length > 0;
+  }
   const cur = snapshotOf(s);
   if (cur === origJson) return false;
   const orig = origJson ? JSON.parse(origJson) : {};
@@ -771,10 +800,47 @@ async function pickLayout(zip: JSZip, preferred: string | undefined): Promise<st
 }
 
 /**
+ * Biểu đồ của slide đã xóa: bỏ chart part, rels, workbook nhúng và phần phụ (style/colors/userShapes)
+ * khi không còn part nào khác (slide, layout, master, chart khác) tham chiếu tới.
+ */
+async function removeOrphanCharts(zip: JSZip, ct: ContentTypes, candidates: Set<string>) {
+  const refCount = async (skip: Set<string>) => {
+    const refs = new Map<string, number>();
+    for (const f of Object.keys(zip.files)) {
+      if (!/_rels\/[^/]+\.rels$/.test(f) || zip.files[f].dir) continue;
+      const owner = f.replace(/_rels\/([^/]+)\.rels$/, "$1");
+      if (skip.has(owner)) continue;
+      const { rels } = await readRels(zip, owner);
+      for (const r of rels) if (!r.external) refs.set(r.resolved, (refs.get(r.resolved) ?? 0) + 1);
+    }
+    return refs;
+  };
+  const removed = new Set<string>();
+  let queue = [...candidates];
+  // Lặp: xóa chart → phần phụ của nó có thể thành mồ côi.
+  while (queue.length) {
+    const refs = await refCount(removed);
+    const next: string[] = [];
+    for (const part of queue) {
+      if (removed.has(part) || !zip.file(part) || refs.has(part)) continue;
+      const { rels } = await readRels(zip, part);
+      zip.remove(part);
+      zip.remove(relsPathOf(part));
+      ct.removeOverride(part);
+      removed.add(part);
+      for (const r of rels) if (!r.external && !removed.has(r.resolved)) next.push(r.resolved);
+    }
+    queue = next;
+  }
+}
+
+/**
  * Lưu deck: dựng lại từ bytes gốc + model. Slide không đổi giữ nguyên byte; ID slide được giữ.
  */
 export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(handle.bytes);
+  /** Gói gốc chỉ đọc: nguồn cho slide nhân bản (slide nguồn có thể đã được vá trong lần lưu này). */
+  const orig = await JSZip.loadAsync(handle.bytes);
   const pres = (await readXml(zip, "ppt/presentation.xml"))!;
   const presRels = await loadRelsDoc(zip, "ppt/presentation.xml");
   const ct = new ContentTypes((await readXml(zip, "[Content_Types].xml"))!);
@@ -802,8 +868,10 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
 
   // ---- theme ----
   if (deck.theme && handle.themePath && JSON.stringify({ c: deck.theme.colors, M: deck.theme.major, m: deck.theme.minor }) !== JSON.stringify({ c: handle.theme.colors, M: handle.theme.major, m: handle.theme.minor })) {
-    const tdoc = await readXml(zip, handle.themePath);
-    if (tdoc && patchThemeXml(tdoc, deck.theme)) zip.file(handle.themePath, enc(serializeXml(tdoc)));
+    for (const tp of handle.themePaths?.length ? handle.themePaths : [handle.themePath]) {
+      const tdoc = await readXml(zip, tp);
+      if (tdoc && patchThemeXml(tdoc, deck.theme)) zip.file(tp, enc(serializeXml(tdoc)));
+    }
   }
   // ---- kích thước slide ----
   if (deck.size.cx !== handle.size.cx || deck.size.cy !== handle.size.cy) {
@@ -849,8 +917,8 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
     let slideOrig: string | undefined;
     let notesPath: string | undefined;
     if (srcPath) {
-      doc = parseXml(await zip.file(srcPath)!.async("string"));
-      const srcRels = await readRels(zip, srcPath);
+      doc = parseXml(await orig.file(srcPath)!.async("string"));
+      const srcRels = await readRels(orig, srcPath);
       rels = await loadRelsDoc(zip, newPath);
       rels.doc = srcRels.doc ? { ...srcRels.doc, root: clone(srcRels.doc.root) } : rels.doc;
       // Ghi chú và biểu đồ: sao chép part riêng cho slide mới (không dùng chung với slide nguồn).
@@ -859,13 +927,13 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
         if (attr(r, "TargetMode") === "External") continue;
         const target = resolvePath(srcPath, attr(r, "Target") ?? "");
         if (type === REL_NOTES) {
-          const copy = await clonePart(zip, ct, target, { from: srcPath, to: newPath });
+          const copy = await clonePart(zip, ct, target, { from: srcPath, to: newPath }, orig);
           if (copy) {
             setAttr(r, "Target", relativePath(newPath, copy));
             notesPath = copy;
           } else removeChild(rels.doc.root, r);
         } else if (/\/chart$/.test(type)) {
-          const copy = await clonePart(zip, ct, target);
+          const copy = await clonePart(zip, ct, target, undefined, orig);
           if (copy) setAttr(r, "Target", relativePath(newPath, copy));
           // workbook nhúng của biểu đồ cũng phải là bản riêng
           if (copy) {
@@ -877,7 +945,7 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
               let dst: string;
               do dst = `ppt/embeddings/Microsoft_Excel_Worksheet_copy${n++}.${ext}`;
               while (zip.file(dst));
-              const src = zip.file(pkg.resolved);
+              const src = orig.file(pkg.resolved);
               if (src) {
                 zip.file(dst, await src.async("uint8array"));
                 for (const rr of childrenNamed(cr.doc.root, "Relationship")) if (attr(rr, "Id") === pkg.id) setAttr(rr, "Target", relativePath(copy, dst));
@@ -910,10 +978,12 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
   }
 
   // xóa slide bị bỏ
+  const droppedCharts = new Set<string>();
   for (const [p] of handle.slides) {
     if (used.has(p)) continue;
     presDirty = true;
     const { rels } = await readRels(zip, p);
+    for (const r of rels) if (r.type === REL_CHART && !r.external) droppedCharts.add(r.resolved);
     const notes = rels.find((r) => r.type === REL_NOTES);
     if (notes) {
       zip.remove(notes.resolved);
@@ -938,6 +1008,7 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
   }
   if (presRels.dirty) zip.file(presRels.path, enc(serializeXml(presRels.doc)));
   await Promise.all(pending);
+  if (droppedCharts.size) await removeOrphanCharts(zip, ct, droppedCharts);
   // Override trỏ tới part không tồn tại (pptxgenjs sinh slideMaster2..n) khiến PowerPoint đòi sửa tệp.
   for (const o of childrenNamed(ct.doc.root, "Override")) {
     const pn = (attr(o, "PartName") ?? "").replace(/^\//, "");

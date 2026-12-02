@@ -1,5 +1,5 @@
 import { formatValue } from "./format";
-import { parseInput } from "./formula";
+import { offsetFormula, parseInput } from "./formula";
 import { a1, colIndex, colName, key, parseKey, parseRangeA1, rangeA1, type BorderLine, type CellBorder, type CellModel, type Range, type SheetModel, type WorkbookModel } from "./model";
 
 /* =====================================================================
@@ -115,7 +115,9 @@ export function removeDuplicates(sheet: SheetModel, range: Range, keyCols: numbe
         const before = sheet.cells.get(k);
         const src = srcRow !== undefined ? sheet.cells.get(key(srcRow, c)) : undefined;
         if (before === src) continue;
-        edits.push({ k, before, after: src ? { ...src, style: src.style ? { ...src.style } : undefined, styleChanged: true } : undefined });
+        // Công thức đi theo hàng: tham chiếu tương đối dời theo số hàng đã dịch (như Excel khi xóa hàng trùng).
+        const f = src?.f && srcRow !== dst ? offsetFormula(src.f, dst - srcRow, 0) : src?.f;
+        edits.push({ k, before, after: src ? { ...src, f, style: src.style ? { ...src.style } : undefined, styleChanged: true } : undefined });
       }
     }
   }

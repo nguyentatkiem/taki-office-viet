@@ -127,9 +127,15 @@ describe("biểu đồ", () => {
     const orig = await zip.generateAsync({ type: "uint8array" });
     const re = await loadXlsx(orig);
     const s = re.model.sheets[0];
-    put(s, 1, 1, 9999); // sửa dữ liệu, không sửa biểu đồ
+    put(s, 20, 5, 9999); // sửa ô ngoài vùng nguồn, không sửa biểu đồ
     const out = await JSZip.loadAsync(await saveXlsx(re.model, re.handle));
     expect(await out.file("xl/charts/chart1.xml")!.async("string")).toBe(xml);
+    // Ô nguồn đổi → chỉ giá trị đệm đổi, phần còn lại (date1904, lang…) giữ nguyên.
+    put(s, 1, 1, 9999);
+    const out2 = await JSZip.loadAsync(await saveXlsx(re.model, re.handle));
+    const x2 = await out2.file("xl/charts/chart1.xml")!.async("string");
+    expect(x2).toContain("<c:v>9999</c:v>");
+    expect(x2).toContain('<c:lang val="vi-VN"/>');
     const rels = await out.file("xl/charts/_rels/chart1.xml.rels")!.async("string");
     expect(rels).toContain("chartStyle");
     const target = /Target="([^"]+)"/.exec(rels)![1];

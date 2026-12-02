@@ -214,3 +214,4 @@
 .ps-presenter-notes { flex: 1; min-height: 80px; overflow-y: auto; background: #262626; border-radius: 6px; padding: 10px 12px; font-size: 18px; line-height: 1.5; white-space: pre-wrap; user-select: text; }
 .ps-presenter-hint { font-size: 12px; color: #888; }
 .ps-present.is-presenter { cursor: default; }
+.ps-single { display: contents; }

@@ -38,6 +38,18 @@ export interface ChartSeriesCache {
   cats: (string | number)[];
   vals: (number | null)[];
 }
+/** Phần phụ thuộc của biểu đồ gốc. data: chuỗi XML, hoặc base64 khi b64 (vd. workbook nhúng, ảnh). */
+export interface ChartSrcPart {
+  rel: string;
+  type: string;
+  target: string;
+  data: string;
+  b64?: boolean;
+  contentType: string;
+  /** Quan hệ của chính phần này (vd. userShapes → ảnh), một cấp. */
+  nested?: ChartSrcPart[];
+}
+
 export interface ChartModel {
   id: string;
   type: ChartType;
@@ -53,7 +65,7 @@ export interface ChartModel {
   /** XML phần biểu đồ gốc — ghi nguyên văn nếu người dùng không sửa biểu đồ này. */
   srcXml?: string;
   /** Các phần phụ thuộc của biểu đồ gốc (style/colors…): đường dẫn tương đối → nội dung. */
-  srcParts?: { rel: string; type: string; target: string; data: string; contentType: string }[];
+  srcParts?: ChartSrcPart[];
   /** Neo gốc (twoCellAnchor) — ghi lại nguyên văn khi biểu đồ không di chuyển. */
   srcAnchorXml?: string;
   /** Dữ liệu đệm đọc từ tệp (dùng khi không suy ra được vùng nguồn). */
@@ -245,27 +257,20 @@ export function newWorkbook(): WorkbookModel {
   return { sheets: [newSheet("Trang tính 1")], activeSheet: 0 };
 }
 
-export function cloneCell(c: CellModel): CellModel {
-  return { ...c, style: c.style ? { ...c.style } : undefined };
+/**
+ * Tên sheet trong công thức: không cần nháy chỉ khi là định danh ASCII đơn giản, không trông như ô A1
+ * (A1, XFD1048576), ô R1C1 (R1C1, RC, R2, C3), không phải TRUE/FALSE.
+ */
+export function quoteSheet(name: string): string {
+  const plain = /^[A-Za-z_][A-Za-z0-9_.]*$/.test(name)
+    && !/^[A-Za-z]{1,3}\d+$/.test(name)
+    && !/^(R(\d*)?C?(\d*)?|C\d*)$/i.test(name)
+    && !/^(true|false)$/i.test(name);
+  return plain ? name : `'${name.replace(/'/g, "''")}'`;
 }
 
-export function cloneSheet(s: SheetModel, name: string): SheetModel {
-  const cells = new Map<string, CellModel>();
-  for (const [k, v] of s.cells) cells.set(k, { ...cloneCell(v), styleChanged: true });
-  return {
-    ...s,
-    name,
-    state: "visible",
-    cells,
-    colWidths: { ...s.colWidths },
-    rowHeights: { ...s.rowHeights },
-    frozen: { ...s.frozen },
-    merges: [...s.merges],
-    sourceId: undefined,
-    duplicateOf: s.sourceId,
-    ops: [],
-    colWidthsChanged: true,
-  };
+export function cloneCell(c: CellModel): CellModel {
+  return { ...c, style: c.style ? { ...c.style } : undefined };
 }
 
 export function typeOf(v: CellValue): CellType {

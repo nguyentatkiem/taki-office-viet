@@ -1,7 +1,7 @@
 import FormulaParser, { DepParser, FormulaError, type CellRef, type ParamObj, type RangeRef } from "fast-formula-parser";
 import { parseDate, parseNumber } from "@taki/vn-tools";
 import { dateToSerial } from "./format";
-import { colIndex, colName, key, typeOf, type CellModel, type CellValue, type SheetModel, type WorkbookModel } from "./model";
+import { colIndex, colName, key, quoteSheet, typeOf, type CellModel, type CellValue, type SheetModel, type WorkbookModel } from "./model";
 
 const FE = (FormulaParser as unknown as { FormulaError: typeof FormulaError }).FormulaError ?? FormulaError;
 
@@ -558,14 +558,13 @@ export function shiftFormula(f: string, opts: { formulaSheet: string; targetShee
 
 /** Đổi tên sheet trong mọi công thức tham chiếu sheet đó. */
 export function renameSheetInFormula(f: string, oldName: string, newName: string): string {
-  const quote = (n: string) => (/^[A-Za-z_][\w.]*$/.test(n) ? n : `'${n.replace(/'/g, "''")}'`);
   const parts = f.split(/("(?:[^"]|"")*")/);
   return parts
     .map((part, i) => {
       if (i % 2 === 1) return part;
       return part.replace(/('(?:[^']|'')+'|[A-Za-z_À-ỹ][\w.À-ỹ]*)!/g, (whole, name: string) => {
         const plain = name.replace(/^'|'$/g, "").replace(/''/g, "'");
-        return plain.toLowerCase() === oldName.toLowerCase() ? `${quote(newName)}!` : whole;
+        return plain.toLowerCase() === oldName.toLowerCase() ? `${quoteSheet(newName)}!` : whole;
       });
     })
     .join("");

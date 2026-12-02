@@ -190,26 +190,27 @@ export function Present({ deck, startIndex, onExit, presenter: presenterInit = f
       }}>
       {!cur ? (
         <div className="ps-present-end">Không có slide hiển thị (tất cả đều ẩn). Nhấn Esc để thoát.</div>
-      ) : presenter ? (
-        <div className="ps-presenter">
-          <div className="ps-presenter-main">
-            <div className="ps-presenter-label">Slide hiện tại · {pos + 1} / {visible.length}</div>
-            <ScaledSlide slide={cur.s} deck={deck} width={Math.min(size.w * 0.62, (size.h - 120) * (sw / sh))} loader={loadMedia} animate media />
-          </div>
-          <div className="ps-presenter-side">
-            <div className="ps-presenter-timer" aria-label="Thời gian đã trình bày">
-              <Icon name="clock" size={18} /> {fmtTime(elapsed)}
-              <span className="ps-presenter-clock">{new Date(now).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</span>
-            </div>
-            <div className="ps-presenter-label">Slide kế tiếp</div>
-            {next ? <ScaledSlide slide={next.s} deck={deck} width={Math.min(size.w * 0.3, 420)} /> : <div className="ps-presenter-none">Hết bài trình chiếu</div>}
-            <div className="ps-presenter-label">Ghi chú</div>
-            <div className="ps-presenter-notes">{cur.s.notesText?.trim() ? cur.s.notesText : <em>(Slide này không có ghi chú)</em>}</div>
-            <div className="ps-presenter-hint">P: tắt chế độ người thuyết trình · ←/→: chuyển slide · Esc: thoát</div>
-          </div>
-        </div>
       ) : (
-        <ScaledSlide slide={cur.s} deck={deck} width={sw * scale} loader={loadMedia} animate media />
+        // Cùng một cây cho cả hai chế độ: bật/tắt P không gắn lại slide hiện tại → video/âm thanh tiếp tục phát.
+        <div className={presenter ? "ps-presenter" : "ps-single"}>
+          <div className={presenter ? "ps-presenter-main" : "ps-single"}>
+            {presenter && <div className="ps-presenter-label">Slide hiện tại · {pos + 1} / {visible.length}</div>}
+            <ScaledSlide slide={cur.s} deck={deck} width={presenter ? Math.min(size.w * 0.62, (size.h - 120) * (sw / sh)) : sw * scale} loader={loadMedia} animate media />
+          </div>
+          {presenter && (
+            <div className="ps-presenter-side">
+              <div className="ps-presenter-timer" aria-label="Thời gian đã trình bày">
+                <Icon name="clock" size={18} /> {fmtTime(elapsed)}
+                <span className="ps-presenter-clock">{new Date(now).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</span>
+              </div>
+              <div className="ps-presenter-label">Slide kế tiếp</div>
+              {next ? <ScaledSlide slide={next.s} deck={deck} width={Math.min(size.w * 0.3, 420)} /> : <div className="ps-presenter-none">Hết bài trình chiếu</div>}
+              <div className="ps-presenter-label">Ghi chú</div>
+              <div className="ps-presenter-notes">{cur.s.notesText?.trim() ? cur.s.notesText : <em>(Slide này không có ghi chú)</em>}</div>
+              <div className="ps-presenter-hint">P: tắt chế độ người thuyết trình · ←/→: chuyển slide · Esc: thoát</div>
+            </div>
+          )}
+        </div>
       )}
       <div className="ps-present-pill" role="toolbar" aria-label="Điều khiển trình chiếu">
         <button type="button" aria-label="Slide trước" onClick={() => go(-1)} disabled={pos === 0}><Icon name="chevronLeft" size={18} /></button>

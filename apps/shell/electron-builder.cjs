@@ -1,13 +1,17 @@
 /** Cấu hình đóng gói đa nền tảng. Ký số/notarize chỉ bật khi có chứng chỉ trong CI. */
+/** Mỗi mục một đuôi tệp: AppImage/DEB chỉ nhận chuỗi, không nhận mảng. */
 const fileAssoc = [
-  { ext: "docx", name: "Văn bản Word", role: "Editor" },
-  { ext: "xlsx", name: "Bảng tính Excel", role: "Editor" },
-  { ext: "pptx", name: "Trình chiếu PowerPoint", role: "Editor" },
-  { ext: "pdf", name: "Tài liệu PDF", role: "Viewer" },
-  { ext: ["html", "htm"], name: "Trang HTML", role: "Editor" },
-  { ext: ["md", "markdown"], name: "Markdown", role: "Editor" },
-  { ext: ["csv", "tsv"], name: "Bảng dữ liệu CSV", role: "Editor" },
-];
+  ["docx", "Văn bản Word", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ["xlsx", "Bảng tính Excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  ["pptx", "Trình chiếu PowerPoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  ["pdf", "Tài liệu PDF", "application/pdf", "Viewer"],
+  ["html", "Trang HTML", "text/html"],
+  ["htm", "Trang HTML", "text/html"],
+  ["md", "Markdown", "text/markdown"],
+  ["markdown", "Markdown", "text/markdown"],
+  ["csv", "Bảng dữ liệu CSV", "text/csv"],
+  ["tsv", "Bảng dữ liệu TSV", "text/tab-separated-values"],
+].map(([ext, name, mimeType, role = "Editor"]) => ({ ext, name, mimeType, role }));
 
 module.exports = {
   appId: "vn.taki.office",
@@ -28,8 +32,10 @@ module.exports = {
   npmRebuild: false,
   fileAssociations: fileAssoc,
   // Không tự giành quyền mở tệp mặc định (NFR-07): chỉ đăng ký "Open With".
+  icon: "apps/shell/build/icon.png",
   linux: {
     target: ["AppImage", "deb"],
+    maintainer: "TAKI Office Việt contributors",
     category: "Office",
     synopsis: "Bộ văn phòng tiếng Việt chạy local",
     artifactName: "TAKI-Office-Viet-${version}-linux-${arch}.${ext}",

@@ -311,6 +311,7 @@ export function App() {
   const printTab = useCallback(async (tabId: string) => {
     const h = handles.current.get(tabId);
     if (!h) return;
+    if (tabsRef.current.find((x) => x.id === tabId)?.editor === "pdf") return toast("In PDF trực tiếp chưa hỗ trợ — dùng Lưu bản sao rồi in bằng trình đọc PDF của hệ thống.", "info");
     const payload = await h.exportAs("pdf").catch(() => ({}) as { printHtml?: string });
     if (!payload.printHtml) return toast(t("errors.FEATURE_UNAVAILABLE"), "warning");
     const r = await taki.print(payload.printHtml);
@@ -685,7 +686,7 @@ export function App() {
       c("save-copy", "Lưu bản sao…", "Tệp", "copyDoc", () => runCommand("save-copy"), { disabledReason: noDoc }),
       c("export", "Xuất…", "Tệp", "export", () => runCommand("export"), { disabledReason: noDoc, keywords: "pdf docx html md csv" }),
       c("export-pdf", "Xuất PDF", "Tệp", "pdf", () => runCommand("export-pdf"), { shortcut: "Ctrl+Shift+E", disabledReason: noDoc ?? (activeTab?.editor === "pdf" ? "Đã là PDF — dùng Lưu bản sao" : undefined) }),
-      c("print", "In…", "Tệp", "print", () => runCommand("print"), { shortcut: "Ctrl+P", disabledReason: noDoc }),
+      c("print", "In…", "Tệp", "print", () => runCommand("print"), { shortcut: "Ctrl+P", disabledReason: noDoc ?? (activeTab?.editor === "pdf" ? "In PDF trực tiếp chưa hỗ trợ — dùng Lưu bản sao rồi in bằng trình đọc PDF của hệ thống" : undefined) }),
       c("history", "Lịch sử phiên bản…", "Tệp", "clock", () => runCommand("history"), { disabledReason: noDoc ?? (activeTab && !activeTab.ref.path ? "Tài liệu chưa được lưu vào đĩa" : undefined), keywords: "phien ban khoi phuc version" }),
       c("close-tab", "Đóng tab", "Tệp", "close", () => runCommand("close-tab"), { shortcut: "Ctrl+W", disabledReason: active === "home" ? "Không có tab để đóng" : undefined }),
       c("undo", "Hoàn tác", "Sửa", "undo", () => runCommand("undo"), { shortcut: "Ctrl+Z", disabledReason: noDoc }),
@@ -741,6 +742,7 @@ export function App() {
       <CommandBar
         onHome={active === "home"}
         canSave={!!activeTab}
+        printReason={activeTab?.editor === "pdf" ? "In PDF trực tiếp chưa hỗ trợ — dùng Lưu bản sao rồi in bằng trình đọc PDF của hệ thống" : undefined}
         dirty={!!activeTab && isDirty(activeTab)}
         query={homeQuery}
         onQuery={(q) => {

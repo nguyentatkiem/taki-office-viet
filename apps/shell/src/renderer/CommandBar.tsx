@@ -6,7 +6,8 @@ import { FileBadge } from "./FileBadge";
 import { NEW_FORMATS } from "./state";
 
 /** Thanh lệnh chung (UI-04): Tạo mới, Mở, Lưu, In, Xuất, Hoàn tác, Tìm, Cài đặt. */
-export function CommandBar({ onHome, canSave, dirty, query, onQuery, onNew, run }: {
+export function CommandBar({ onHome, canSave, dirty, query, onQuery, onNew, run, printReason }: {
+  printReason?: string;
   onHome: boolean;
   canSave: boolean;
   dirty: boolean;
@@ -22,7 +23,7 @@ export function CommandBar({ onHome, canSave, dirty, query, onQuery, onNew, run 
       <span className="cb-sep" />
       <Cmd icon="save" label={t("actions.save")} kbd="Ctrl+S" disabled={!canSave} onClick={() => run("save")} highlight={dirty} />
       <Cmd icon="copyDoc" label="Lưu thành" disabled={!canSave} onClick={() => run("save-as")} />
-      <Cmd icon="print" label="In…" kbd="Ctrl+P" disabled={!canSave} onClick={() => run("print")} />
+      <Cmd icon="print" label="In…" kbd="Ctrl+P" disabled={!canSave || !!printReason} onClick={() => run("print")} reason={printReason} />
       <Cmd icon="export" label="Xuất…" disabled={!canSave} onClick={() => run("export")} />
       <span className="cb-sep" />
       <Cmd icon="undo" label={t("actions.undo")} disabled={!canSave} onClick={() => run("undo")} />
@@ -47,9 +48,9 @@ export function CommandBar({ onHome, canSave, dirty, query, onQuery, onNew, run 
   );
 }
 
-function Cmd({ icon, label, kbd, disabled, onClick, highlight }: { icon: string; label: string; kbd?: string; disabled?: boolean; onClick: () => void; highlight?: boolean }) {
+function Cmd({ icon, label, kbd, disabled, onClick, highlight, reason }: { icon: string; label: string; kbd?: string; disabled?: boolean; onClick: () => void; highlight?: boolean; reason?: string }) {
   return (
-    <button type="button" className={`cb-btn ${highlight ? "is-hl" : ""}`} disabled={disabled} onClick={onClick} title={kbd ? `${label} (${kbd})` : label}>
+    <button type="button" className={`cb-btn ${highlight ? "is-hl" : ""}`} disabled={disabled} onClick={onClick} title={reason ?? (kbd ? `${label} (${kbd})` : label)}>
       <Icon name={icon} size={18} />
       <span>{label}</span>
       {kbd && <span className="cb-kbd">{kbd}</span>}

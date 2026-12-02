@@ -28,6 +28,8 @@ export interface EditorHost {
   command(cmd: "save" | "save-as" | "save-copy" | "export-pdf" | "print" | `export-${ExportFormat}`): void;
   /** Lưu PDF/bytes đã xuất qua dialog của Main (dùng cho thao tác như trích trang PDF). */
   saveOutput(format: ExportFormat | DocFormat, bytes: Uint8Array, suggestedName: string): Promise<boolean>;
+  /** Trợ lý AI (tùy chọn). Không có hoặc status().enabled=false → editor ẩn/tắt nút AI kèm lý do. */
+  ai?: import("./ai").AiService;
   /** Thêm trình chiếu toàn màn hình… */
   setFullscreen?(on: boolean): void;
 }

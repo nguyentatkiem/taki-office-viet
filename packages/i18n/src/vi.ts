@@ -62,6 +62,7 @@ export const vi = {
     notPdf: "Tệp không có header PDF hợp lệ.",
     image: "Ảnh — sẽ mở thành PDF mới (một ảnh một trang) để OCR, chú thích; tệp ảnh gốc giữ nguyên.",
     imageTiff: "Ảnh TIFF chưa được hỗ trợ — hãy xuất ảnh sang PNG hoặc JPEG rồi mở lại.",
+    notGranted: "Ứng dụng chưa được cấp quyền mở tệp này — hãy mở bằng hộp thoại Mở hoặc kéo thả tệp vào cửa sổ.",
     imageTooLarge: "Ảnh quá lớn (trên 100 triệu điểm ảnh) — hãy thu nhỏ ảnh trước khi mở.",
     imageCorrupt: "Không đọc được ảnh — tệp có thể bị hỏng hoặc không đúng định dạng.",
     imageTooMany: "Mở tối đa 200 ảnh một lần.",

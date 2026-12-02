@@ -523,6 +523,15 @@ export function App() {
     });
   }, [openWithClassify, runCommand, update]);
 
+  // Tệp mở từ dòng lệnh / Open With / open-file trước khi giao diện sẵn sàng: lấy một lần sau khi đã đăng ký nhận sự kiện.
+  const openRef = useRef(openWithClassify);
+  openRef.current = openWithClassify;
+  useEffect(() => {
+    void taki.takePendingPaths().then((p) => {
+      if (p.length) void openRef.current(p);
+    });
+  }, []);
+
   // Phím tắt khi menu hệ thống không bắt (ví dụ trong môi trường kiểm thử).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

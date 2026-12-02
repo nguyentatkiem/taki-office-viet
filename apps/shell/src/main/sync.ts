@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { promises as fsp } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { policyDisables, profilesLocked, type PolicyState } from "@taki/core";
+import { policyDisables, profilesLocked, TakiError, type PolicyState } from "@taki/core";
 import { defaultAdapters, type KvLike, type SettingsLike, SYNC_KV_NAMESPACES } from "./sync/adapters";
-import { emptyState, listConflicts, nodeSyncFs, readDevices, SYNC_DIR_NAME, SyncFormatError, syncOnce, type ConflictEntry, type DeviceInfo, type SyncFs, type SyncState } from "./sync/engine";
+import { assertNoSyncSymlink, emptyState, listConflicts, nodeSyncFs, readDevices, SYNC_DIR_NAME, SyncFormatError, syncOnce, type ConflictEntry, type DeviceInfo, type SyncFs, type SyncState } from "./sync/engine";
 import { tryExpandPolicyPath } from "./policy";
 import { atomicWrite, withFileLock } from "./fs-utils";
 import type { SyncStatus } from "../shared/api";
@@ -320,11 +320,22 @@ export class SyncService {
     const s = await this.status();
     return s.folder ? listConflicts(s.folder, this.deps.fs).catch(() => []) : [];
   }
+  /**
+   * Thư mục xung đột để mở bằng trình quản lý tệp. Chỉ trả về khi mọi thành phần từ "TAKI Office Sync"
+   * trở xuống là THƯ MỤC THẬT (không phải liên kết/tệp) — người ghi được thư mục đồng bộ không thể khiến
+   * ứng dụng mở một tệp chạy được thay cho thư mục.
+   */
   async conflictsDir(): Promise<string | null> {
     const s = await this.status();
     if (!s.folder) return null;
-    const d = path.join(s.folder, SYNC_DIR_NAME, "conflicts");
+    const root = path.join(s.folder, SYNC_DIR_NAME);
+    const d = path.join(root, "conflicts");
+    await assertNoSyncSymlink(d);
     await fsp.mkdir(d, { recursive: true }).catch(() => undefined);
+    for (const p of [root, d]) {
+      const st = await fsp.lstat(p).catch(() => null);
+      if (!st || st.isSymbolicLink() || !st.isDirectory()) throw new TakiError("PERMISSION_DENIED", "syncConflictsNotDir");
+    }
     return d;
   }
 

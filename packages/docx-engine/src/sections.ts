@@ -4,6 +4,7 @@
  */
 import { parse, NodeType, type HTMLElement, type Node } from "node-html-parser";
 import { attr, children, kids, startTag } from "./xmlscan";
+import { modelSource } from "./fidelity";
 
 import type { PageNumberFormat } from "./pagenum";
 export { formatPageNumber, type PageNumberFormat } from "./pagenum";
@@ -66,17 +67,34 @@ export function sectionPage(sectXml: string): SectionPage {
 
 /** Mã khối (B<n>) của đoạn cấp thân mang w:sectPr, theo thứ tự tài liệu. */
 export function sectionEndBlocks(docXml: string): string[] {
-  const open = /<w:body\b[^>]*>/.exec(docXml);
-  if (!open) return [];
+  const model = modelSource(docXml);
+  if (!model) return [];
   const out: string[] = [];
-  let index = 0;
-  for (const el of children(docXml, open.index + open[0].length)) {
-    if (el.name !== "w:p" && el.name !== "w:tbl" && el.name !== "w:sdt") continue;
-    const id = `B${index++}`;
-    if (el.name !== "w:p") continue;
-    const pPr = children(el.xml, startTag(el.xml).length).find((x) => x.name === "w:pPr");
-    if (pPr && kids(pPr.xml).some((x) => x.name === "w:sectPr")) out.push(id);
+  const hasSect = (p: string) => {
+    if (/^<w:p\s*\/>$/.test(p)) return false;
+    const pPr = children(p, startTag(p).length).find((x) => x.name === "w:pPr");
+    return !!pPr && kids(pPr.xml).some((x) => x.name === "w:sectPr");
+  };
+  /** Đoạn có ngắt section trong w:customXml cấp thân (không phải khối của trình soạn). */
+  const nestedSects = (xml: string): number => {
+    let n = 0;
+    for (const el of children(xml)) {
+      if (el.name === "w:p") n += hasSect(el.xml) ? 1 : 0;
+      else if (el.name === "w:customXml" || el.name === "w:sdt" || el.name === "w:sdtContent") n += nestedSects(startTag(el.xml).endsWith("/>") ? "" : el.xml.slice(startTag(el.xml).length, el.xml.lastIndexOf("</")));
+    }
+    return n;
+  };
+  for (const b of model.blocks) {
+    // customXml đứng trước khối: ngắt section bên trong gắn với khối liền trước.
+    for (let k = nestedSects(b.lead); k > 0; k--) out.push(`B${Math.max(0, b.index - 1)}`);
+    if (b.kind === "p") {
+      if (hasSect(b.xml)) out.push(b.id);
+    } else if (b.kind === "sdt") {
+      // Đoạn thành viên của sdt cấp thân mang mã B<n>.<k> (đúng mã lớp giữ định dạng gắn cho trình soạn).
+      for (const m of b.members) if (hasSect(model.paras.get(m) ?? "")) out.push(m);
+    }
   }
+  for (let k = nestedSects(model.trailing); k > 0; k--) out.push(`B${Math.max(0, model.blocks.length - 1)}`);
   return out;
 }
 
@@ -135,7 +153,42 @@ export function splitSections(html: string, ends: (string | undefined)[], prefix
     for (const h of hits.slice(1)) chunks.push({ section: h, html: "" });
     next = hits[hits.length - 1] + 1;
   };
+  // Đoạn ngắt section đã bị xóa (vd. xóa vắt qua ngắt section): khi lưu, ngắt section được giữ lại ngay trước
+  // khối gốc kế tiếp còn lại (nếu hai phía còn nội dung) — PDF tách y như vậy để khớp tệp DOCX.
+  const blockIndex = (id: string): number | null => {
+    const m = new RegExp(`^${prefix}_B(\\d+)`).exec(id);
+    return m ? Number(m[1]) : null;
+  };
+  const present = new Set<string>();
+  for (const el of root.querySelectorAll("[data-tk-id]")) for (const v of (el.getAttribute("data-tk-id") ?? "").split(",")) present.add(v);
+  const missing = new Map<number, number>();
+  for (let s = 0; s < last; s++) {
+    const end = ends[s];
+    const n = end ? blockIndex(`${prefix}_${end}`) : null;
+    if (end && n !== null && !present.has(`${prefix}_${end}`)) missing.set(s, n);
+  }
+  let seenMin = Number.POSITIVE_INFINITY;
+  const cutBefore = (node: Node) => {
+    if (!missing.size) return;
+    const idx = idsIn(node).map(blockIndex).filter((x): x is number => x !== null);
+    if (!idx.length) return;
+    const lo = Math.min(...idx);
+    const hits: number[] = [];
+    for (let s = next; s < last; s++) {
+      const n = missing.get(s);
+      if (n === undefined) {
+        // Section còn đoạn ngắt: các section bị xóa phía sau nó chưa tới lượt.
+        if (ends[s] && present.has(`${prefix}_${ends[s]}`)) break;
+        continue;
+      }
+      if (n < lo && seenMin < n) hits.push(s);
+      else break;
+    }
+    if (hits.length) close(hits);
+    seenMin = Math.min(seenMin, lo);
+  };
   for (const node of root.childNodes) {
+    cutBefore(node);
     const hits = matchEnds(idsIn(node));
     if (!hits.length) {
       buf += node.toString();

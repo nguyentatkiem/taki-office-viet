@@ -104,6 +104,8 @@ interface DocState {
   review: ReviewState;
   /** Giá trị bắt đầu khác 1 của <ol start>, mỗi giá trị một cấu hình đánh số. */
   usedStarts: Set<number>;
+  /** Tham chiếu chú thích đã xuất (chống trùng khi dán bản sao). */
+  opaqueSeen: Set<string>;
   instanceCounter: number;
   /** Ảnh có thay đổi theo dõi (chèn/xóa) — bọc w:ins/w:del quanh run ảnh ở bước hậu xử lý. */
   trackedImgs: { kind: "ins" | "del"; author: string; date: string; id: number; name: string }[];
@@ -381,6 +383,9 @@ function inlines(nodes: Node[], s: RunStyle, ctx: Ctx, pre = false): ParagraphCh
     if (tag === "script" || tag === "style" || tag === "colgroup" || tag === "col") continue;
     const opaque = n.getAttribute("data-tk-opaque");
     if (opaque) {
+      // Một chú thích chỉ có một tham chiếu (bản sao dán thêm bỏ tham chiếu — Word không cho trùng).
+      if (ctx.st.opaqueSeen.has(opaque)) continue;
+      ctx.st.opaqueSeen.add(opaque);
       // Tham chiếu chú thích cuối trang… giữ chỗ; khi ghép vào gói gốc được thay bằng run gốc.
       out.push(new TextRun({ text: ctx.st.decisions ? `${OPAQUE_OPEN}${opaque}${OPAQUE_CLOSE}` : `[${n.getAttribute("data-label") ?? ""}]`, superScript: !ctx.st.decisions }));
       continue;
@@ -743,7 +748,7 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
   }
   const review = prepareReview(body, opts.comments ?? [], !!source, srcCommentMax);
   if (source) review.revCounter = maxAnnotationId(srcDocXml) + 1;
-  const st: DocState = { review, usedStarts: new Set(), instanceCounter: 0, trackedImgs: [], decisions: source ? decideBlocks(body, source.prefix, opts.snapshot!) : null };
+  const st: DocState = { review, usedStarts: new Set(), opaqueSeen: new Set(), instanceCounter: 0, trackedImgs: [], decisions: source ? decideBlocks(body, source.prefix, opts.snapshot!) : null };
   const ctx: Ctx = { listDepth: 0, listRef: null, listInstance: 0, blockquote: 0, contentWidthPx, st };
   let children = blocks(body.childNodes, ctx);
   if (!children.length || !(children[children.length - 1] instanceof Paragraph)) children = [...children, new Paragraph({ children: [] })];
@@ -820,9 +825,42 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
 function prepareReview(body: HTMLElement, comments: CommentInfo[], keepIds = false, reservedMax = -1): ReviewState {
   const st: ReviewState = { firstEl: new Map(), lastEl: new Map(), num: new Map(), replies: new Map(), revCounter: 0, tocs: [] };
   const known = new Set(comments.map((c) => c.id));
+  // Phạm vi = đoạn chữ LIỀN NHAU đầu tiên mang mã nhận xét. Bản sao dán ở chỗ khác (cùng mã) không mở/đóng phạm vi
+  // lần nữa — tránh commentRangeEnd/commentReference trùng (Word báo nội dung không đọc được).
+  const state = new Map<string, "in" | "after">();
+  const idsOf = (el: HTMLElement) => (el.getAttribute("data-comment-ids") ?? "").split(",").map((x) => x.trim()).filter((x) => known.has(x));
+  const walk = (node: HTMLElement, active: Map<string, HTMLElement>) => {
+    for (const c of node.childNodes) {
+      if (c.nodeType === NodeType.TEXT_NODE) {
+        if (!c.rawText.trim()) continue;
+        for (const [id, el] of active) {
+          const s0 = state.get(id);
+          if (s0 === undefined) {
+            state.set(id, "in");
+            st.firstEl.set(id, el);
+          }
+          if (state.get(id) === "in") st.lastEl.set(id, el);
+        }
+        for (const [id, s0] of state) if (s0 === "in" && !active.has(id)) state.set(id, "after");
+        continue;
+      }
+      if (c.nodeType !== NodeType.ELEMENT_NODE) continue;
+      const el = c as HTMLElement;
+      const own = idsOf(el);
+      if (!own.length) {
+        walk(el, active);
+        continue;
+      }
+      const next = new Map(active);
+      for (const id of own) if (!next.has(id)) next.set(id, el);
+      walk(el, next);
+    }
+  };
+  walk(body, new Map());
+  // Phạm vi chỉ có phần tử rỗng (không chữ): vẫn giữ (nhận xét trên ảnh…).
   for (const el of body.querySelectorAll("[data-comment-ids]")) {
-    for (const id of (el.getAttribute("data-comment-ids") ?? "").split(",").map((x) => x.trim())) {
-      if (!known.has(id)) continue;
+    for (const id of idsOf(el)) {
+      if (state.has(id)) continue;
       if (!st.firstEl.has(id)) st.firstEl.set(id, el);
       st.lastEl.set(id, el);
     }

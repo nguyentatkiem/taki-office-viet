@@ -370,7 +370,7 @@ export function PivotDialog({
               <option value="value:asc">Giá trị nhỏ → lớn</option>
             </select>
           </label>
-          <label title="Tự tính lại PivotTable khi sửa ô trong vùng nguồn">
+          <label title="Tự tính lại PivotTable khi sửa ô trong vùng nguồn, hoặc khi công thức trong vùng nguồn đổi giá trị (nguồn trên 200.000 ô: chỉ khi sửa trực tiếp — dùng Dữ liệu → Làm mới PivotTable). Tùy chọn được lưu trong tệp.">
             <input type="checkbox" checked={!!p.autoRefresh} onChange={(e) => setP({ ...p, autoRefresh: e.target.checked })} /> Tự làm mới khi nguồn đổi
           </label>
         </div>

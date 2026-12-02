@@ -5,6 +5,7 @@ import type { PageSetup } from "./html-to-docx";
 import { applyReviewMarkers, parseComments, preprocessReviewXml, type CommentInfo } from "./review";
 import { annotateHtml, directAlignments, markDocumentXml, newPrefix, type DocxSource } from "./fidelity";
 import { readHeaderFooter, type HeaderFooterModel } from "./headerfooter";
+import { readPrintInfo, type PrintInfo } from "./printinfo";
 
 /** Ánh xạ style Word → HTML. Title/Subtitle mang class để editor nhận diện. */
 export const STYLE_MAP = [
@@ -37,6 +38,8 @@ export interface ImportResult {
   source?: DocxSource;
   /** Đầu trang/chân trang của các section (chỉ khi `fidelity`). */
   headerFooter?: HeaderFooterModel;
+  /** Đánh số danh sách và chú thích cho bản PDF / In (chỉ khi `fidelity`). */
+  print?: PrintInfo;
 }
 
 export interface ImportOptions {
@@ -134,7 +137,7 @@ export async function importDocx(bytes: Uint8Array, opts: ImportOptions = {}): P
   const warnings = info.warnings
     .filter((w) => w !== "headerFooter" && w !== "sections" && w !== "footnotes")
     .map((w): ImportWarning => (w === "fields" ? "fieldsKept" : w === "unsupportedObjects" ? "objectsKept" : w));
-  return { html, warnings, page: info.page, comments, source: { bytes, prefix, page: info.page }, headerFooter: await readHeaderFooter(bytes) };
+  return { html, warnings, page: info.page, comments, source: { bytes, prefix, page: info.page }, headerFooter: await readHeaderFooter(bytes), print: await readPrintInfo(bytes) };
 }
 
 export async function docxToText(bytes: Uint8Array): Promise<string> {

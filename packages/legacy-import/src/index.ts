@@ -188,7 +188,18 @@ async function stripMacros(bytes: Uint8Array, kind: "docm" | "xlsm" | "pptm", no
   }
   // Khai báo kiểu cho phần đã gỡ.
   ct = ct.replace(/<Default[^>]*ContentType="application\/vnd\.ms-office\.vbaProject"[^>]*\/>/gi, "");
-  for (const n of removed) ct = ct.replace(new RegExp(`<Override[^>]*PartName="/${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*/>`, "gi"), "");
+  // Một lượt duy nhất (tuyến tính): bỏ Override của mọi phần đã gỡ.
+  const removedSet = new Set(removed);
+  ct = ct.replace(/<Override\b[^>]*\/>/gi, (o) => {
+    const part = /PartName="\/?([^"]*)"/i.exec(o)?.[1];
+    return part !== undefined && removedSet.has(part) ? "" : o;
+  });
+  // Đích quan hệ có thể là đường dẫn tương đối: so khớp mọi hậu tố đường dẫn của phần đã gỡ (tập băm, không quét).
+  const removedSuffixes = new Set<string>();
+  for (const n of removed) {
+    removedSuffixes.add(n);
+    for (let i = n.indexOf("/"); i >= 0; i = n.indexOf("/", i + 1)) removedSuffixes.add(n.slice(i + 1));
+  }
   zip.file("[Content_Types].xml", ct);
   // Quan hệ trỏ tới phần đã gỡ; quan hệ mẫu đính kèm ở ngoài (tải mẫu từ xa khi mở tệp).
   let externalTemplate = false;
@@ -197,7 +208,8 @@ async function stripMacros(bytes: Uint8Array, kind: "docm" | "xlsm" | "pptm", no
     const next = xml.replace(/<Relationship\b[^>]*\/>/gi, (rel) => {
       const type = /Type="([^"]*)"/i.exec(rel)?.[1] ?? "";
       const target = /Target="([^"]*)"/i.exec(rel)?.[1] ?? "";
-      if (ACTIVE_REL.test(type) || removed.some((n) => n.endsWith("/" + target.replace(/^\.?\//, "")) || n === target.replace(/^\//, ""))) return "";
+      const t = target.replace(/^\.?\//, "").replace(/^(\.\.\/)+/, "");
+      if (ACTIVE_REL.test(type) || removedSuffixes.has(t)) return "";
       if (/\/attachedTemplate$/i.test(type) && /TargetMode="External"/i.test(rel)) {
         externalTemplate = true;
         return "";
@@ -336,4 +348,4 @@ export async function convertLegacy(bytes: Uint8Array, name: string): Promise<Co
 }
 
 export type { TextDoc, Workbook, Deck } from "./model";
-export { runIsolated, serveLegacyWorker, ISOLATE_DEFAULTS } from "./isolate";
+export { runIsolated, runIsolatedProcess, serveLegacyChild, serveLegacyWorker, ISOLATE_DEFAULTS } from "./isolate";

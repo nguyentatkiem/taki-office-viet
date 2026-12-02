@@ -11,7 +11,12 @@ const bridge: TakiBridge = {
   openPaths: (paths, modes) => inv(IPC.openPaths, paths, modes),
   collab: { check: (paths) => inv(IPC.collabCheck, paths) },
   legacy: { reconvertWithLibreOffice: (docId) => inv(IPC.legacyReconvert, docId) },
-  pathForFile: (file) => webUtils.getPathForFile(file),
+  // Kéo thả: chỉ File thật (do người dùng thả) mới có đường dẫn; báo cho Main cấp quyền đúng đường dẫn đó.
+  pathForFile: (file) => {
+    const p = webUtils.getPathForFile(file);
+    if (p) ipcRenderer.send(IPC.grantDropped, [p]);
+    return p;
+  },
   reload: (docId) => inv(IPC.reload, docId),
   save: (req) => inv(IPC.save, req),
   exportDoc: (req) => inv(IPC.exportDoc, req),
@@ -91,6 +96,7 @@ const bridge: TakiBridge = {
   setDirtyCount: (n) => ipcRenderer.send(IPC.dirtyCount, n),
   setTitle: (title) => ipcRenderer.send(IPC.setTitle, title),
   confirmQuit: () => ipcRenderer.send(IPC.confirmQuit),
+  takePendingPaths: () => inv(IPC.takePendingPaths),
   on: (listener) => {
     const h = (_e: unknown, ev: ShellEvent) => listener(ev);
     ipcRenderer.on(IPC.event, h);

@@ -292,7 +292,7 @@ export interface TakiBridge {
     disable(): Promise<Result<SyncStatus>>;
     syncNow(): Promise<SyncStatus>;
     conflicts(): Promise<SyncConflict[]>;
-    openConflictsFolder(): Promise<void>;
+    openConflictsFolder(): Promise<Result<boolean>>;
   };
   kv: {
     get(ns: string): Promise<unknown>;
@@ -311,10 +311,13 @@ export interface TakiBridge {
   setTitle(title: string): void;
   confirmQuit(): void;
   on(listener: (e: ShellEvent) => void): () => void;
+  /** Lấy (một lần) các tệp được mở trước khi giao diện sẵn sàng: dòng lệnh, Open With, open-file. */
+  takePendingPaths(): Promise<string[]>;
 }
 
 export const IPC = {
   info: "taki:info",
+  takePendingPaths: "taki:take-pending-paths",
   policyGet: "taki:policy-get",
   legacyReconvert: "taki:legacy-reconvert",
   pickFiles: "taki:pick-files",
@@ -351,6 +354,7 @@ export const IPC = {
   recentPin: "taki:recent-pin",
   recentRemove: "taki:recent-remove",
   recentLocate: "taki:recent-locate",
+  grantDropped: "taki:grant-dropped",
   settingsGet: "taki:settings-get",
   settingsSet: "taki:settings-set",
   settingsReset: "taki:settings-reset",

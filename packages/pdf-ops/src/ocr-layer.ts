@@ -192,6 +192,16 @@ function subsetTag(seed: string): string {
  * Trang đã có lớp OCR của TAKI bị bỏ qua (không nhân đôi); các chú thích, biểu mẫu, liên kết giữ nguyên.
  */
 export async function addOcrTextLayer(bytes: Uint8Array, pages: OcrLayerPage[], fontBytes: Uint8Array): Promise<OcrLayerResult> {
+  try {
+    return await addOcrTextLayerInner(bytes, pages, fontBytes);
+  } catch (e) {
+    // Lỗi cấu trúc PDF từ pdf-lib (Resources là số, /Rotate lạ…) → TakiError để giao diện báo lỗi rõ ràng.
+    if (e instanceof TakiError) throw e;
+    throw new TakiError("INVALID_FILE", "pdf.ocrLayer", { cause: e });
+  }
+}
+
+async function addOcrTextLayerInner(bytes: Uint8Array, pages: OcrLayerPage[], fontBytes: Uint8Array): Promise<OcrLayerResult> {
   const doc = await load(bytes);
   if (doc.isEncrypted) throw new TakiError("PASSWORD_REQUIRED");
   const warnings: PdfWarning[] = hasSignature(doc) ? ["signatureInvalidated"] : [];

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, session as electronSession, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, safeStorage, session as electronSession, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { existsSync, promises as fsp, statSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -21,9 +21,16 @@ import { CatalogService, KV_CATALOGS, KV_TRUST } from "./catalog";
 import { CatalogEntryIdSchema, CatalogKeySchema, CatalogUrlSchema, InstalledTemplateIdSchema } from "../shared/schemas";
 import { HistoryStore, KvStore, RecentStore, RecoveryStore, SessionStore, SettingsStore, TemplateStore } from "./stores";
 import { SyncService } from "./sync";
+import { isLaunchableOutput, PathGrants } from "./grants";
+import { APP_ORIGIN, APP_SCHEME, appProtocolHandler } from "./app-protocol";
 
-const isDev = !!process.env.TAKI_DEV_URL;
-if (process.env.TAKI_USER_DATA) app.setPath("userData", process.env.TAKI_USER_DATA);
+// Biến môi trường dành cho phát triển/kiểm thử: KHÔNG có tác dụng ở bản đóng gói (người dùng/kẻ khác không thể
+// dùng chúng để nạp trang lạ vào cửa sổ có cầu nối taki, đổi hồ sơ, hay chạy nhiều phiên bản song song).
+const devEnv = (name: string) => (app.isPackaged ? undefined : process.env[name]);
+const isDev = !!devEnv("TAKI_DEV_URL");
+if (devEnv("TAKI_USER_DATA")) app.setPath("userData", devEnv("TAKI_USER_DATA")!);
+// app:// phục vụ giao diện (thay file://) — phải đăng ký trước sự kiện ready.
+protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, codeCache: true } }]);
 
 const userData = app.getPath("userData");
 const recent = new RecentStore(userData);
@@ -52,10 +59,32 @@ const sync = new SyncService({
 kv.onChange = (ns) => sync.markDirty(ns);
 settings.onChange = () => sync.markDirty("settings");
 
+/**
+ * Quyền đường dẫn (bảo mật): renderer chỉ dùng được đường dẫn đến từ nguồn do Main sở hữu — xem grants.ts.
+ * TAKI_E2E_GRANT_ALL chỉ có tác dụng ở bản chưa đóng gói (kiểm thử E2E gửi đường dẫn trực tiếp).
+ */
+const grants = new PathGrants({
+  grantAll: !app.isPackaged && process.env.TAKI_E2E_GRANT_ALL === "1",
+  trusted: async (p) =>
+    !!files.findByPath(p) ||
+    lastOutputs.has(p) ||
+    (await recent.has(p)) ||
+    (await session.load()).some((t) => t.path === p) ||
+    (await recovery.list()).some((m) => m.sourcePath === p),
+});
+
 let win: BrowserWindow | null = null;
 let dirtyCount = 0;
 let quitConfirmed = false;
 const pendingPaths: string[] = [];
+/** Giao diện đã đăng ký nhận sự kiện và lấy hàng đợi mở tệp (xem takePendingPaths). */
+let rendererReady = false;
+/** Mở tệp từ hệ điều hành: gửi ngay nếu giao diện sẵn sàng, nếu không thì xếp hàng chờ giao diện tự lấy. */
+function deliverOpenPaths(paths: string[]) {
+  if (!paths.length) return;
+  if (rendererReady && win) send({ type: "open-paths", paths });
+  else pendingPaths.push(...paths);
+}
 
 const FILTER_NAMES: Record<string, string> = {
   docx: "Văn bản Word",
@@ -103,6 +132,7 @@ async function chooseSave(suggestedName: string, format: DocFormat | ExportForma
   if (r.canceled || !r.filePath) return null;
   let p = r.filePath;
   if (!exts.some((e) => p.toLowerCase().endsWith(e))) p += exts[0];
+  grants.grant(p);
   return p;
 }
 
@@ -163,12 +193,14 @@ async function openLegacy(p: string) {
 
 /** Ảnh (một hoặc nhiều) → một PDF mới chưa đặt tên; tệp ảnh gốc chỉ được đọc (PDF-05). */
 async function openImages(paths: string[]) {
+  for (const p of paths) await grants.assert(p);
   const r = await imagesToPdfDocument(paths, (p) => files.checkSource(p));
   const ref = files.registerUntitled("pdf", r.displayName);
   return { ref, bytes: r.bytes, sniff: { format: "pdf" as const, status: "editable" as const, warnings: [] }, converted: r.converted };
 }
 
 async function openOne(p: string, requested?: "edit" | "readOnly" | "copy") {
+  await grants.assert(p);
   if (isLockArtifact(p)) throw new TakiError("FORMAT_UNSUPPORTED", "lockFile");
   if (isImageName(p)) return openImages([p]);
   // Không ghi vào tệp gốc → không cần khóa cộng tác; luôn mở thành bản sao.
@@ -335,6 +367,10 @@ async function syncCall<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 function registerIpc() {
+  handle(IPC.takePendingPaths, () => {
+    rendererReady = true;
+    return pendingPaths.splice(0);
+  });
   handle(IPC.policyGet, () => getPolicy());
   handle(IPC.info, () => ({
     version: app.getVersion(),
@@ -372,8 +408,10 @@ function registerIpc() {
   handle(IPC.kvGet, (ns: unknown) => kv.get(KvNamespaceSchema.parse(ns)));
   handle(IPC.kvSet, async (ns: unknown, value: unknown) => {
     const json = JSON.stringify(value ?? null);
-    if (json.length > KV_MAX_BYTES) throw new TakiError("STORAGE_FULL", "kvTooLarge");
+    // Byte UTF-8 (không phải số đơn vị UTF-16) + giới hạn số namespace và tổng dung lượng.
+    if (Buffer.byteLength(json, "utf8") > KV_MAX_BYTES) throw new TakiError("STORAGE_FULL", "kvTooLarge");
     const name = KvNamespaceSchema.parse(ns);
+    await kv.assertQuota(name, json);
     assertKvWriteAllowed(getPolicy(), name);
     // Danh mục mẫu + khóa đã tin chỉ đổi qua catalog.add/remove (có bước đối chiếu dấu vân tay).
     if (name === KV_CATALOGS || name === KV_TRUST) throw new TakiError("PERMISSION_DENIED", "kvReserved");
@@ -389,7 +427,17 @@ function registerIpc() {
         { name: "Tất cả tệp", extensions: ["*"] },
       ],
     });
-    return r.canceled ? [] : r.filePaths;
+    if (r.canceled) return [];
+    grants.grantAll(r.filePaths);
+    return r.filePaths;
+  });
+
+  // Kéo thả: preload lấy đường dẫn thật bằng webUtils.getPathForFile(File) rồi báo cho Main (trang không gọi được kênh này).
+  // Cấp đồng bộ (không await) để lệnh openPaths gửi ngay sau đó luôn thấy quyền; mở tệp vẫn kiểm tệp thường/đuôi/kích thước.
+  ipcMain.on(IPC.grantDropped, (e, paths) => {
+    assertSender(e);
+    if (!Array.isArray(paths)) return;
+    for (const p of paths.slice(0, 200)) if (typeof p === "string" && path.isAbsolute(p)) grants.grant(p);
   });
 
   handle(IPC.classify, async (paths: unknown) => {
@@ -398,6 +446,7 @@ function registerIpc() {
       list.map(async (p) => {
         const name = path.basename(p);
         const lower = p.toLowerCase();
+        if (!(await grants.isGranted(p))) return { path: p, name, size: 0, sniff: { format: null, status: "unsupported" as const, reasonKey: "sniff.notGranted", warnings: [] } };
         if (path.isAbsolute(p) && !isLockArtifact(p) && isImageName(p)) return classifyImage(p, name);
         if (!path.isAbsolute(p) || isLockArtifact(p) || (!formatFromName(p) && !LEGACY_EXTENSIONS.some((e) => lower.endsWith(e))))
           return { path: p, name, size: 0, sniff: { format: null, status: "unsupported" as const, reasonKey: "sniff.unknown", warnings: [] } };
@@ -437,7 +486,13 @@ function registerIpc() {
 
   handle(IPC.collabCheck, async (paths: unknown) => {
     const cfg = collabConfigFrom(getPolicy().policy);
-    return Promise.all(PathsSchema.parse(paths).map(async (p) => ({ path: p, lock: files.findByPath(p) ? null : await locks.foreign(p).catch(() => null), enforce: cfg.enabled && cfg.enforceLocks })));
+    return Promise.all(
+      PathsSchema.parse(paths).map(async (p) => ({
+        path: p,
+        lock: files.findByPath(p) || !(await grants.isGranted(p)) ? null : await locks.foreign(p).catch(() => null),
+        enforce: cfg.enabled && cfg.enforceLocks,
+      })),
+    );
   });
 
   handle(IPC.openPaths, async (paths: unknown, rawModes?: unknown) => {
@@ -552,13 +607,16 @@ function registerIpc() {
   handle(IPC.recentRemove, (p: unknown) => recent.remove(String(p)));
   handle(IPC.recentLocate, (oldPath: unknown) =>
     wrap(async () => {
+      // defaultPath chỉ lấy từ mục Gần đây thật (không để renderer khiến Main chạm đường dẫn tùy ý, vd. UNC).
+      const known = typeof oldPath === "string" && (await recent.has(oldPath));
       const r = await dialog.showOpenDialog(win!, {
         properties: ["openFile"],
-        defaultPath: path.dirname(String(oldPath)),
+        defaultPath: known ? path.dirname(oldPath as string) : app.getPath("documents"),
         filters: [{ name: "Tài liệu được hỗ trợ", extensions: ["docx", "xlsx", "pptx", "pdf", "html", "htm", "md", "markdown", "csv", "tsv", ...LEGACY_EXTENSIONS.map((e) => e.slice(1))] }],
       });
       if (r.canceled || !r.filePaths[0]) return null;
       const picked = r.filePaths[0];
+      grants.grant(picked);
       if (isLockArtifact(picked)) throw new TakiError("FORMAT_UNSUPPORTED", "lockFile");
       // COLLAB-01: cùng đường mở như mọi nơi khác (khóa người khác → hỏi chỉ đọc / bản sao / vẫn sửa).
       const already = files.findByPath(picked);
@@ -584,7 +642,7 @@ function registerIpc() {
         mode = label === "Mở chỉ đọc" ? "readOnly" : label === "Mở bản sao" ? "copy" : "edit";
       }
       const doc = await openOne(picked, mode);
-      await recent.replacePath(String(oldPath), picked);
+      if (known) await recent.replacePath(oldPath as string, picked);
       return doc;
     }),
   );
@@ -616,10 +674,14 @@ function registerIpc() {
     return sync.status();
   });
   handle(IPC.syncConflicts, () => sync.conflicts());
-  handle(IPC.syncOpenConflicts, async () => {
-    const d = await sync.conflictsDir();
-    if (d) await shell.openPath(d);
-  });
+  handle(IPC.syncOpenConflicts, () =>
+    wrap(async () => {
+      const d = await sync.conflictsDir();
+      // Hiện thư mục trong trình quản lý tệp — không "mở" (không bao giờ chạy) đối tượng ở đường dẫn đó.
+      if (d) shell.showItemInFolder(d);
+      return true;
+    }),
+  );
   handle(IPC.settingsOutputFolder, async () => {
     const r = await dialog.showOpenDialog(win!, { properties: ["openDirectory", "createDirectory"] });
     return r.canceled ? null : r.filePaths[0] ?? null;
@@ -627,13 +689,22 @@ function registerIpc() {
 
   handle(IPC.recoveryWrite, async (meta: unknown, bytes: unknown) => {
     if (!(bytes instanceof Uint8Array)) throw new TakiError("INVALID_FILE");
-    await recovery.write(RecoveryMetaSchema.parse(meta), bytes);
+    const m = RecoveryMetaSchema.parse(meta);
+    // sourcePath của bản phục hồi về sau được tin để mở lại → chỉ nhận đường dẫn đã được cấp.
+    if (m.sourcePath) await grants.assert(m.sourcePath);
+    await recovery.assertQuota(m.docId, bytes.byteLength);
+    await recovery.write(m, bytes);
   });
   handle(IPC.recoveryList, () => recovery.list());
   handle(IPC.recoveryRead, (docId: unknown) => wrap(() => recovery.read(DocIdSchema.parse(docId))));
   handle(IPC.recoveryDiscard, (docId: unknown) => recovery.discard(DocIdSchema.parse(docId)));
 
-  handle(IPC.sessionSave, (tabs: unknown) => session.save(SessionTabsSchema.parse(tabs)));
+  handle(IPC.sessionSave, async (tabs: unknown) => {
+    // Phiên được tin khi khởi động lại → chỉ lưu đường dẫn đã được cấp.
+    const list = SessionTabsSchema.parse(tabs);
+    const ok = await Promise.all(list.map((t) => grants.isGranted(t.path)));
+    await session.save(list.filter((_t, i) => ok[i]));
+  });
   handle(IPC.sessionLoad, () => session.load());
 
   handle(IPC.templatesList, () => templates.list());
@@ -648,11 +719,14 @@ function registerIpc() {
   handle(IPC.catalogUninstall, (id: unknown) => wrap(() => catalog.uninstall(InstalledTemplateIdSchema.parse(id))));
 
   handle(IPC.showInFolder, async (p: unknown) => {
-    if (typeof p === "string" && path.isAbsolute(p) && (lastOutputs.has(p) || files.findByPath(p) || (await recent.has(p)))) shell.showItemInFolder(p);
+    if (typeof p === "string" && path.isAbsolute(p) && (lastOutputs.has(p) || files.findByPath(p) || (await recent.has(p))) && (await grants.isGranted(p))) shell.showItemInFolder(p);
   });
   handle(IPC.openExternalFile, async (p: unknown) => {
-    // Chỉ mở tệp do ứng dụng vừa xuất/lưu hoặc trong danh sách gần đây.
-    if (typeof p === "string" && path.isAbsolute(p) && ((await recent.has(p)) || lastOutputs.has(p))) await shell.openPath(p);
+    // Chỉ mở tệp do chính ứng dụng vừa xuất trong phiên này, và chỉ đuôi tài liệu (không bao giờ là tệp chạy được).
+    if (typeof p !== "string" || !lastOutputs.has(p) || !isLaunchableOutput(p)) throw new TakiError("PATH_NOT_GRANTED", "openExternal");
+    const st = await fsp.lstat(p).catch(() => null);
+    if (!st?.isFile()) throw new TakiError("PATH_NOT_GRANTED", "openExternal");
+    await shell.openPath(p);
   });
 
   ipcMain.on(IPC.dirtyCount, (e, n) => {
@@ -743,6 +817,38 @@ function applyMenu(visible: boolean) {
   if (!mac) win?.setMenuBarVisibility(visible);
 }
 
+/**
+ * Một lần sau khi chuyển giao diện từ file:// sang app://: chép các khóa localStorage của ứng dụng (từ điển chính tả
+ * riêng "taki.dict", tên tác giả nhận xét "taki.author"…) từ origin file:// cũ sang origin app://taki mới.
+ * Không có thì người dùng nâng cấp sẽ mất từ điển riêng.
+ */
+async function migrateLocalStorage(w: BrowserWindow) {
+  if (isDev) return;
+  const marker = path.join(userData, "ls-app-scheme-migrated");
+  if (existsSync(marker)) return;
+  // Dùng chính cửa sổ chính (chưa nạp giao diện) — không tạo cửa sổ phụ.
+  const blank = path.join(userData, "ls-migrate.html");
+  try {
+    await fsp.writeFile(blank, "<!doctype html><title>TAKI Office Việt</title>");
+    await w.loadFile(blank);
+    const json = (await w.webContents.executeJavaScript(
+      `JSON.stringify(Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith("taki.")).map((k) => [k, localStorage.getItem(k)])))`,
+    )) as string;
+    const entries = JSON.parse(json) as Record<string, string>;
+    if (Object.keys(entries).length) {
+      await w.loadURL(`${APP_ORIGIN}/__migrate`).catch(() => undefined);
+      await w.webContents.executeJavaScript(
+        `(() => { const e = ${JSON.stringify(entries)}; for (const k of Object.keys(e)) if (localStorage.getItem(k) === null) localStorage.setItem(k, e[k]); return true; })()`,
+      );
+    }
+  } catch (e) {
+    console.warn("[migrate localStorage]", e);
+  } finally {
+    await fsp.rm(blank, { force: true }).catch(() => undefined);
+    await fsp.writeFile(marker, String(Date.now())).catch(() => undefined);
+  }
+}
+
 /** Chỉ nhận tham số là tệp tồn tại có đuôi được nhận diện (bỏ qua thư mục ứng dụng, cờ Chromium…). */
 function pathsFromArgv(argv: string[]): string[] {
   return argv
@@ -756,7 +862,7 @@ function pathsFromArgv(argv: string[]): string[] {
         return false;
       }
       const lower = p.toLowerCase();
-      return !!formatFromName(p) || LEGACY_EXTENSIONS.some((e) => lower.endsWith(e));
+      return !!formatFromName(p) || LEGACY_EXTENSIONS.some((e) => lower.endsWith(e)) || isImageName(p);
     });
 }
 
@@ -787,6 +893,8 @@ async function createWindow() {
   win.webContents.on("will-navigate", (e) => e.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.session.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  // Kiểm quyền đồng bộ (navigator.permissions, clipboard-read…) cũng mặc định từ chối; chỉ cho phép ghi clipboard và cảm biến font cơ bản.
+  win.webContents.session.setPermissionCheckHandler((_wc, perm) => perm === "clipboard-sanitized-write");
   win.on("close", (e) => {
     if (dirtyCount > 0 && !quitConfirmed) {
       e.preventDefault();
@@ -799,19 +907,32 @@ async function createWindow() {
     locks.releaseAllSync();
   });
   win.webContents.on("did-finish-load", () => {
-    if (pendingPaths.length) send({ type: "open-paths", paths: pendingPaths.splice(0) });
+    // Chỉ khi giao diện thật đã nạp (không phải trang tạm dùng để chép localStorage).
+    if (!isDev && !win?.webContents.getURL().startsWith(`${APP_ORIGIN}/index.html`)) return;
+    // Không đẩy hàng đợi ở đây: giao diện React có thể chưa đăng ký nhận sự kiện → tệp bị bỏ mất.
+    // Giao diện tự gọi takePendingPaths sau khi đăng ký.
   });
-  if (isDev) await win.loadURL(process.env.TAKI_DEV_URL!);
-  else await win.loadFile(path.join(__dirname, "renderer/index.html"));
+  // Chỉ khung chính chuyển trang mới làm giao diện mất bộ đăng ký sự kiện ("did-start-loading" phát cả với khung con,
+  // ví dụ khung xem trước Markdown/HTML → hàng đợi mở tệp bị treo).
+  win.webContents.on("did-navigate", () => {
+    rendererReady = false;
+  });
+  if (isDev) await win.loadURL(devEnv("TAKI_DEV_URL")!);
+  else {
+    // Chép localStorage từ origin file:// cũ TRƯỚC khi giao diện app:// đọc nó (chỉ lần đầu sau nâng cấp).
+    await migrateLocalStorage(win);
+    await win.loadURL(`${APP_ORIGIN}/index.html`);
+  }
 }
 
 // Một phiên bản: tệp mở từ OS chuyển vào cửa sổ hiện có.
-if (!process.env.TAKI_MULTI_INSTANCE && !app.requestSingleInstanceLock()) {
+if (!devEnv("TAKI_MULTI_INSTANCE") && !app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", (_e, argv) => {
     const p = pathsFromArgv(argv);
-    if (p.length) send({ type: "open-paths", paths: p });
+    grants.grantAll(p);
+    deliverOpenPaths(p);
     if (win) {
       if (win.isMinimized()) win.restore();
       win.focus();
@@ -819,10 +940,12 @@ if (!process.env.TAKI_MULTI_INSTANCE && !app.requestSingleInstanceLock()) {
   });
   app.on("open-file", (e, p) => {
     e.preventDefault();
-    if (win && !win.webContents.isLoading()) send({ type: "open-paths", paths: [p] });
-    else pendingPaths.push(p);
+    grants.grant(p);
+    deliverOpenPaths([p]);
   });
-  pendingPaths.push(...pathsFromArgv(process.argv));
+  const argvPaths = pathsFromArgv(process.argv);
+  grants.grantAll(argvPaths);
+  pendingPaths.push(...argvPaths);
   app.whenReady().then(async () => {
     // Chính sách tổ chức (P2 · ORG-01) — đọc một lần lúc khởi động, trước khi đăng ký IPC.
     const policy = await loadPolicy({ packaged: app.isPackaged, override: process.env.TAKI_POLICY_FILE });
@@ -830,6 +953,7 @@ if (!process.env.TAKI_MULTI_INSTANCE && !app.requestSingleInstanceLock()) {
     applyOrgPolicyAtStartup(policy);
     if (policy.errors.length) console.warn("[policy]", policy.source, policy.errors);
     registerIpc();
+    protocol.handle(APP_SCHEME, appProtocolHandler(path.join(__dirname, "renderer")));
     await createWindow();
     sync.start();
     // Theo dõi sửa ngoài (CORE-07) bằng polling fingerprint — ổn định trên mọi filesystem/USB.

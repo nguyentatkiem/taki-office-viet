@@ -147,9 +147,28 @@ export class SessionStore {
   }
 }
 
+/** Giới hạn bản phục hồi (bảo mật: renderer bị chiếm không thể làm đầy đĩa). */
+export const RECOVERY_LIMITS = { perSnapshot: 512 * 1024 * 1024, snapshots: 100, total: 2 * 1024 * 1024 * 1024 };
+
 /** Snapshot phục hồi tách khỏi tệp gốc (RecoverySnapshot §4). */
 export class RecoveryStore {
   constructor(private dir: string) {}
+  async assertQuota(docId: string, size: number): Promise<void> {
+    this.files(docId);
+    const sizes = new Map<string, number>();
+    let names: string[] = [];
+    try {
+      names = await fsp.readdir(this.dir);
+    } catch {
+      names = [];
+    }
+    for (const n of names) {
+      if (!n.endsWith(".bin")) continue;
+      const st = await fsp.stat(path.join(this.dir, n)).catch(() => null);
+      if (st?.isFile()) sizes.set(n.slice(0, -4), st.size);
+    }
+    checkQuota(sizes, docId, size, { perItem: RECOVERY_LIMITS.perSnapshot, count: RECOVERY_LIMITS.snapshots, total: RECOVERY_LIMITS.total }, "recovery");
+  }
   private files(docId: string) {
     if (!/^[\w-]+$/.test(docId)) throw new TakiError("INVALID_FILE", "docId");
     return { meta: path.join(this.dir, `${docId}.json`), bin: path.join(this.dir, `${docId}.bin`) };
@@ -199,8 +218,41 @@ export class RecoveryStore {
 }
 
 /** Kho JSON theo không gian tên, ghi nguyên tử, mỗi namespace một tệp trong userData/kv. */
+/** Giới hạn kho kv (bảo mật: renderer bị chiếm không thể làm đầy đĩa). Tính theo BYTE UTF-8, không phải độ dài chuỗi. */
+export const KV_LIMITS = { perNamespace: 8 * 1024 * 1024, namespaces: 64, total: 64 * 1024 * 1024 };
+
+/** Kiểm hạn mức: `sizes` = kích thước hiện có theo namespace (byte). Ném STORAGE_FULL khi vượt. */
+export function checkQuota(sizes: Map<string, number>, key: string, bytes: number, lim: { perItem: number; count: number; total: number }, what: string): void {
+  if (bytes > lim.perItem) throw new TakiError("STORAGE_FULL", `${what}TooLarge`);
+  if (!sizes.has(key) && sizes.size >= lim.count) throw new TakiError("STORAGE_FULL", `${what}TooMany`);
+  let total = bytes;
+  for (const [k, v] of sizes) if (k !== key) total += v;
+  if (total > lim.total) throw new TakiError("STORAGE_FULL", `${what}Total`);
+}
+
 export class KvStore {
   constructor(private dir: string) {}
+  /** Kích thước (byte) từng namespace đang có trên đĩa. */
+  async sizes(): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    let names: string[] = [];
+    try {
+      names = await fsp.readdir(this.dir);
+    } catch {
+      return out;
+    }
+    for (const n of names) {
+      if (!n.endsWith(".json") || n.startsWith(".")) continue;
+      const st = await fsp.stat(path.join(this.dir, n)).catch(() => null);
+      if (st?.isFile()) out.set(n.slice(0, -5), st.size);
+    }
+    return out;
+  }
+  /** Hạn mức cho một lần ghi từ renderer (byte UTF-8 của JSON). */
+  async assertQuota(ns: string, json: string): Promise<void> {
+    this.file(ns);
+    checkQuota(await this.sizes(), ns, Buffer.byteLength(json, "utf8"), { perItem: KV_LIMITS.perNamespace, count: KV_LIMITS.namespaces, total: KV_LIMITS.total }, "kv");
+  }
   private file(ns: string) {
     if (!/^[a-z0-9][a-z0-9.-]{0,63}$/.test(ns)) throw new TakiError("PERMISSION_DENIED", "kvNamespace");
     return path.join(this.dir, `${ns}.json`);

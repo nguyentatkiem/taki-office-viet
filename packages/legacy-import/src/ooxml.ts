@@ -21,6 +21,14 @@ const MERGE_AREA_BUDGET = 250_000;
 const MAX_MERGES = 100_000;
 /** Word: tối đa 63 cột. */
 const WORD_MAX_COLS = 63;
+/** Ô nối tiếp do rowSpan sinh ra (thư viện docx chèn một ô vMerge vào MỖI hàng bên dưới) — ngân sách mỗi bảng. */
+const ROWSPAN_CELL_BUDGET = 20_000;
+/** Kích thước tối đa của tệp OOXML tạo ra. */
+export const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
+
+function assertOutputSize(n: number) {
+  if (n > MAX_OUTPUT_BYTES) throw new Error("outputTooLarge");
+}
 
 const hexColor = (c: string | undefined) => (c && /^[0-9A-F]{6}$/i.test(c) ? c : undefined);
 
@@ -69,22 +77,45 @@ function paragraph(p: Para): Paragraph {
   });
 }
 
-/** Kẹp colSpan/rowSpan vào kích thước bảng thật (ô gộp khổng lồ làm Word/trình biên tập treo). */
+/**
+ * Kẹp colSpan/rowSpan vào kích thước bảng thật (ô gộp khổng lồ làm Word/trình biên tập treo).
+ * rowSpan chỉ giữ khi mọi hàng bên dưới còn chỗ cho ô nối tiếp, và trong ngân sách ô nối tiếp của bảng
+ * (N hàng cùng gộp tới cuối bảng sinh ~N²/2 ô nối tiếp).
+ */
 function clampTable(rows: Extract<TextDoc["blocks"][number], { type: "table" }>["rows"], declaredCols?: number) {
   // Số cột thật: số cột khai báo, hoặc số ô nhiều nhất trong một hàng (ô gộp không tự tạo thêm cột).
   const width = Math.min(WORD_MAX_COLS, Math.max(1, Math.floor(finite(declaredCols) ?? 0) || Math.max(1, ...rows.map((r) => r.cells.length))));
-  return rows.map((r, ri) => {
+  // Bước 1: colSpan trong bề rộng bảng.
+  const base = rows.map((r) => {
     let used = 0;
     const cells = [];
     for (const c of r.cells) {
       if (used >= width) break;
       const colSpan = Math.min(Math.max(1, Math.floor(finite(c.colSpan) ?? 1)), width - used);
-      const rowSpan = Math.min(Math.max(1, Math.floor(finite(c.rowSpan) ?? 1)), rows.length - ri);
       used += colSpan;
-      cells.push({ ...c, colSpan, rowSpan });
+      cells.push({ ...c, colSpan, rowSpan: Math.max(1, Math.floor(finite(c.rowSpan) ?? 1)) });
     }
-    return { cells };
+    return { cells, used };
   });
+  // Bước 2: rowSpan — mỗi hàng bên dưới phải còn chỗ (ô của chính hàng + ô nối tiếp ≤ bề rộng).
+  const covered = new Array<number>(rows.length).fill(0);
+  let budget = ROWSPAN_CELL_BUDGET;
+  for (let ri = 0; ri < base.length; ri++) {
+    for (const c of base[ri].cells) {
+      let span = Math.min(c.rowSpan, base.length - ri);
+      for (let k = 1; k < span; k++) {
+        const r = ri + k;
+        if (base[r].used + covered[r] + c.colSpan > width || budget < k) {
+          span = k;
+          break;
+        }
+      }
+      for (let k = 1; k < span; k++) covered[ri + k] += c.colSpan;
+      budget -= span - 1;
+      c.rowSpan = span;
+    }
+  }
+  return base.map((r) => ({ cells: r.cells }));
 }
 
 export async function writeDocx(doc: TextDoc, title?: string): Promise<Uint8Array> {
@@ -131,7 +162,9 @@ export async function writeDocx(doc: TextDoc, title?: string): Promise<Uint8Arra
     numbering: { config: [{ reference: "taki-bullet", levels: levels(false) }, { reference: "taki-num", levels: levels(true) }] },
     sections: [{ children: children.length ? children : [new Paragraph("")] }],
   });
-  return new Uint8Array(await Packer.toBuffer(d));
+  const out = new Uint8Array(await Packer.toBuffer(d));
+  assertOutputSize(out.length);
+  return out;
 }
 
 export function safeSheetName(name: string, used: Set<string>): string {
@@ -255,19 +288,48 @@ export async function writeXlsx(wb: Workbook, notes: string[] = []): Promise<Uin
     }
     const { kept, dropped } = normalizeMerges(s.merges, budget);
     droppedMerges += dropped;
-    for (const m of kept) {
-      try {
-        ws.mergeCells(m.r1 + 1, m.c1 + 1, m.r2 + 1, m.c2 + 1);
-      } catch {
-        droppedMerges++; // vùng gộp chồng nhau trong tệp nguồn: bỏ vùng sau
-      }
-    }
+    droppedMerges += applyMerges(ws, kept);
   });
   if (droppedMerges) notes.push(`${droppedMerges} vùng gộp ô không hợp lệ, chồng nhau hoặc quá lớn đã bị bỏ.`);
   if (droppedFormulas) notes.push(`${droppedFormulas} công thức tham chiếu sheet bị đổi tên không viết lại được — chỉ giữ giá trị.`);
   if (renames.size) notes.push(`${renames.size} tên sheet không hợp lệ trong Excel (quá 31 ký tự, ký tự cấm hoặc trùng) đã được đổi.`);
   if (allHidden && sheets.length) notes.push("Mọi sheet trong tệp nguồn đều ẩn — sheet đầu tiên được hiện ra.");
-  return new Uint8Array(await out.xlsx.writeBuffer());
+  const buf = new Uint8Array(await out.xlsx.writeBuffer({ zip: { compression: "DEFLATE" } } as Parameters<typeof out.xlsx.writeBuffer>[0]));
+  assertOutputSize(buf.length);
+  return buf;
+}
+
+/**
+ * Gộp ô không qua bước kiểm chồng lấn của ExcelJS (quét MỌI vùng đã gộp cho mỗi vùng mới → bình phương số vùng):
+ * tự kiểm chồng lấn bằng tập ô đã chiếm (tổng diện tích đã bị giới hạn bởi ngân sách), rồi gọi mergeCells với
+ * danh sách vùng tạm rỗng. Trả số vùng bị bỏ vì chồng nhau.
+ */
+function applyMerges(ws: ExcelJS.Worksheet, merges: Sheet["merges"]): number {
+  const occupied = new Set<number>();
+  const key = (r: number, c: number) => r * XL_COLS + c;
+  const w = ws as unknown as { _merges: Record<string, unknown> };
+  let dropped = 0;
+  for (const m of merges) {
+    let clash = false;
+    for (let r = m.r1; r <= m.r2 && !clash; r++) for (let c = m.c1; c <= m.c2; c++) if (occupied.has(key(r, c))) { clash = true; break; }
+    if (clash) {
+      dropped++; // vùng gộp chồng nhau trong tệp nguồn: bỏ vùng sau
+      continue;
+    }
+    for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) occupied.add(key(r, c));
+    const all = w._merges;
+    w._merges = {};
+    try {
+      ws.mergeCells(m.r1 + 1, m.c1 + 1, m.r2 + 1, m.c2 + 1);
+    } catch {
+      dropped++;
+    } finally {
+      const added = w._merges;
+      w._merges = all;
+      Object.assign(all, added);
+    }
+  }
+  return dropped;
 }
 
 const b64 = (u: Uint8Array) => Buffer.from(u).toString("base64");
@@ -310,6 +372,9 @@ export async function writePptx(deck: Deck, title?: string): Promise<Uint8Array>
     }
     if (sl.notes) slide.addNotes(cleanText(sl.notes));
   }
-  const out = (await p.write({ outputType: "uint8array" })) as Uint8Array | ArrayBuffer;
-  return out instanceof Uint8Array ? out : new Uint8Array(out);
+  // pptxgenjs chỉ nén (DEFLATE) với outputType "STREAM" — các kiểu khác bỏ qua `compression` và ghi STORE (tệp phình to).
+  const out = (await p.write({ outputType: "STREAM", compression: true })) as Uint8Array | ArrayBuffer;
+  const bytes = out instanceof Uint8Array ? new Uint8Array(out.buffer, out.byteOffset, out.byteLength) : new Uint8Array(out);
+  assertOutputSize(bytes.length);
+  return bytes;
 }

@@ -533,7 +533,13 @@ export function tableData(t: TableModel): string {
 function buildTableFrame(s: Shape, id: number): XEl {
   const pxf = el("p:xfrm");
   setXfrm(pxf, { ...s, rot: 0 });
-  const tbl = el("a:tbl", {}, [el("a:tblPr", { firstRow: "1", bandRow: "1" }), el("a:tblGrid")]);
+  // Bảng dán/nhân bản từ bảng có kiểu: giữ kiểu bảng gốc (cùng tệp nên tableStyleId có trong tableStyles.xml
+  // hoặc là kiểu dựng sẵn của PowerPoint) để màu tiêu đề/xen kẽ không mất sau khi lưu.
+  const st = s.table!.styleInfo;
+  const tblPr = st?.styleId
+    ? el("a:tblPr", { firstRow: st.firstRow ? "1" : undefined, bandRow: st.bandRow ? "1" : undefined }, [el("a:tableStyleId", {}, [text(st.styleId)])])
+    : el("a:tblPr", { firstRow: "1", bandRow: "1" });
+  const tbl = el("a:tbl", {}, [tblPr, el("a:tblGrid")]);
   patchTable(tbl, s.table!, null);
   return el("p:graphicFrame", {}, [
     el("p:nvGraphicFramePr", {}, [el("p:cNvPr", { id, name: s.name || `Bảng ${id}` }), el("p:cNvGraphicFramePr", {}, [el("a:graphicFrameLocks", { noGrp: "1" })]), el("p:nvPr")]),

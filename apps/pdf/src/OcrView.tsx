@@ -308,7 +308,13 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
       try {
         await saveSearchable();
       } catch (e) {
-        host.notify(`Không tạo được PDF tìm kiếm được: ${(e as Error).message}`, "error");
+        const code = (e as { code?: string }).code;
+        host.notify(
+          code === "INVALID_FILE"
+            ? "Không tạo được PDF tìm kiếm được: cấu trúc tệp PDF không hỗ trợ thêm lớp chữ. Tệp gốc không bị thay đổi."
+            : `Không tạo được PDF tìm kiếm được: ${(e as Error).message}`,
+          "error",
+        );
       } finally {
         setSaving(false);
         setProgress(null);

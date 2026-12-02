@@ -1056,6 +1056,8 @@ export function pivotPartsXml(p: PivotModel, layout: PivotLayout, src: PivotSour
     pageFields +
     dataFields +
     `<pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="0" showLastColumn="1"/>` +
+    // Tùy chọn riêng của TAKI (Excel/LibreOffice bỏ qua phần mở rộng có uri lạ; extLst luôn là phần tử cuối).
+    (p.autoRefresh ? `<extLst><ext uri="${TAKI_PIVOT_EXT_URI}" xmlns:taki="${TAKI_PIVOT_NS}"><taki:pivotOptions autoRefresh="1"/></ext></extLst>` : "") +
     `</pivotTableDefinition>`;
   return { tableXml, cacheXml, recordsXml };
 }
@@ -1217,6 +1219,10 @@ function frameOf(tableXml: string): { anchor: { r: number; c: number }; extent: 
 }
 
 /** Phân tích định nghĩa gốc thành PivotModel sửa được; trả lý do nếu ngoài phạm vi hỗ trợ. */
+/** Phần mở rộng TAKI trong pivotTableDefinition (tùy chọn chỉ ứng dụng này dùng). */
+export const TAKI_PIVOT_EXT_URI = "{6B1E7C3A-2D4F-4A8B-9C5E-7F0A1B2C3D4E}";
+export const TAKI_PIVOT_NS = "urn:taki-office:pivot:1";
+
 export function parsePivotDefinition(tableXml: string, cacheXml: string, sheetName: string): { model: Omit<PivotModel, "id" | "src">; reason?: string } {
   const frame = frameOf(tableXml) ?? { anchor: { r: 0, c: 0 }, extent: { r1: 0, c1: 0, r2: 0, c2: 0 } };
   const root = /<pivotTableDefinition\b[^>]*>/.exec(tableXml)?.[0] ?? "";
@@ -1313,6 +1319,7 @@ export function parsePivotDefinition(tableXml: string, cacheXml: string, sheetNa
   else if (attrOf(/<pivotField\b[^>]*>/.exec(firstRow)?.[0] ?? "", "sortType") === "descending") base.sort = { by: "label", dir: "desc" };
   if (!base.values.length) return fail("không có trường giá trị");
   if (foreign.length) base.foreign = [...new Set(foreign)].join(", ");
+  if (tableXml.includes(TAKI_PIVOT_EXT_URI) && /<[\w]+:pivotOptions\b[^>]*\sautoRefresh="1"/.test(tableXml)) base.autoRefresh = true;
   return { model: base };
 }
 
@@ -1355,6 +1362,60 @@ export async function readPivots(bytes: Uint8Array): Promise<Map<string, PivotMo
     }
   }
   return out;
+}
+
+/**
+ * Trong tệp, chỉ số trường của PivotTable là chỉ số **cacheField**, không phải cột nguồn. Hai thứ trùng nhau
+ * khi cache vừa dựng; nhưng nếu nguồn đã chèn/xóa cột mà chưa làm mới (Excel/LibreOffice khớp trường theo tên),
+ * cache giữ danh sách trường cũ. Sau khi nạp, đổi chỉ số cache → cột nguồn hiện tại theo **tên tiêu đề**.
+ * Trường không còn trong tiêu đề → PivotTable chỉ xem (giữ nguyên văn).
+ */
+export function alignPivotFieldsToHeaders(model: WorkbookModel, host: SheetModel, p: PivotModel): void {
+  if (p.readOnly || !p.src?.cacheXml) return;
+  const names = [...p.src.cacheXml.matchAll(/<cacheField\b[^>]*>/g)].map((m) => attrOf(m[0], "name") ?? "");
+  const ref = parseSourceRef(p.source, host.name);
+  if (!ref || !names.length) return;
+  const srcSheet = model.sheets.find((x) => x.name.toLowerCase() === ref.sheet.toLowerCase());
+  if (!srcSheet) return;
+  const headers: string[] = [];
+  for (let c = ref.range.c1; c <= ref.range.c2; c++) {
+    const v = srcSheet.cells.get(key(ref.range.r1, c))?.v;
+    headers.push(v === null || v === undefined ? "" : String(v));
+  }
+  if (headers.length === names.length && headers.every((h, i) => h === names[i])) return;
+  const norm = (x: string) => x.normalize("NFC").trim().toLocaleLowerCase("vi");
+  const byName = new Map<string, number>();
+  headers.forEach((h, i) => { if (h && !byName.has(h)) byName.set(h, i); });
+  const byNorm = new Map<string, number>();
+  headers.forEach((h, i) => { const k = norm(h); if (k && !byNorm.has(k)) byNorm.set(k, i); });
+  const missing: string[] = [];
+  const map = (f: number): number => {
+    const n = names[f];
+    const i = n === undefined ? undefined : byName.get(n) ?? byNorm.get(norm(n));
+    if (i === undefined) {
+      missing.push(n ?? `#${f}`);
+      return -1;
+    }
+    return i;
+  };
+  const rows = p.rows.map(map);
+  const cols = p.cols.map(map);
+  const values = p.values.map((v) => ({ ...v, field: map(v.field) }));
+  const filters = p.filters.map((x) => ({ ...x, field: map(x.field) }));
+  const dateGroups: NonNullable<PivotModel["dateGroups"]> = {};
+  for (const [f, g] of Object.entries(p.dateGroups ?? {})) {
+    const i = map(Number(f));
+    if (i >= 0 && g) dateGroups[i] = g;
+  }
+  if (missing.length) {
+    p.readOnly = `trường nguồn không còn: ${[...new Set(missing)].join(", ")}`;
+    return;
+  }
+  p.rows = rows;
+  p.cols = cols;
+  p.values = values;
+  p.filters = filters;
+  p.dateGroups = Object.keys(dateGroups).length ? dateGroups : undefined;
 }
 
 /* ---------- Biến đổi phần gốc theo thao tác cấu trúc ---------- */

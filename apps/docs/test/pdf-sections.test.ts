@@ -85,4 +85,45 @@ describe("dữ liệu PDF theo section của Word", () => {
     const changed = buildPdfSections({ html: "<p>x</p>", model: one, setup: { pageSize: "A4", landscape: false, margins: setup.margins }, setupChanged: true, title: "T", css: "", final: false });
     expect(Math.round(changed[0].widthPt)).toBe(595);
   });
+
+  it("chỉ đổi lề trên tài liệu A5: PDF giữ khổ A5 gốc, lề mới", () => {
+    const a5 = { evenAndOdd: false, sections: [{ titlePg: false, landscape: false, page: pg({ wTw: 8391, hTw: 11906 }), parts: [] }] } as HeaderFooterModel;
+    const init = { pageSize: "A4", landscape: false, margins: { top: 1134, right: 1134, bottom: 1134, left: 1701 } };
+    const now = { ...init, margins: { ...init.margins, left: 2000 } };
+    const [s] = buildPdfSections({ html: "<p>Một</p>", model: a5, setup: now, setupChanged: true, initialSetup: init, title: "T", css: "", final: false });
+    expect([Math.round(s.widthPt), Math.round(s.heightPt), s.marginLeftPt]).toEqual([420, 595, 100]);
+  });
+
+  it("601 section trộn thư giống nhau → gộp thành 1 lần dựng, giữ ngắt trang giữa các thư", () => {
+    const many: HeaderFooterModel = {
+      evenAndOdd: false,
+      sections: Array.from({ length: 601 }, (_, i) => ({ titlePg: false, landscape: false, page: pg(i < 600 ? { endBlock: `B${i}` } : {}), parts: [part("header", "default", "Công ty Ví Dụ")] })),
+    };
+    const html = Array.from({ length: 601 }, (_, i) => `<p data-tk-id="tk1_B${i}">Thư ${i}</p>`).join("");
+    const out = buildPdfSections({ html, model: many, prefix: "tk1", setup, setupChanged: false, title: "T", css: "", final: false });
+    expect(out).toHaveLength(1);
+    expect((out[0].html.match(/dx-sect-break/g) ?? []).length).toBe(600);
+    expect(out[0].html).toContain("Thư 600");
+  });
+  it("section khác đầu trang / đánh số lại không bị gộp", () => {
+    const two: HeaderFooterModel = {
+      evenAndOdd: false,
+      sections: [
+        { titlePg: false, landscape: false, page: pg({ endBlock: "B0" }), parts: [part("header", "default", "A")] },
+        { titlePg: false, landscape: false, page: pg({ endBlock: "B1", numStart: 1 }), parts: [part("header", "default", "A")] },
+        { titlePg: false, landscape: false, page: pg({}), parts: [part("header", "default", "B")] },
+      ],
+    };
+    const html = `<p data-tk-id="tk1_B0">a</p><p data-tk-id="tk1_B1">b</p><p data-tk-id="tk1_B2">c</p>`;
+    expect(buildPdfSections({ html, model: two, prefix: "tk1", setup, setupChanged: false, title: "T", css: "", final: false })).toHaveLength(3);
+  });
+
+  it("đầu trang cao hơn lề trên → thân bị đẩy xuống (lề trên lớn hơn đỉnh đầu trang)", () => {
+    const tall: HFPart = { kind: "header", type: "default", editable: true, paragraphs: Array.from({ length: 6 }, (_, i) => ({ align: "left" as const, bold: false, italic: false, sizePt: 14, segments: [{ text: `Dòng ${i}` }] })) };
+    const one: HeaderFooterModel = { evenAndOdd: false, sections: [{ titlePg: false, landscape: false, page: pg({}), parts: [tall] }] };
+    const [s] = buildPdfSections({ html: "<p>x</p>", model: one, setup, setupChanged: false, title: "T", css: "", final: false });
+    // hd = 30pt, 6 dòng × 14pt × 1,2 = 100,8pt → lề trên ≥ 132,8pt (gốc 56,7pt).
+    expect(s.html).toMatch(/@page\{size:595\.30pt 841\.90pt;margin:132\.80pt/);
+  });
 });
+

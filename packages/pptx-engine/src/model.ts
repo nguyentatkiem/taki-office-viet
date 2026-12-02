@@ -97,7 +97,7 @@ export interface TableModel {
   /** Khóa cột gốc (c{chỉ số}) song song với cols. */
   colKeys?: (string | undefined)[];
   /** Kiểu bảng gốc (tableStyleId + cờ hàng tiêu đề/xen kẽ): chỉ để tính màu hiển thị theo vị trí, không ghi. */
-  styleInfo?: { firstRow: boolean; bandRow: boolean; accent: string };
+  styleInfo?: { firstRow: boolean; bandRow: boolean; accent: string; styleId?: string };
 }
 
 export interface MediaRef {

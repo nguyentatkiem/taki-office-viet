@@ -211,6 +211,22 @@ Giới hạn còn lại: ~~PDF nhiều section dùng đầu/chân trang của se
 - Rà soát độc lập, đã sửa kèm test: (1) **nghiêm trọng** — In/xuất hỏng với tài liệu > ~7 trang hoặc có ảnh lớn vì HTML nạp qua URL `data:` (giới hạn ~2 MB): nay HTML phục vụ từ bộ nhớ qua giao thức riêng `taki-print:` trên **một** phiên in dùng chung (chặn mạng, không JS, mã tài liệu chỉ tồn tại lúc nạp), có giới hạn thời gian nạp/dựng và tổng dung lượng; (2) thiết lập trang của section cuối lấy nhầm `sectPr` cũ trong `w:sectPrChange`; (3) section liền mạch khác khổ/hướng bị gộp chung trang; (4) ngắt section trong mục danh sách không tách được (nay tách danh sách, danh sách số đánh số tiếp; một khối kết thúc nhiều section); (5) section rỗng bị bỏ (nay là một trang có đầu/chân trang, giữ đánh số lại) và section cuối khổ A5/Legal… bị ép A4/Letter khi người dùng chưa đổi thiết lập. Thêm: không gửi kèm HTML cả tài liệu khi đã có section; In có nút Hủy; đầu/chân trang có ảnh/bảng → cảnh báo “chỉ in phần chữ”. E2E thêm tài liệu 16 trang có ảnh ~3 MB (xuất và in đủ trang).
 - Giới hạn: section “liền mạch” cùng khổ gộp vào section trước; bản in là ảnh (không phải chữ vector); đầu/chân trang có ảnh/bảng chỉ in phần chữ; trình soạn (khung trang trên màn hình) vẫn đánh số liên tục, chưa hiện khổ ngang của section giữa.
 
+### Rà soát lượt 2 — Word (sau 0.5.0)
+
+Agent rà soát độc lập (tệp mẫu nhiều tính năng, LibreOffice, Electron thật) xác nhận 9 lỗi; đã sửa kèm test hồi quy:
+- **Nghiêm trọng — lưu lần 2 mất định dạng cả tài liệu:** sau khi Lưu, shell thay đối tượng `doc` → trình Word nhập lại tệp với tiền tố mã khối mới, ảnh chụp khối và HTML trong trình soạn vẫn mang tiền tố cũ → lần lưu sau dựng lại cả tài liệu từ HTML (mất phông, cỡ, giãn dòng, viền bảng, một ngắt section…). Nay chỉ nạp lại khi `docId`/nội dung đổi.
+- Bảng có ô gộp sau khi thêm/xóa hàng cột, gộp/tách: lưới cột theo tổng gridSpan, ô còn lại giữ tcPr gốc (nền, viền), độ rộng bảng giữ.
+- Tăng/giảm cấp mục danh sách có sẵn: giữ numId gốc, chỉ đổi ilvl (không tạo danh sách mới bắt đầu lại từ 1); không thêm định nghĩa đánh số thừa.
+- Sửa chữ trong điều khiển nội dung (w:sdt) cấp thân: bọc lại trong sdtPr/sdtContent gốc.
+- Chỉ đổi lề trên A5/Legal/khổ riêng: giữ pgSz gốc (DOCX và PDF); chỉ đổi hướng: giữ kích thước, đổi chiều.
+- Xóa vắt qua ngắt section: PDF tách section đúng như tệp DOCX lưu ra.
+- PDF/In: in nội dung chú thích cuối trang (cuối section) và cuối tài liệu; danh sách số theo numFmt/lvlText của numbering.xml (1. / a) / i.); số chú thích cuối tài liệu i, ii… theo endnotePr.
+- Hơn 500 section (trộn thư): gộp section tương thích khi dựng PDF (giữ ngắt trang), giới hạn IPC 2000.
+- Dán bản sao đoạn có nhận xét/chú thích: mỗi nhận xét/chú thích chỉ một tham chiếu (giữ lần đầu).
+- Kèm theo: quét khối theo dấu nháy (thuộc tính có ">"); ngắt section trong w:sdt/w:customXml cấp thân; hộp thoại đầu/chân trang xóa đoạn 1 không làm định dạng gốc trượt sang đoạn khác, cỡ chữ hiện đúng (thêm 16–24 pt); đầu/chân trang cao hơn lề → đẩy thân xuống; partHtml theo cỡ chữ/khoảng cách đoạn gốc; liên kết sửa lại dùng lại quan hệ sẵn có, gỡ quan hệ liên kết thừa.
+- Bằng chứng: `apps/docs/test/fidelity-review2.test.ts` (trình soạn thật + `packages/docx-engine/test/fixtures/review-hand.docx`), `packages/docx-engine/test/{fidelity-review2,printinfo}.test.ts`, `apps/docs/test/{pdf-sections,header-footer-ui}.test.ts`; E2E `tests/e2e/docx-hf.mjs` mục 4b (sửa → lưu → sửa → lưu: 69/70 đoạn không sửa giữ nguyên byte). Tệp kết quả các kịch bản (bảng gộp, thụt cấp, sdt, lưu 2 lần, xóa vắt section) mở được bằng LibreOffice; danh sách thụt cấp hiện “b) Mục hai”.
+- Giới hạn còn lại: chú thích cuối trang in ở cuối section (không ở chân từng trang); chiều cao đầu/chân trang khi in là ước tính; odd/even page theo số trang hiển thị (như Word). Chưa thử với tệp do Microsoft Word thật tạo.
+
 ### OCR tự nhận hướng trang, ảnh → PDF (02/12/2026)
 
 - **Tự nhận hướng trang (PDF-05):** bản build không có dữ liệu OSD của tesseract (chỉ lõi LSTM), nên khi kết quả 0° kém (độ tin cậy TB < 70 hoặc < 60% từ tin cậy), ứng dụng nhận dạng ảnh thu nhỏ (×0,6) ở 0/90/270/180°, chấm điểm = số chữ cái trong từ ≥ 2 chữ có độ tin cậy ≥ 60 (nhân tỉ lệ tin cậy), chỉ xoay khi hướng mới ≥ 1,5 lần và ≥ 20 điểm; dừng sớm khi một hướng vượt trội. Ma trận ảnh-đã-xoay → ảnh gốc ghép với nghịch đảo viewport pdf.js nên lớp chữ khớp trang như đang hiển thị; tùy chọn “Tự xoay trang theo chữ” cộng góc vào /Rotate của bản sao.
@@ -264,3 +280,14 @@ Bốn nhánh làm song song, mỗi nhánh được một agent rà mã độc l�
 | PDF-05 | Tự nhận hướng trang khi OCR; mở PNG/JPEG/WebP/GIF/BMP thành PDF | Có, cần kiểm thử — chưa chỉnh nghiêng nhẹ; TIFF chưa hỗ trợ |
 | XLS-10 | PivotTable: Hàng/Cột/Giá trị/Bộ lọc, tổng phụ, nhóm ngày; lưu thành PivotTable thật; giữ pivot có sẵn | Có, cần kiểm thử — chưa mở bằng Excel thật; chưa có trường tính toán, % tổng |
 | PPT-06 | Sửa ô bảng, chèn/xóa hàng cột, gộp/tách, nền, viền, căn chỉnh; ô không sửa giữ nguyên XML | Có, cần kiểm thử — chưa đổi kiểu bảng, chưa chép/dán vùng ô |
+
+### Rà soát bảo mật tiến trình Main (sau 0.5.0)
+
+Giả định renderer bị chiếm (gọi `window.taki.*` với tham số độc hại). Đã sửa, có unit test (`apps/shell/test/security.test.ts`) và E2E `tests/e2e/security.mjs` (chạy không có móc cấp quyền):
+- **Quyền đường dẫn** (`apps/shell/src/main/grants.ts`): renderer không còn tự đưa đường dẫn tùy ý cho Main để đọc/ghi/mở. Chỉ dùng được đường dẫn từ hộp thoại hệ thống, hệ điều hành (dòng lệnh, open-file, second-instance), kéo thả (preload lấy bằng `webUtils.getPathForFile(File)`), hoặc dữ liệu Main tự giữ (Gần đây, phiên đã lọc, bản phục hồi đã kiểm, tài liệu đang mở, tệp vừa xuất). Áp cho `openPaths`, `classify`, `collab.check`, `recent.locate`, `showInFolder`, `session.save`, `recovery.write`. Đường dẫn UNC chưa cấp bị từ chối trước mọi truy cập hệ tệp. `openExternalFile` chỉ mở tệp do ứng dụng vừa xuất trong phiên, đuôi tài liệu (không bao giờ tệp chạy được).
+- **Thư mục đồng bộ**: “Mở thư mục xung đột” chỉ hiện thư mục thật (không liên kết) bằng trình quản lý tệp; bộ đồng bộ từ chối ghi/đọc/xóa qua liên kết tượng trưng bên trong “TAKI Office Sync”.
+- **Giao diện phục vụ từ `app://taki`** thay cho `file://` — CSP `'self'` không còn khớp mọi tệp trên đĩa. localStorage (từ điển riêng, tên tác giả) được chép một lần từ origin cũ. Kiểm quyền (permission check) mặc định từ chối.
+- **Biến môi trường phát triển** `TAKI_DEV_URL`, `TAKI_USER_DATA`, `TAKI_MULTI_INSTANCE` không có tác dụng ở bản đóng gói.
+- **Hạn mức** kv (8 MiB/namespace tính theo byte UTF-8, tối đa 64 namespace, tổng 64 MiB) và bản phục hồi (512 MiB/bản, 100 bản, tổng 2 GiB).
+
+E2E dùng `TAKI_E2E_GRANT_ALL=1` (chỉ bản chưa đóng gói) vì chúng gửi đường dẫn trực tiếp thay hộp thoại.

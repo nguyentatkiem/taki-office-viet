@@ -1,6 +1,6 @@
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { deleteCols, deleteRows, EMU_PER_INCH, insertCol, insertRow, loadPptx, mapCells, mergeCells, newDeck, newId, newTable, readPart, resizeColumn, resizeRow, sampleChart, savePptx, scaleTable, splitCell, tableSize, themedShape, type CellBorder, type ChartModel, type Deck, type Para, type PptxHandle, type PptxWarning, type Run, type Shape, type Slide, type TableCell, type TableModel } from "@taki/pptx-engine";
+import { anchorOf, deleteCols, deleteRows, expandRange, EMU_PER_INCH, insertCol, insertRow, loadPptx, mapCells, mergeCells, newDeck, newId, newTable, readPart, resizeColumn, resizeRow, sampleChart, savePptx, scaleTable, splitCell, tableSize, themedShape, type CellBorder, type ChartModel, type Deck, type Para, type PptxHandle, type PptxWarning, type Run, type Shape, type Slide, type TableCell, type TableModel } from "@taki/pptx-engine";
 import { TakiError } from "@taki/core";
 import { Banner, Icon, isComposing, printDocument, type EditorHandle, type EditorProps } from "@taki/ui";
 import type { DesignState, FormatState, SlideActions } from "./actions";
@@ -113,6 +113,8 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   };
   const undo = () => {
     if (editingId || tableSel?.editing) {
+      // Gọi từ nút trên ruy-băng: tiêu điểm đang ở nút → đưa về vùng đang gõ rồi mới hoàn tác/làm lại chữ.
+      if (editorRef.current && document.activeElement !== editorRef.current) editorRef.current.focus();
       document.execCommand("undo");
       return;
     }
@@ -123,6 +125,8 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   };
   const redo = () => {
     if (editingId || tableSel?.editing) {
+      // Gọi từ nút trên ruy-băng: tiêu điểm đang ở nút → đưa về vùng đang gõ rồi mới hoàn tác/làm lại chữ.
+      if (editorRef.current && document.activeElement !== editorRef.current) editorRef.current.focus();
       document.execCommand("redo");
       return;
     }
@@ -178,6 +182,15 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   useEffect(() => {
     if (tableSel && !(selection.size === 1 && selection.has(tableSel.id))) setTableSel(null);
   }, [selection, tableSel]);
+  // Đổi slide (nhân bản, xóa, điều hướng): bỏ vùng chọn ô — slide bản sao có cùng mã hình nên ô đang sửa
+  // không được “dính” sang slide mới (chữ đã ghi qua flushAndCommit trước khi đổi).
+  const lastCur = useRef(cur);
+  useEffect(() => {
+    if (lastCur.current === cur) return;
+    lastCur.current = cur;
+    if (editorRef.current && tableSel?.editing) editorRef.current.dataset.skip = "1";
+    setTableSel(null);
+  }, [cur, tableSel]);
 
   /** Đọc chữ ô đang sửa (không ghi): trả null nếu không đổi. Đánh dấu bỏ qua để ô không tự ghi lần nữa khi gỡ. */
   const flushCell = (): { r: number; c: number; paras: Para[] } | null => {
@@ -190,6 +203,16 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     const { text: _t, ...props } = cell.paras[0]?.runs[0] ?? { text: "" };
     const paras = domToParagraphs(el, props);
     return sameParagraphs(paras, cell.paras) ? null : { r: tableSel.fr, c: tableSel.fc, paras };
+  };
+
+  /** Đọc chữ ô đang sửa mà KHÔNG thoát chế độ sửa (lưu nháp/lưu/xuất PDF trong lúc gõ). null nếu không đổi. */
+  const readCell = (): { id: string; r: number; c: number; paras: Para[] } | null => {
+    if (!tableSel?.editing || !editorRef.current || !tableShape?.table) return null;
+    const cell = tableShape.table.rows[tableSel.fr]?.cells[tableSel.fc];
+    if (!cell) return null;
+    const { text: _t, ...props } = cell.paras[0]?.runs[0] ?? { text: "" };
+    const paras = domToParagraphs(editorRef.current, props);
+    return sameParagraphs(paras, cell.paras) ? null : { id: tableShape.id, r: tableSel.fr, c: tableSel.fc, paras };
   };
 
   const setCellParas = (t: TableModel, r: number, c: number, paras: Para[]): TableModel => {
@@ -309,8 +332,9 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   const goSlide = (i: number, mode: "single" | "toggle" | "range" = "single") => {
     if (!deck) return;
     const idx = Math.max(0, Math.min(deck.slides.length - 1, i));
-    if (editingId) flushAndCommit();
+    if (editingId || tableSel?.editing) flushAndCommit();
     setSelection(new Set());
+    setTableSel(null);
     if (mode === "toggle") {
       const n = new Set(slideSel);
       const k = deck.slides[idx].key;
@@ -324,9 +348,28 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     setCur(idx);
   };
 
+  /** Ghi chữ đang gõ (hộp chữ hoặc ô bảng) vào model mà không thoát chế độ sửa; trả về deck hiện tại. */
+  const commitPending = (): Deck | null => {
+    const f = readEditing();
+    const fc = readCell();
+    let d = deckRef.current;
+    if (!d) return null;
+    if (f) d = updateShapes(d, cur, [f.id], (s) => ({ ...s, paragraphs: f.paras }));
+    if (fc) d = updateShapes(d, cur, [fc.id], (s) => (s.table ? { ...s, table: setCellParas(s.table, fc.r, fc.c, fc.paras) } : s));
+    if (d !== deckRef.current) commit(d);
+    return d;
+  };
+
+  /** Kết thúc mọi chế độ sửa chữ (hộp chữ và ô bảng) và ghi thay đổi vào slide hiện tại — trước khi đổi/nhân bản slide. */
   const flushAndCommit = () => {
     const f = flushEditing();
-    if (f && deckRef.current) commit(updateShapes(deckRef.current, cur, [f.id], (s) => ({ ...s, paragraphs: f.paras })));
+    const tid = tableSel?.editing ? tableShape?.id : undefined;
+    const fc = tid ? flushCell() : null;
+    let d = deckRef.current;
+    if (!d) return;
+    if (f) d = updateShapes(d, cur, [f.id], (s) => ({ ...s, paragraphs: f.paras }));
+    if (fc && tid) d = updateShapes(d, cur, [tid], (s) => (s.table ? { ...s, table: setCellParas(s.table, fc.r, fc.c, fc.paras) } : s));
+    if (d !== deckRef.current) commit(d);
   };
 
   const selectedSlideKeys = () => (slideSel.size ? slideSel : new Set(slide ? [slide.key] : []));
@@ -688,9 +731,12 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     },
     tableMerge() {
       if (!tableShape || !tsel) return;
+      // Vùng gộp có thể nở ra để bao ô gộp sẵn ở trên/trái: chọn đúng ô neo của vùng đã gộp (không đứng trên ô bị che).
+      const g = expandRange(tableShape.table!, cellRange(tableShape.table!));
       commitTable(tableShape.id, (t) => mergeCells(t, cellRange(t)));
-      const g = cellRange(tableShape.table!);
-      setTableSel({ id: tableShape.id, ar: g.r0, ac: g.c0, fr: g.r0, fc: g.c0, editing: false });
+      const nt = deckRef.current?.slides[cur]?.shapes.find((x) => x.id === tableShape.id)?.table;
+      const a = nt ? anchorOf(nt, g.r0, g.c0) : { r: g.r0, c: g.c0 };
+      setTableSel({ id: tableShape.id, ar: a.r, ac: a.c, fr: a.r, fc: a.c, editing: false });
     },
     tableSplit() {
       if (!tableShape || !tsel) return;
@@ -790,17 +836,12 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     async serialize() {
       // Không thoát chế độ sửa (bộ lưu nháp gọi định kỳ); chỉ commit khi nội dung thực sự đổi.
       flushNotes();
-      const f = readEditing();
-      let d = deckRef.current;
-      if (f && d) {
-        d = updateShapes(d, cur, [f.id], (s) => ({ ...s, paragraphs: f.paras }));
-        commit(d);
-      }
+      const d = commitPending();
       if (!d || !handleRef.current) throw new TakiError("PROCESS_FAILED", "deckNotLoaded");
       return savePptx(d, handleRef.current);
     },
     async exportAs(format) {
-      const d = deckRef.current;
+      const d = commitPending();
       if (!d) throw new TakiError("PROCESS_FAILED", "deckNotLoaded");
       if (format !== "pdf") throw new TakiError("FEATURE_UNAVAILABLE", `pptx→${format}`);
       const wIn = d.size.cx / EMU_PER_INCH;

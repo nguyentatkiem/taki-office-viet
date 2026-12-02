@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS, TakiError, baseName, formatFromName, type RecentEntry
 import { endpointOf } from "@taki/ai-provider";
 import type { SessionTab } from "../shared/api";
 import { atomicWrite, JsonStore, sha256, withFileLock } from "./fs-utils";
+import { cleanLabel, isLockArtifact } from "./locks";
 
 export const MAX_RECENT = 50;
 
@@ -24,7 +25,8 @@ export class RecentStore {
   async list(): Promise<RecentEntry[]> {
     const { items } = await this.store.read();
     const checked = await Promise.all(
-      items.map(async (e) => {
+      // COLLAB-01: tệp khóa (~$…, .~lock.…, .~taki-lock.…) không bao giờ hiện như tài liệu.
+      items.filter((e) => !isLockArtifact(e.path)).map(async (e) => {
         const st = await fsp.stat(e.path).catch(() => null);
         return { ...e, missing: !st?.isFile(), size: st?.size, mtimeMs: st ? Math.floor(st.mtimeMs) : undefined };
       }),
@@ -33,7 +35,7 @@ export class RecentStore {
   }
   async add(p: string): Promise<void> {
     const fmt = formatFromName(p);
-    if (!fmt) return;
+    if (!fmt || isLockArtifact(p)) return;
     await this.mutate((all) => {
       const prev = all.find((e) => e.path === p);
       const items = all.filter((e) => e.path !== p);
@@ -95,7 +97,7 @@ export function migrateSettings(raw: unknown): UserSettings {
     theme: r.theme === "light" || r.theme === "dark" ? r.theme : "system",
     schemaVersion: DEFAULT_SETTINGS.schemaVersion,
     aiConfig: migrateAi((r as { aiConfig?: unknown }).aiConfig),
-    displayName: typeof r.displayName === "string" ? r.displayName.slice(0, 100) : undefined,
+    displayName: typeof r.displayName === "string" ? cleanLabel(r.displayName) : undefined,
   } as UserSettings;
 }
 
@@ -215,6 +217,27 @@ export class KvStore {
     await fsp.mkdir(this.dir, { recursive: true });
     await withFileLock(f, () => atomicWrite(f, new TextEncoder().encode(JSON.stringify(value ?? null))));
     this.onChange?.(ns);
+  }
+  /**
+   * Đọc-sửa-ghi dưới cùng khóa tệp với `set` (SYNC-01): một `set` đồng thời không thể chen giữa đọc và ghi.
+   * `fn` trả `undefined` = không ghi.
+   */
+  async update(ns: string, fn: (cur: unknown) => unknown | undefined): Promise<void> {
+    const f = this.file(ns);
+    await fsp.mkdir(this.dir, { recursive: true });
+    const wrote = await withFileLock(f, async () => {
+      let cur: unknown = null;
+      try {
+        cur = JSON.parse(await fsp.readFile(f, "utf8"));
+      } catch {
+        cur = null;
+      }
+      const next = fn(cur);
+      if (next === undefined) return false;
+      await atomicWrite(f, new TextEncoder().encode(JSON.stringify(next ?? null)));
+      return true;
+    });
+    if (wrote) this.onChange?.(ns);
   }
   /** SYNC-01: báo sau mỗi lần ghi namespace (đánh dấu cần đồng bộ). */
   onChange?: (ns: string) => void;

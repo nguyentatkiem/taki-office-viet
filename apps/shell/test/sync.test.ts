@@ -66,7 +66,7 @@ describe("SYNC-01 · bộ máy đồng bộ", () => {
     const r1 = await a.sync();
     expect(r1.pushed).toBeGreaterThan(0);
     const root = path.join(f, SYNC_DIR_NAME);
-    expect(JSON.parse(await fsp.readFile(path.join(root, "format.json"), "utf8"))).toEqual({ format: "taki-sync", version: 1 });
+    expect(JSON.parse(await fsp.readFile(path.join(root, "format.json"), "utf8"))).toMatchObject({ format: "taki-sync", version: 1, folderId: expect.stringMatching(/^[a-z0-9-]{8,80}$/) });
     expect(readdirSync(path.join(root, "items", "profiles"))).toContain("p1.json");
     expect(readdirSync(path.join(root, "devices"))).toEqual(["a.json"]);
     const r2 = await b.sync();
@@ -324,7 +324,8 @@ describe("SYNC-01 · bộ chuyển đổi", () => {
     ]);
     const s = (await kv.get("profiles")) as { profiles: { id: string; name: string }[]; defaultId: string };
     expect(s.profiles.map((p) => p.name)).toEqual(["B2", "C"]);
-    expect(s.defaultId).toBe("b");
+    // defaultId không bị tự "sửa" (hồ sơ có thể chưa về tới); nơi đọc tự rơi về hồ sơ đầu tiên.
+    expect(s.defaultId).toBe("a");
   });
   it("cài đặt: chỉ nhận giá trị hợp lệ trong danh sách trắng, bỏ khóa bị chính sách ép", async () => {
     const st = new MemSettings();

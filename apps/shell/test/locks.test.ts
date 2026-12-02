@@ -61,7 +61,8 @@ describe("COLLAB-01 khóa sửa", () => {
     const dir = tmp();
     const f = path.join(dir, "a.xlsx");
     writeFileSync(f, "x");
-    let t = 1_000_000;
+    // Đồng hồ giả bắt đầu từ giờ thật: tuổi khóa còn tính theo mtime tệp khóa (đồng hồ máy chủ tệp).
+    let t = Date.now();
     const a = mgr("dev-a", "A", { now: () => t });
     const b = mgr("dev-b", "B", { now: () => t });
     await a.acquire(f);

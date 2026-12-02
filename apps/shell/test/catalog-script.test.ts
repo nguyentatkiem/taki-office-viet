@@ -29,7 +29,25 @@ describe("scripts/catalog.mjs", () => {
     expect(verifyCatalogSignature(bytes, sig, [publicKey])).toBe(publicKey);
     const cat = parseCatalog(bytes);
     expect(cat.publicKey).toBe(publicKey);
-    expect(cat.templates).toMatchObject([{ id: "cong-van-di", kind: "docx", file: "files/Công văn đi.docx" }]);
+    expect(cat.templates).toMatchObject([{ id: "cong-van-di", kind: "docx", file: `files/${encodeURIComponent("Công văn đi.docx")}` }]);
+    expect(new URL(cat.templates[0].file, "https://vd.example/kho/catalog.json").pathname).toBe(`/kho/files/${encodeURIComponent("Công văn đi.docx")}`);
     expect(run("verify", path.join(dir, "catalog.json"), publicKey)).toContain("hợp lệ");
+  });
+
+  it("build: mã trùng được đánh -2, -3; tên có # hay ? được mã hóa nên ứng dụng tải đúng tệp", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "taki-pub-"));
+    await fsp.mkdir(path.join(dir, "files"));
+    for (const n of ["Báo giá.docx", "bao-gia.xlsx", "BÁO GIÁ.pptx", "a#b?.docx"]) await fsp.writeFile(path.join(dir, "files", n), await makeOoxml(n.endsWith("xlsx") ? "xlsx" : n.endsWith("pptx") ? "pptx" : "docx"));
+    run("build", dir);
+    const cat = JSON.parse(await fsp.readFile(path.join(dir, "catalog.json"), "utf8")) as { templates: { id: string; file: string; sha256: string }[] };
+    const ids = cat.templates.map((t) => t.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.filter((i) => i.startsWith("bao-gia")).sort()).toEqual(["bao-gia", "bao-gia-2", "bao-gia-3"]);
+    const hash = cat.templates.find((t) => t.file.includes("a%23b"))!;
+    expect(hash.file).toBe("files/a%23b%3F.docx");
+    expect(new URL(hash.file, "https://vd.example/kho/catalog.json").hash).toBe("");
+    expect(hash.sha256).toMatch(/^[0-9a-f]{64}$/);
+    // Danh mục do build tạo ra được ứng dụng chấp nhận (không lỗi trùng mã).
+    expect(() => parseCatalog(new TextEncoder().encode(JSON.stringify({ ...cat, name: "x" })))).not.toThrow();
   });
 });

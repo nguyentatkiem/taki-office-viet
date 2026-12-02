@@ -24,6 +24,9 @@ export type TemplateKind = (typeof TEMPLATE_KINDS)[number];
 /** Khóa công khai Ed25519 thô 32 byte, base64 (44 ký tự, kết thúc "="). */
 export const RawKeySchema = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, "khóa Ed25519 base64 (32 byte)");
 
+/** Phiên bản dạng số chấm (≤4 thành phần), cho phép hậu tố semver "-beta.1" và "+build". */
+export const VERSION_RE = /^\d{1,6}(\.\d{1,6}){0,3}(-[0-9A-Za-z-]{1,20}(\.[0-9A-Za-z-]{1,20}){0,4})?(\+[0-9A-Za-z.-]{1,40})?$/;
+
 const FieldSchema = z
   .object({
     key: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/),
@@ -38,7 +41,7 @@ const FieldSchema = z
 const EntrySchema = z
   .object({
     id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "id chỉ gồm a-z, 0-9, '-'"),
-    version: z.string().regex(/^\d{1,6}(\.\d{1,6}){0,3}$/, "phiên bản dạng 1.2.3"),
+    version: z.string().regex(VERSION_RE, "phiên bản dạng 1.2.3 (có thể kèm -beta.1)"),
     name: z.string().min(1).max(200),
     category: z.string().min(1).max(100).default("Khác"),
     kind: z.enum(TEMPLATE_KINDS),
@@ -59,12 +62,18 @@ export const CatalogSchema = z
     updated: z.string().max(40).optional(),
     /** Khóa công khai của nhà phát hành — chỉ dùng để hiện dấu vân tay khi người dùng thêm danh mục (TOFU). */
     publicKey: RawKeySchema.optional(),
-    templates: z.array(EntrySchema).max(CATALOG_LIMITS.maxTemplates),
+    /** Từng mục được kiểm riêng: mục sai bị bỏ qua (kèm lý do), không làm hỏng cả danh mục. */
+    templates: z.array(z.unknown()).max(CATALOG_LIMITS.maxTemplates),
   })
   .strip();
 
-export type Catalog = z.infer<typeof CatalogSchema>;
 export type CatalogEntry = z.infer<typeof EntrySchema>;
+export interface SkippedEntry {
+  index: number;
+  id?: string;
+  reason: string;
+}
+export type Catalog = Omit<z.infer<typeof CatalogSchema>, "templates"> & { templates: CatalogEntry[]; skipped: SkippedEntry[] };
 
 const fail = (detail: string): never => {
   throw new TakiError("INVALID_FILE", detail);
@@ -84,12 +93,25 @@ export function parseCatalog(bytes: Uint8Array): Catalog {
     const i = r.error.issues[0];
     throw new TakiError("INVALID_FILE", `catalogSchema:${i.path.join(".")}: ${i.message}`);
   }
+  const templates: CatalogEntry[] = [];
+  const skipped: SkippedEntry[] = [];
+  r.data.templates.forEach((raw, index) => {
+    const e = EntrySchema.safeParse(raw);
+    if (e.success) {
+      templates.push(e.data);
+      return;
+    }
+    const i = e.error.issues[0];
+    const id = raw && typeof raw === "object" && typeof (raw as { id?: unknown }).id === "string" ? String((raw as { id: string }).id).slice(0, 64) : undefined;
+    skipped.push({ index, ...(id ? { id } : {}), reason: `${i.path.join(".")}: ${i.message}` });
+  });
+  // Trùng id → lỗi cả danh mục (không đoán bản nào đúng).
   const seen = new Set<string>();
-  for (const t of r.data.templates) {
+  for (const t of templates) {
     if (seen.has(t.id)) fail(`catalogDuplicate:${t.id}`);
     seen.add(t.id);
   }
-  return r.data;
+  return { ...r.data, templates, skipped };
 }
 
 const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
@@ -141,13 +163,35 @@ export function sha256Hex(b: Uint8Array): string {
   return createHash("sha256").update(b).digest("hex");
 }
 
-/** So sánh phiên bản dạng số chấm: 1.10 > 1.9; thiếu thành phần = 0. */
+/**
+ * So sánh phiên bản: 1.10 > 1.9; thiếu thành phần = 0; theo semver, bản phát hành > bản thử
+ * (1.0.0 > 1.0.0-rc.1), định danh thử so số theo số, chữ theo thứ tự ASCII; "+build" bị bỏ qua.
+ */
 export function compareVersions(a: string, b: string): number {
-  const pa = a.split(".").map((x) => parseInt(x, 10) || 0);
-  const pb = b.split(".").map((x) => parseInt(x, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+  const split = (v: string) => {
+    const core = v.split("+")[0];
+    const dash = core.indexOf("-");
+    return { nums: (dash < 0 ? core : core.slice(0, dash)).split(".").map((x) => parseInt(x, 10) || 0), pre: dash < 0 ? null : core.slice(dash + 1).split(".") };
+  };
+  const A = split(a);
+  const B = split(b);
+  for (let i = 0; i < Math.max(A.nums.length, B.nums.length); i++) {
+    const d = (A.nums[i] ?? 0) - (B.nums[i] ?? 0);
     if (d) return d < 0 ? -1 : 1;
+  }
+  if (!A.pre || !B.pre) return A.pre === B.pre ? 0 : A.pre ? -1 : 1;
+  for (let i = 0; i < Math.max(A.pre.length, B.pre.length); i++) {
+    const x = A.pre[i];
+    const y = B.pre[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const nx = /^\d+$/.test(x);
+    const ny = /^\d+$/.test(y);
+    if (nx && ny) {
+      const d = parseInt(x, 10) - parseInt(y, 10);
+      if (d) return d < 0 ? -1 : 1;
+    } else if (nx !== ny) return nx ? -1 : 1;
+    else if (x !== y) return x < y ? -1 : 1;
   }
   return 0;
 }
@@ -175,15 +219,65 @@ export function checkFetchUrl(input: string | URL): URL {
   throw new TakiError("PERMISSION_DENIED", u.protocol === "http:" ? "catalogInsecureHttp" : "catalogBadUrl");
 }
 
-/** URL tệp/ảnh trong danh mục: tương đối theo catalog.json hoặc tuyệt đối; cũng phải qua checkFetchUrl. */
+/**
+ * Máy "nội bộ": loopback, mạng riêng, link-local, CGNAT, "localhost"/".localhost", ".local", IPv6 ULA/link-local/ánh xạ IPv4.
+ * Chỉ xét dạng chữ của host (không phân giải DNS).
+ */
+export function isPrivateHost(hostname: string): boolean {
+  let h = hostname.toLowerCase().replace(/\.$/, "");
+  if (h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h === "") return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  if (h.includes(":")) {
+    if (h === "::" || h === "::1") return true;
+    const mapped = /^::ffff:(.+)$/.exec(h);
+    if (mapped) {
+      const m = mapped[1];
+      if (/^\d+\.\d+\.\d+\.\d+$/.test(m)) return isPrivateHost(m);
+      // ::ffff:7f00:1 → 127.0.0.1
+      const parts = m.split(":").map((x) => parseInt(x, 16));
+      if (parts.length === 2 && parts.every((n) => Number.isFinite(n))) return isPrivateHost(`${parts[0] >> 8}.${parts[0] & 255}.${parts[1] >> 8}.${parts[1] & 255}`);
+      return true;
+    }
+    return /^f[cd]/.test(h) || /^fe[89ab]/.test(h);
+  }
+  return false;
+}
+
+/**
+ * Tham chiếu (tệp, ảnh, chuyển hướng) đi từ `base`: danh mục https thì tham chiếu phải https;
+ * danh mục ở máy công cộng thì tham chiếu không được trỏ vào máy nội bộ (tránh dùng ứng dụng dò mạng nội bộ).
+ */
+export function checkRef(base: URL, target: URL): URL {
+  const t = checkFetchUrl(target);
+  if (base.protocol === "https:" && t.protocol !== "https:") throw new TakiError("PERMISSION_DENIED", "catalogRefInsecure");
+  if (!isPrivateHost(base.hostname) && isPrivateHost(t.hostname)) throw new TakiError("PERMISSION_DENIED", "catalogRefPrivate");
+  return t;
+}
+
+/** URL tệp/ảnh trong danh mục: tương đối theo vị trí cuối của catalog.json (sau chuyển hướng) hoặc tuyệt đối. */
 export function resolveRef(catalogUrl: string, ref: string): URL {
+  let base: URL;
   let u: URL;
   try {
-    u = new URL(ref, catalogUrl);
+    base = new URL(catalogUrl);
+    u = new URL(ref, base);
   } catch {
     throw new TakiError("PERMISSION_DENIED", "catalogBadUrl");
   }
-  return checkFetchUrl(u);
+  return checkRef(base, u);
+}
+
+/** URL chữ ký: thêm ".sig" vào đường dẫn, giữ nguyên query (…/catalog.json?v=1 → …/catalog.json.sig?v=1). */
+export function sigUrlOf(catalogUrl: string): string {
+  const u = new URL(catalogUrl);
+  u.hash = "";
+  u.pathname += ".sig";
+  return u.toString();
 }
 
 /** Chuẩn hóa URL danh mục để so sánh/lưu (bỏ fragment). */
@@ -226,13 +320,51 @@ export function checkContentTypes(xml: string, kind: TemplateKind): string | nul
   return "templateWrongKind";
 }
 
-/** Ảnh xem trước: chỉ PNG/JPEG/WebP theo chữ ký byte → data URL. */
+/** Kích thước tối đa (mỗi chiều) của ảnh xem trước — chặn ảnh "bom giải nén" nhỏ về byte nhưng khổng lồ về điểm ảnh. */
+export const MAX_PREVIEW_PIXELS = 4096;
+
+/** Đọc kích thước ảnh PNG/JPEG/WebP từ phần đầu tệp; không đọc được → null. */
+export function imageSize(b: Uint8Array): { mime: string; width: number; height: number } | null {
+  const be32 = (o: number) => ((b[o] << 24) >>> 0) + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3];
+  const le16 = (o: number) => b[o] | (b[o + 1] << 8);
+  const le24 = (o: number) => b[o] | (b[o + 1] << 8) | (b[o + 2] << 16);
+  if (b.length >= 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && String.fromCharCode(...b.subarray(12, 16)) === "IHDR") return { mime: "image/png", width: be32(16), height: be32(20) };
+  if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) {
+    let o = 2;
+    while (o + 9 < b.length) {
+      if (b[o] !== 0xff) return null;
+      const marker = b[o + 1];
+      if (marker === 0xff) {
+        o++;
+        continue;
+      }
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        o += 2;
+        continue;
+      }
+      const len = (b[o + 2] << 8) | b[o + 3];
+      // SOF0..SOF15 trừ DHT(C4), JPG(C8), DAC(CC)
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { mime: "image/jpeg", height: (b[o + 5] << 8) | b[o + 6], width: (b[o + 7] << 8) | b[o + 8] };
+      if (len < 2) return null;
+      o += 2 + len;
+    }
+    return null;
+  }
+  if (b.length >= 30 && String.fromCharCode(...b.subarray(0, 4)) === "RIFF" && String.fromCharCode(...b.subarray(8, 12)) === "WEBP") {
+    const chunk = String.fromCharCode(...b.subarray(12, 16));
+    if (chunk === "VP8 ") return { mime: "image/webp", width: le16(26) & 0x3fff, height: le16(28) & 0x3fff };
+    if (chunk === "VP8L") {
+      const bits = b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24);
+      return { mime: "image/webp", width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+    }
+    if (chunk === "VP8X") return { mime: "image/webp", width: le24(24) + 1, height: le24(27) + 1 };
+  }
+  return null;
+}
+
+/** Ảnh xem trước: chỉ PNG/JPEG/WebP theo chữ ký byte, kích thước ≤ 4096×4096 → data URL. */
 export function previewDataUrl(bytes: Uint8Array): string | null {
-  const b = bytes;
-  let mime: string | null = null;
-  if (b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) mime = "image/png";
-  else if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) mime = "image/jpeg";
-  else if (b.length > 12 && String.fromCharCode(...b.subarray(0, 4)) === "RIFF" && String.fromCharCode(...b.subarray(8, 12)) === "WEBP") mime = "image/webp";
-  if (!mime) return null;
-  return `data:${mime};base64,${Buffer.from(b).toString("base64")}`;
+  const s = imageSize(bytes);
+  if (!s || s.width < 1 || s.height < 1 || s.width > MAX_PREVIEW_PIXELS || s.height > MAX_PREVIEW_PIXELS) return null;
+  return `data:${s.mime};base64,${Buffer.from(bytes).toString("base64")}`;
 }

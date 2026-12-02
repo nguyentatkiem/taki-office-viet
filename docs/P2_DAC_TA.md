@@ -25,7 +25,7 @@ Ngoài phạm vi P2 này: sửa cùng lúc theo thời gian thực, tài khoản
 
 | Hệ điều hành | Đường dẫn |
 | --- | --- |
-| Windows | `%ProgramData%\TAKI Office\policy.json` |
+| Windows | `C:\ProgramData\TAKI Office\policy.json` (cố định ở bản cài đặt; không đọc biến `%ProgramData%`) |
 | macOS | `/Library/Application Support/TAKI Office/policy.json` |
 | Linux | `/etc/taki-office/policy.json` |
 
@@ -48,7 +48,8 @@ Biến `TAKI_POLICY_FILE` chỉ có tác dụng ở bản chưa đóng gói (ph�
 **Quy tắc xử lý tệp:**
 
 - **Hỏng thì đóng.** JSON hỏng hoặc không đọc được thì mọi mục có thể nới quyền nhận giá trị hạn chế nhất: tắt AI, tắt kho mẫu trực tuyến, tắt đồng bộ, khóa sửa là bắt buộc, cấm đăng ký MCP, khóa hồ sơ. Một mục sai kiểu thì chỉ mục đó bị đóng.
-- **Khóa lạ thì chỉ cảnh báo.** Bản cũ đọc được chính sách của bản mới.
+- **Mục cấp ngoài lạ thì chỉ cảnh báo.** Bản cũ đọc được chính sách của bản mới.
+- **Khóa lạ bên trong một mục thì mục đó hỏng → đóng**, vì gõ nhầm tên khóa hạn chế (`enable` thay vì `enabled`) không được phép âm thầm mất tác dụng. Phần tử sai trong `features.disabled` chỉ bỏ phần tử đó.
 - Mọi lỗi và cảnh báo hiển thị trong Cài đặt → **Tổ chức**.
 
 **Áp dụng:**
@@ -57,7 +58,7 @@ Biến `TAKI_POLICY_FILE` chỉ có tác dụng ở bản chưa đóng gói (ph�
 - Một cài đặt bị chính sách quản lý hiển thị biểu tượng khóa và dòng “Do tổ chức quản lý”, không sửa được.
 - Một năng lực bị tắt vẫn hiện nút, nhưng nút bị tắt kèm lý do `capability.org`.
 
-**CLI:** `taki-office policy check <tệp>` in báo cáo JSON gồm `ok`, `errors`, `warnings` và chính sách hiệu lực. `taki-office policy show` in chính sách đang có hiệu lực trên máy.
+**CLI:** `taki-office policy check <tệp>` in báo cáo JSON gồm `ok`, `errors`, `warnings` và chính sách hiệu lực; cảnh báo cũng làm `ok: false` (mã thoát 3) trừ khi có `--allow-warnings`. `taki-office policy show` in chính sách đang có hiệu lực trên máy.
 
 ## 2. TPL-01 · Kho mẫu trực tuyến
 
@@ -81,7 +82,9 @@ Biến `TAKI_POLICY_FILE` chỉ có tác dụng ở bản chưa đóng gói (ph�
 
 **Tin cậy:**
 
-- Ứng dụng tin các khóa công khai nằm trong chính sách (`templates.trustedKeys`) hoặc khóa người dùng đã xác nhận.
+- Danh mục do tổ chức chỉ định (`templates.catalogs`) được xác thực bằng khóa trong chính sách (`templates.trustedKeys`).
+- Danh mục người dùng thêm (kể cả danh mục đến qua đồng bộ) chỉ được tin khi **máy này** đã ghim khóa cho đúng URL đó. Khóa nằm trong `trustedKeys` thì hộp thoại ghi “khóa do tổ chức cấp”, nhưng người dùng vẫn phải bấm xác nhận. Chưa tin thì ứng dụng không gửi yêu cầu nào tới URL đó.
+- Khi khóa ký của một danh mục đã ghim thay đổi, ứng dụng ngừng dùng danh mục. Thêm lại thì hộp thoại báo đỏ “Khóa ký đã thay đổi”, hiện cả hai dấu vân tay và bắt tích xác nhận.
 - Khi người dùng thêm một danh mục mới, ứng dụng hiện dấu vân tay khóa (SHA-256 rút gọn) để người dùng đối chiếu với nhà phát hành rồi mới tin.
 - Không có khóa mặc định của TAKI: ứng dụng không xuất xưởng khóa riêng nào.
 - Script `scripts/catalog.mjs` có các lệnh `keygen`, `build` và `sign`. Khóa bí mật không bao giờ nằm trong repo.
@@ -118,7 +121,7 @@ Người dùng chọn một thư mục do ứng dụng đám mây đồng bộ, 
 
 ```
 TAKI Office Sync/
-  format.json                      {"format":"taki-sync","version":1}
+  format.json                      {"format":"taki-sync","version":1,"folderId":"…"}
   devices/<deviceId>.json          tên máy, lần đồng bộ cuối
   items/<ns>/<itemId>.json         {"ns","id","rev":{"time","device","seq"},"deleted"?, "data"}
   conflicts/<ns>/<itemId>.<device>.<time>.json
@@ -128,7 +131,7 @@ TAKI Office Sync/
 
 - hồ sơ doanh nghiệp (kv `profiles`, mỗi hồ sơ là một mục);
 - cấu hình ánh xạ đối soát;
-- danh sách danh mục mẫu (`template-catalogs`, chỉ tên + URL; khóa đã tin `template-trust` KHÔNG đồng bộ);
+- danh sách danh mục mẫu (`template-catalogs`, mỗi URL một mục, chỉ tên + URL; khóa đã tin `template-trust` KHÔNG đồng bộ);
 - từ điển chính tả riêng (nếu có);
 - các cài đặt `theme`, `locale`, `autosaveRecoverySeconds`, `restoreSession`.
 
@@ -141,10 +144,15 @@ TAKI Office Sync/
 
 **Thuật toán:**
 
-- Mỗi mục mang một revision `(time, device, seq)`. Ứng dụng nhớ revision cơ sở của lần đồng bộ trước.
+- Mỗi mục mang một revision `(time, device, seq)`, ghi theo **lúc sửa** trên máy đó (seq Lamport lúc sửa; `seq` > 2^40 bị coi là mục hỏng). Ứng dụng nhớ revision cơ sở của lần đồng bộ trước.
 - Nếu chỉ một bên đổi, bên đó được ghi đè sang bên kia.
 - Nếu cả hai bên cùng đổi so với cơ sở, bản có revision lớn hơn thắng. Bản thua được lưu vào `conflicts/` và người dùng nhận thông báo kèm số mục xung đột.
-- Xóa được ghi dưới dạng tombstone. Tombstone được giữ 90 ngày.
+- Xóa được ghi dưới dạng tombstone. Tombstone được giữ 90 ngày **tính từ lúc máy dọn nó thấy lần đầu** (không tin đồng hồ máy đã xóa). Máy offline lâu hơn 90 ngày vẫn có thể đưa mục đã xóa trở lại — giới hạn đã biết.
+- Người dùng sửa một mục trong lúc lượt đồng bộ đang chạy: bản sửa không bị đè; lượt sau xử lý như xung đột (bản thua vào `conflicts/`). Áp dữ liệu kéo về dùng cùng khóa đọc-ghi với kho cục bộ.
+- Tệp mục có trong thư mục nhưng không đọc được (đang tải, hỏng, quá lớn, lỗi quyền) chặn mục đó cả lượt: không ghi đè, không "khôi phục". Chỉ tệp thật sự không tồn tại mới được ghi lại.
+- `folderId` trong `format.json` khác với lần trước (thư mục cùng đường dẫn nhưng đã bị thay) → bỏ cơ sở, xử lý như nối lần đầu. `format.json` không đọc được vì lỗi khác "không tồn tại" → báo lỗi, không ghi đè.
+- Dữ liệu kéo về là không tin cậy: hồ sơ thiếu tên hoặc danh mục sai dạng bị loại (báo trong danh sách tệp bỏ qua), trường sai kiểu bị bỏ.
+- Định danh máy lưu riêng trong `sync-device.json`; trạng thái đồng bộ hỏng không biến máy thành "máy mới".
 
 **An toàn:**
 

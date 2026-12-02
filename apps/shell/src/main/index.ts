@@ -5,7 +5,7 @@ import { EXTENSIONS, formatFromName, fromSystemError, LEGACY_EXTENSIONS, replace
 import { IPC, type ExportRequest, type MenuCommand, type Result, type SaveRequest, type ShellEvent } from "../shared/api";
 import { AiKeyBaseUrlSchema, AiKeySchema, AiProviderCfgSchema, AiProviderIdSchema, AiRequestSchema, AiRunIdSchema, DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, KvNamespaceSchema, OpenModesSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema } from "../shared/schemas";
 import { sniff } from "@taki/zip-gate";
-import { FileService, MAX_OPEN_BYTES } from "./file-service";
+import { copyDisplayName, FileService, MAX_OPEN_BYTES } from "./file-service";
 import { integrationStatus, mcpLaunch, registerIntegration } from "./integrations";
 import { AiManager, applyAiConfigPatch, assertAiConfigAllowed } from "./ai";
 import { applyOrgPolicyAtStartup, assertKvWriteAllowed, assertMcpRegisterAllowed, settingsPolicyHooks } from "./org";
@@ -71,6 +71,15 @@ const files = new FileService(
     },
   },
   (target) => history.snapshot(target),
+  // COLLAB-01: không ghi lên tệp người khác đang giữ khóa — trừ "Lưu" bình thường của tài liệu đang sửa
+  // (người dùng đã chọn "Vẫn sửa"); khi chính sách bắt buộc tôn trọng khóa thì từ chối cả trường hợp đó.
+  async (target, info) => {
+    const lock = await locks.foreign(target).catch(() => null);
+    if (!lock) return;
+    const cfg = collabConfigFrom(getPolicy().policy);
+    const plainSave = info.mode === "save" && info.ontoSource && !info.readOnly;
+    if (!plainSave || cfg.enforceLocks) throw new TakiError("FILE_LOCKED", "collabLocked");
+  },
 );
 
 async function chooseSave(suggestedName: string, format: DocFormat | ExportFormat): Promise<string | null> {
@@ -122,10 +131,14 @@ async function openOne(p: string, requested?: "edit" | "readOnly" | "copy") {
   const cfg = collabConfigFrom(getPolicy().policy);
   const lock = requested === "copy" ? null : await locks.foreign(p).catch(() => null);
   const mode = effectiveOpenMode(requested, lock, cfg);
-  if (mode === "copy") return files.openCopy(p, `${path.basename(p)} (bản sao)`);
+  if (mode === "copy") return files.openCopy(p, copyDisplayName(p));
   const doc = await files.open(p, { readOnly: mode === "readOnly" });
   await recent.add(p);
-  if (mode === "readOnly" && lock) doc.lockedBy = lock;
+  // Chỉ đọc do khóa cộng tác (kể cả khi khóa vừa biến mất giữa lúc hỏi và lúc mở) — khác với thiếu quyền ghi.
+  if (mode === "readOnly") {
+    doc.collabReadOnly = true;
+    if (lock) doc.lockedBy = lock;
+  }
   // Chỉ giữ khóa khi thật sự mở để sửa; ghi khóa thất bại không chặn việc mở.
   if (doc.ref.access === "readwrite" && doc.ref.path) await locks.acquire(doc.ref.path).catch(() => false);
   return doc;
@@ -326,6 +339,9 @@ function registerIpc() {
     const id = DocIdSchema.parse(docId);
     const p = files.get(id)?.path;
     files.close(id);
+    lastNotified.delete(id);
+    lastCollab.delete(id);
+    lastSaveSeen.delete(id);
     if (p && !files.findByPath(p)) await locks.release(p).catch(() => undefined);
   });
   handle(IPC.registerUntitled, (format: unknown, name: unknown) => {
@@ -345,9 +361,33 @@ function registerIpc() {
         filters: [{ name: "Tài liệu được hỗ trợ", extensions: ["docx", "xlsx", "pptx", "pdf", "html", "htm", "md", "markdown", "csv", "tsv"] }],
       });
       if (r.canceled || !r.filePaths[0]) return null;
-      const doc = await files.open(r.filePaths[0]);
-      await recent.replacePath(String(oldPath), r.filePaths[0]);
-      await recent.add(r.filePaths[0]);
+      const picked = r.filePaths[0];
+      if (isLockArtifact(picked)) throw new TakiError("FORMAT_UNSUPPORTED", "lockFile");
+      // COLLAB-01: cùng đường mở như mọi nơi khác (khóa người khác → hỏi chỉ đọc / bản sao / vẫn sửa).
+      const already = files.findByPath(picked);
+      const lock = already ? null : await locks.foreign(picked).catch(() => null);
+      let mode: "edit" | "readOnly" | "copy" = "edit";
+      if (lock) {
+        const cfg = collabConfigFrom(getPolicy().policy);
+        const enforce = cfg.enabled && cfg.enforceLocks;
+        const buttons = ["Mở chỉ đọc", "Mở bản sao", ...(enforce ? [] : ["Vẫn sửa"]), "Hủy"];
+        const when = lock.since ? ` từ ${new Date(lock.since).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}` : "";
+        const ans = await dialog.showMessageBox(win!, {
+          type: "warning",
+          title: "Tệp đang được sửa",
+          message: `“${path.basename(picked)}” đang được ${lock.user} sửa${when}${lock.device ? ` (máy ${lock.device})` : ""}.`,
+          detail: enforce ? "Tổ chức yêu cầu chờ người đó đóng tệp trước khi sửa." : "Nếu vẫn sửa, hai người có thể ghi đè thay đổi của nhau.",
+          buttons,
+          defaultId: 0,
+          cancelId: buttons.length - 1,
+          noLink: true,
+        });
+        const label = buttons[ans.response];
+        if (label === "Hủy" || label === undefined) return null;
+        mode = label === "Mở chỉ đọc" ? "readOnly" : label === "Mở bản sao" ? "copy" : "edit";
+      }
+      const doc = await openOne(picked, mode);
+      await recent.replacePath(String(oldPath), picked);
       return doc;
     }),
   );
@@ -606,13 +646,16 @@ if (!process.env.TAKI_MULTI_INSTANCE && !app.requestSingleInstanceLock()) {
           lastNotified.set(ref.id, key);
           // COLLAB-01: tên người vừa lưu, lấy từ khóa TAKI của họ (nếu lần lưu gần với thời điểm tệp đổi).
           const fl = r.deleted ? null : await locks.foreign(ref.path).catch(() => null);
-          const by = fl?.kind === "taki" && fl.lastSave && r.fingerprint && Math.abs(fl.lastSave - r.fingerprint.mtimeMs) < 120_000 ? fl.user : undefined;
+          // Không chỉ so đồng hồ (lệch giữa các máy): lastSave đổi so với lần quan sát trước cũng đủ biết họ vừa lưu.
+          const seenSave = lastSaveSeen.get(ref.id);
+          const savedNow = !!fl?.lastSave && ((!!r.fingerprint && Math.abs(fl.lastSave - r.fingerprint.mtimeMs) < 120_000) || (seenSave !== undefined && fl.lastSave !== seenSave));
+          const by = fl?.kind === "taki" && savedNow ? fl.user : undefined;
+          if (fl?.lastSave) lastSaveSeen.set(ref.id, fl.lastSave);
           send({ type: "file-changed", docId: ref.id, fingerprint: r.fingerprint, deleted: r.deleted, by });
         }
       }
     }, 2000);
     // COLLAB-01: heartbeat khóa đang giữ + báo ai khác đang sửa các tài liệu đang mở.
-    const lastCollab = new Map<string, string>();
     setInterval(async () => {
       await locks.heartbeat().catch(() => undefined);
     }, HEARTBEAT_MS);
@@ -620,6 +663,7 @@ if (!process.env.TAKI_MULTI_INSTANCE && !app.requestSingleInstanceLock()) {
       for (const ref of files.list()) {
         if (!ref.path) continue;
         const lock = await locks.foreign(ref.path).catch(() => null);
+        if (lock?.lastSave && !lastSaveSeen.has(ref.id)) lastSaveSeen.set(ref.id, lock.lastSave);
         const key = lock ? `${lock.kind}|${lock.user}|${lock.device ?? ""}` : "";
         if ((lastCollab.get(ref.id) ?? "") !== key) {
           lastCollab.set(ref.id, key);
@@ -637,4 +681,8 @@ if (!process.env.TAKI_MULTI_INSTANCE && !app.requestSingleInstanceLock()) {
   });
 }
 const lastNotified = new Map<string, number>();
+/** COLLAB-01: trạng thái khóa đã báo cho renderer theo tài liệu (bỏ khi đóng tài liệu). */
+const lastCollab = new Map<string, string>();
+/** COLLAB-01: lastSave của khóa người khác đã thấy (nhận ra lần lưu mới mà không phụ thuộc đồng hồ). */
+const lastSaveSeen = new Map<string, number>();
 export { lastOutputs };

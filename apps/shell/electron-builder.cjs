@@ -30,6 +30,8 @@ module.exports = {
   // Tất cả phụ thuộc đã được bundle vào out/ — không cần node_modules trong gói.
   includeSubNodeModules: false,
   npmRebuild: false,
+  // Electron fuses (chặn NODE_OPTIONS/--inspect vào Main, chỉ nạp app.asar) — xem build/after-pack.cjs.
+  afterPack: "apps/shell/build/after-pack.cjs",
   fileAssociations: fileAssoc,
   // Không tự giành quyền mở tệp mặc định (NFR-07): chỉ đăng ký "Open With".
   icon: "apps/shell/build/icon.png",

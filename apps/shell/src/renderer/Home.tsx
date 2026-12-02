@@ -7,7 +7,8 @@ import type { OpenedDocument, Result } from "../shared/api";
 import { taki } from "./bridge";
 import { FileBadge, FormatTag } from "./FileBadge";
 import { NEW_FORMATS } from "./state";
-import { OnlineTemplates } from "./OnlineTemplates";
+import { catalogErrorText, OnlineTemplates } from "./OnlineTemplates";
+import { toast } from "./toasts";
 import { TOOLS as TOOL_ENTRIES, toolOffReason } from "./tools";
 
 export type HomePage = "home" | "recent" | "pinned" | "templates" | "tools" | "settings";
@@ -315,12 +316,19 @@ function TemplatesPage({ templates, onTemplate, onReload }: { templates: Templat
           Trực tuyến
         </button>
       </div>
-      {tab === "online" ? <OnlineTemplates onChanged={onReload} onUse={onTemplate} /> : <LocalTemplates list={list} filter={filter} setFilter={setFilter} onTemplate={onTemplate} />}
+      {tab === "online" ? <OnlineTemplates onChanged={onReload} onUse={onTemplate} /> : <LocalTemplates list={list} filter={filter} setFilter={setFilter} onTemplate={onTemplate} onReload={onReload} />}
     </div>
   );
 }
 
-function LocalTemplates({ list, filter, setFilter, onTemplate }: { list: TemplateRecord[]; filter: DocFormat | "all"; setFilter: (f: DocFormat | "all") => void; onTemplate: (id: string) => void }) {
+export function LocalTemplates({ list, filter, setFilter, onTemplate, onReload }: { list: TemplateRecord[]; filter: DocFormat | "all"; setFilter: (f: DocFormat | "all") => void; onTemplate: (id: string) => void; onReload: () => void }) {
+  // Mẫu tải từ kho trực tuyến gỡ được ngay tại đây — kể cả khi danh mục đã bị bỏ, chưa tin cậy, mất mạng hay tổ chức tắt kho trực tuyến.
+  const uninstall = async (tpl: TemplateRecord) => {
+    const r = await taki.catalog.uninstall(tpl.id);
+    if (!r.ok) toast(`Không gỡ được: ${catalogErrorText(r.error)}`, "error");
+    else toast(`Đã gỡ “${tpl.title}”`, "info");
+    onReload();
+  };
   return (
     <>
       <div className="hm-filters">
@@ -350,6 +358,11 @@ function LocalTemplates({ list, filter, setFilter, onTemplate }: { list: Templat
               <button type="button" className="tk-btn tk-btn-primary" onClick={() => onTemplate(tpl.id)} aria-label={`Sử dụng mẫu ${tpl.title}`}>
                 Sử dụng
               </button>
+              {tpl.source === "online" && (
+                <button type="button" className="tk-btn tk-btn-ghost" onClick={() => void uninstall(tpl)} aria-label={`Gỡ mẫu ${tpl.title}`}>
+                  Gỡ
+                </button>
+              )}
             </div>
           </article>
         ))}

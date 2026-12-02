@@ -343,3 +343,4 @@
 .ot-desc { color: var(--text-2); font-size: 12px; }
 .ot-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .ot-probe p { margin: 6px 0; }
+.ot-ack { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-weight: 500; }

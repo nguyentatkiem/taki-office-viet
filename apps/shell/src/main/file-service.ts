@@ -26,6 +26,22 @@ export interface SaveDialogPort {
   chooseSavePath(suggestedName: string, format: DocFormat): Promise<string | null>;
 }
 
+/** Thông tin cho bước kiểm đích trước khi ghi (COLLAB-01: không ghi lên tệp người khác đang giữ khóa). */
+export interface SaveTargetInfo {
+  mode: "save" | "saveAs" | "saveCopy";
+  /** Đích là tệp nguồn của chính tài liệu. */
+  ontoSource: boolean;
+  /** Tài liệu đang ở chế độ chỉ đọc (trước lần lưu này). */
+  readOnly: boolean;
+}
+
+/** Tên gợi ý cho bản sao: "Báo giá.docx" → "Báo giá (bản sao).docx". */
+export function copyDisplayName(p: string): string {
+  const b = baseName(p);
+  const i = b.lastIndexOf(".");
+  return i > 0 ? `${b.slice(0, i)} (bản sao)${b.slice(i)}` : `${b} (bản sao)`;
+}
+
 export function samePath(a: string, b: string): boolean {
   const na = path.resolve(a);
   const nb = path.resolve(b);
@@ -38,7 +54,12 @@ export function samePath(a: string, b: string): boolean {
 export class FileService {
   private docs = new Map<string, OpenDoc>();
 
-  constructor(private dialogs: SaveDialogPort, private beforeOverwrite?: (target: string) => Promise<void>) {}
+  constructor(
+    private dialogs: SaveDialogPort,
+    private beforeOverwrite?: (target: string) => Promise<void>,
+    /** Ném lỗi để từ chối ghi vào đích (gọi trong khóa tệp, trước khi ghi). */
+    private guardTarget?: (target: string, info: SaveTargetInfo) => Promise<void>,
+  ) {}
 
   list(): DocumentRef[] {
     return [...this.docs.values()].map((d) => d.ref);
@@ -172,6 +193,7 @@ export class FileService {
     const d = this.docs.get(req.docId);
     if (!d) throw new TakiError("NOT_FOUND", "doc");
     let mode = req.mode;
+    const readOnly = d.ref.access === "read";
     if (mode === "save" && (!d.ref.path || d.ref.access === "read" || d.ref.format !== req.format)) mode = "saveAs";
 
     let target: string;
@@ -191,6 +213,7 @@ export class FileService {
         const ext = await this.checkExternal(d.ref.id);
         if (ext.changed) throw new TakiError("FILE_CHANGED", ext.deleted ? "deleted" : "modified");
       }
+      if (this.guardTarget) await this.guardTarget(target, { mode, ontoSource, readOnly });
       if (ontoSource && this.beforeOverwrite) await this.beforeOverwrite(target).catch(() => undefined);
       await atomicWrite(target, req.bytes);
       const fp = await fingerprintOf(target);

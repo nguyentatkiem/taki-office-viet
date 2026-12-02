@@ -7,7 +7,7 @@ Trạng thái theo quy ước đặc tả: **Có và đã kiểm thử** · **C�
 
 | Bộ kiểm thử | Lệnh | Kết quả (Linux x64) |
 | --- | --- | --- |
-| Unit test (51 tệp, bản 0.2.0) | `npm test` | 740/740 đạt |
+| Unit test (67 tệp, bản 0.3.0) | `npm test` | 896/896 đạt |
 | Typecheck + lint (biến thừa) | `npm run typecheck && npm run lint` | sạch |
 | Smoke CLI + MCP stdio | `node taki/smoke.mjs` | 16/16 đạt |
 | E2E Electron — luồng chung | `xvfb-run -a npm run test:e2e` | 26/26 đạt, ảnh tại `tests/e2e/.tmp/screenshots` |
@@ -132,3 +132,13 @@ Giới hạn còn lại:
 - Máy offline quá 90 ngày có thể làm mục đã xóa xuất hiện lại.
 - Định dạng tệp chủ sở hữu của Office mới chỉ thử bằng dữ liệu mẫu tự tạo.
 - Trong E2E, Ctrl+S được kích hoạt qua mục menu, không phải phím thật.
+
+## Vòng rà soát P2 (02/12/2026)
+
+Bốn agent rà mã P2 độc lập, mỗi lỗi đều tái hiện bằng test trước khi báo; ~30 lỗi đã sửa kèm test hồi quy (`org-review`, `catalog-review`, `sync-review`, `locks-review`, `ai-provider/redirect`). Đã chạy lại: typecheck, lint, `npm test` (896/896), `build:all`, smoke, 7 bộ E2E (`run`, `editors`, `p1`, `p2-org`, `p2-templates`, `p2-sync`, `p2-collab`) đều đạt; bản AppImage 0.3.0: fuses đúng, chính sách `/etc` gõ nhầm khóa bị đóng, AI bị chặn ở Main, CLI đi kèm chạy.
+- **ORG-01:** đồng bộ ghi hồ sơ dù tổ chức khóa; gõ nhầm khóa con bị bỏ qua im lặng (nay `.strict()` → đóng mục đó); một mã năng lực sai làm mất cả danh sách tắt; tắt COLLAB-01 không có tác dụng; Windows đọc `%ProgramData%` do người dùng đặt (nay đường cố định ở bản đóng gói); biến môi trường đổi được thư mục ép buộc; tệp UTF-16 bị coi hỏng. Thêm: AI không theo chuyển hướng (không lộ khóa), Electron fuses (tắt NODE_OPTIONS, `--inspect`, chỉ nạp từ asar; RunAsNode giữ cho CLI/MCP — rủi ro còn lại ghi trong `docs/QUAN_TRI_TO_CHUC.md`).
+- **TPL-01:** danh mục lạ hiện “tin cậy” khi chính sách có khóa; lỗi băm khi dùng mẫu đang cập nhật; mỗi ảnh xem trước tải lại danh mục; `.sig` sai với URL có query; script tạo id trùng/URL chưa mã hóa; mẫu đã cài không gỡ được khi danh mục mất; 404 vẫn dùng bản đệm. Gia cố: tham chiếu từ danh mục https phải https, chặn IP nội bộ/loopback, cảnh báo khóa đổi, kiểm kích thước điểm ảnh xem trước.
+- **SYNC-01:** tệp tải dở bị ghi đè bằng bản cũ (mất sửa); mục đã xóa sống lại khi đồng hồ máy xóa chậm; sửa trong lúc đồng bộ bị ghi đè; mất ghi kv đồng thời; máy đồng bộ sau luôn thắng xung đột; hồ sơ mặc định bị đặt lại; `seq` cực lớn. Thêm: mã máy riêng tệp, phát hiện thư mục bị thay (`folderId`), danh mục mẫu đồng bộ theo từng URL, kiểm dữ liệu hồ sơ kéo về.
+- **COLLAB-01:** khóa sống lại sau khi đóng tài liệu; Lưu thành ghi đè tệp người khác đang khóa; heartbeat tương lai khóa vĩnh viễn và đồng hồ chậm làm khóa sống bị chiếm (nay xét theo mtime của tệp khóa); hai máy cùng giành khóa; tên khóa chứa ký tự điều khiển/đảo chiều; tên LibreOffice có dấu phẩy; “Tìm vị trí” và khôi phục bỏ qua khóa.
+
+Giới hạn còn lại: chưa chống DNS rebinding cho kho mẫu; máy offline quá 90 ngày vẫn có thể làm mục đã xóa sống lại; RunAsNode còn bật; khóa với tên tệp quá dài bị bỏ qua không báo; “Tìm vị trí” hỏi bằng hộp thoại hệ thống.

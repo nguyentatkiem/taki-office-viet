@@ -138,3 +138,110 @@
 .xs-errors summary { cursor: pointer; margin: 6px 0; }
 .xs-errors ul, .xs-errlist { max-height: 160px; overflow: auto; font-size: 12.5px; margin: 0; padding-left: 18px; }
 @media (max-width: 760px) { .xs-sidebyside { grid-template-columns: 1fr; } .xs-arrow { display: none; } }
+
+/* ---------- P1: Phân tích, biểu đồ, viền, xác thực, công cụ dữ liệu ---------- */
+.xs-root { --xs-border-ink: #000; }
+:root[data-theme="dark"] .xs-root { --xs-border-ink: #c9ced6; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .xs-root { --xs-border-ink: #c9ced6; } }
+.xs-work { flex: 1; min-height: 0; display: flex; }
+.xs-work > .xs-main { flex: 1; min-width: 0; }
+
+.xs-menu { display: flex; flex-direction: column; min-width: 180px; padding: 4px; }
+.xs-menuitem { display: flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 6px 10px; border-radius: 4px; cursor: pointer; text-align: left; white-space: nowrap; color: var(--text); }
+.xs-menuitem:hover, .xs-menuitem:focus-visible { background: var(--surface-2); }
+.xs-bicon { width: 14px; height: 14px; border: 1px dashed var(--text-3); box-sizing: border-box; flex-shrink: 0; position: relative; }
+.xs-bicon.is-all { border: 1px solid var(--text); background: linear-gradient(var(--text), var(--text)) center / 1px 100% no-repeat, linear-gradient(var(--text), var(--text)) center / 100% 1px no-repeat; }
+.xs-bicon.is-outer { border: 1px solid var(--text); }
+.xs-bicon.is-thickOuter { border: 2px solid var(--text); }
+.xs-bicon.is-bottom { border-bottom: 1px solid var(--text); }
+.xs-bicon.is-bottomThick { border-bottom: 3px solid var(--text); }
+
+/* Nút danh sách xác thực ở ô hiện hành */
+.xs-dvbtn { position: absolute; width: 18px; height: 20px; padding: 0; border: 1px solid var(--border-strong); border-radius: 2px; background: var(--surface); color: var(--text-2); font-size: 10px; line-height: 1; cursor: pointer; pointer-events: auto; box-shadow: var(--shadow-sm, 0 1px 2px rgba(0,0,0,.12)); }
+.xs-dvbtn:hover { background: var(--surface-2); color: var(--text); }
+.xs-dvmenu { max-height: 240px; overflow: auto; }
+.xs-dvmenu button[aria-selected="true"] { font-weight: 600; color: var(--c-sheets); }
+
+/* Lớp biểu đồ: nằm trên lưới, chỉ biểu đồ nhận chuột */
+.xs-charts { position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none; overflow: hidden; }
+.xs-chart { position: absolute; pointer-events: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 2px; box-sizing: border-box; cursor: move; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.xs-chart:focus { outline: none; }
+.xs-chart.is-selected { border-color: var(--c-sheets); box-shadow: 0 0 0 1px var(--c-sheets), 0 4px 14px rgba(0,0,0,.14); }
+.xs-chart-svg { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.xs-chart-svg svg { display: block; width: 100%; height: 100%; }
+.xs-chandle { position: absolute; width: 9px; height: 9px; background: var(--surface); border: 1.5px solid var(--c-sheets); border-radius: 50%; box-sizing: border-box; }
+.xs-chandle.is-nw { left: -5px; top: -5px; cursor: nwse-resize; }
+.xs-chandle.is-n { left: calc(50% - 4.5px); top: -5px; cursor: ns-resize; }
+.xs-chandle.is-ne { right: -5px; top: -5px; cursor: nesw-resize; }
+.xs-chandle.is-e { right: -5px; top: calc(50% - 4.5px); cursor: ew-resize; }
+.xs-chandle.is-se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+.xs-chandle.is-s { left: calc(50% - 4.5px); bottom: -5px; cursor: ns-resize; }
+.xs-chandle.is-sw { left: -5px; bottom: -5px; cursor: nesw-resize; }
+.xs-chandle.is-w { left: -5px; top: calc(50% - 4.5px); cursor: ew-resize; }
+
+/* Bảng Phân tích (UI-09) */
+.xs-panel { width: 320px; flex-shrink: 0; border-left: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; min-height: 0; }
+.xs-panel-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 6px 14px; color: var(--c-sheets); }
+.xs-panel-head h2 { flex: 1; margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+.xs-panel-tabs { display: flex; gap: 2px; padding: 0 10px; border-bottom: 1px solid var(--border); }
+.xs-panel-tabs button { flex: 1; border: 0; background: transparent; padding: 8px 6px 7px; cursor: pointer; color: var(--text-2); border-bottom: 2px solid transparent; font-size: 13px; }
+.xs-panel-tabs button:hover { color: var(--text); }
+.xs-panel-tabs button.is-active { color: var(--c-sheets); border-bottom-color: var(--c-sheets); font-weight: 600; }
+.xs-panel-body { flex: 1; overflow: auto; padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.xs-panel-label { font-size: 12px; font-weight: 600; color: var(--text-2); margin-top: 6px; }
+.xs-small { font-size: 12px; }
+.xs-full { width: 100%; box-sizing: border-box; }
+.xs-srcbox { display: flex; gap: 4px; align-items: center; }
+.xs-srcbox .tk-input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12.5px; }
+.xs-srcbox .tk-input[aria-invalid="true"] { border-color: var(--danger); }
+.xs-ctypes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.xs-ctype { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 2px 5px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-2); cursor: pointer; font-size: 11.5px; }
+.xs-ctype:hover:not(:disabled) { border-color: var(--c-sheets); color: var(--text); }
+.xs-ctype.is-active { border-color: var(--c-sheets); background: color-mix(in srgb, var(--c-sheets) 10%, var(--surface)); color: var(--c-sheets); font-weight: 600; }
+.xs-ctype:disabled { opacity: .45; cursor: not-allowed; }
+.xs-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; padding: 3px 0; }
+.xs-toggle-row.is-disabled { opacity: .55; }
+.xs-toggle { position: relative; width: 34px; height: 20px; border-radius: 10px; border: 0; padding: 0; background: var(--border-strong); cursor: pointer; flex-shrink: 0; transition: background .15s; }
+.xs-toggle span { position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: left .15s; }
+.xs-toggle.is-on { background: var(--c-sheets); }
+.xs-toggle.is-on span { left: 16px; }
+.xs-toggle:disabled { cursor: not-allowed; }
+.xs-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.xs-seg { display: flex; align-items: center; gap: 0; font-size: 13px; }
+.xs-seg > span { flex: 1; }
+.xs-seg button { border: 1px solid var(--border); background: var(--surface); padding: 3px 12px; cursor: pointer; color: var(--text-2); }
+.xs-seg button:first-of-type { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+.xs-seg button:last-of-type { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; border-left: 0; }
+.xs-seg button.is-active { background: var(--c-sheets); border-color: var(--c-sheets); color: #fff; }
+.xs-panel-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.xs-note { margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--warning-bg); border: 1px solid var(--warning-border); font-size: 12px; }
+.xs-stat { border-collapse: collapse; width: 100%; font-size: 13px; }
+.xs-stat th { text-align: left; font-weight: 400; color: var(--text-2); padding: 6px 0; border-bottom: 1px solid var(--border); }
+.xs-stat td { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.xs-colsum { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; }
+.xs-colsum-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.xs-colsum-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Hộp thoại P1 */
+.xs-subhead { font-size: 13px; font-weight: 600; margin: 14px 0 6px; }
+.xs-rulelist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow: auto; }
+.xs-rulelist li { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 12.5px; }
+.xs-rulelist li > span:nth-child(2) { flex: 1; }
+.xs-swatchmini { display: inline-grid; place-items: center; width: 36px; height: 20px; border: 1px solid var(--border-strong); border-radius: 3px; font-size: 11px; font-weight: 600; flex-shrink: 0; }
+.xs-checklist { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 10px; margin: 6px 0; }
+.xs-names td { vertical-align: middle; }
+.xs-rowactions { white-space: nowrap; text-align: right; }
+.xs-editbox { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 12px; margin-top: 10px; background: var(--surface-2); }
+.xs-error { color: var(--danger); margin: 4px 0; font-size: 12.5px; }
+.xs-trace { display: flex; flex-direction: column; gap: 2px; max-height: 60vh; overflow: auto; }
+.xs-linklist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
+.xs-link { border: 0; background: transparent; padding: 0; color: var(--c-sheets); cursor: pointer; text-decoration: underline; font: inherit; font-family: var(--font-mono); }
+.xs-link:hover { color: var(--text); }
+.xs-tablestyles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 8px 0; }
+.xs-tstyle { border: 2px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); padding: 6px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; align-items: stretch; font-size: 12px; }
+.xs-tstyle.is-active { border-color: var(--c-sheets); }
+
+@media (max-width: 900px) { .xs-panel { width: 280px; } }
+@media print { .xs-panel, .xs-dvbtn { display: none; } }
+.xs-tstyle > span { display: block; height: 8px; border: 1px solid var(--border); border-radius: 1px; }
+.xs-tstyle > em { font-style: normal; text-align: center; margin-top: 2px; }

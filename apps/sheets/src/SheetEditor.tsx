@@ -38,7 +38,35 @@ import {
   type SheetModel,
   type WorkbookModel,
   cloneWorkbook,
+  applyBorders,
+  cfEvaluator,
+  chartData,
+  chartSvg,
+  dependents,
+  deleteDefinedName,
+  errorCells,
+  errorRows,
+  externalRefCells,
+  formatAsTable,
+  joinColumns,
+  listOptions,
+  newChart,
+  parseSourceRef,
+  precedents,
+  removeDuplicates,
+  ruleAt,
+  setDefinedName,
+  textToColumns,
+  trimNormalize,
+  validateCell,
+  type BorderMode,
+  type CellEdit,
+  type ChartModel,
+  type ChartType,
+  type ErrorRow,
 } from "@taki/xlsx-gateway";
+import { AnalysisPanel, type AnalysisTab } from "./AnalysisPanel";
+import { CondFormatDialog, ErrorRowsDialog, JoinColumnsDialog, NamesDialog, RemoveDupsDialog, TableStyleDialog, TextToColumnsDialog, TraceDialog, ValidationDialog } from "./P1Dialogs";
 import { CsvImportDialog, ImportSummary, type CsvImportDone } from "./CsvImport";
 import { FilterMenu } from "./FilterMenu";
 import { Grid } from "./Grid";
@@ -46,6 +74,8 @@ import { FORMAT_OPTIONS, Ribbon, type Act, type RibbonTab } from "./Ribbon";
 import {
   applyChanges,
   computeLayout,
+  filterFromSheet,
+  syncFilterToSheet,
   parseMerges,
   restoreWorkbook,
   single,
@@ -70,7 +100,11 @@ type Dialog =
   | { kind: "summary"; result: CsvImportDone["outcome"]["result"] }
   | { kind: "sort"; range: Range; header: boolean; col: number; dir: "asc" | "desc" }
   | { kind: "size"; what: "col" | "row"; value: number }
-  | { kind: "rename"; index: number; name: string };
+  | { kind: "rename"; index: number; name: string }
+  | { kind: "cf" | "dv" | "names" | "trace" }
+  | { kind: "t2c"; col: number; rows: [number, number] }
+  | { kind: "dups" | "join" | "table"; range: Range }
+  | { kind: "errors"; rows: ErrorRow[]; range: Range; header: boolean };
 
 interface Clip {
   text: string;
@@ -133,6 +167,12 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
   const [printArea, setPrintArea] = useState<"sheet" | "selection">("sheet");
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
   const [nameBox, setNameBox] = useState<string | null>(null);
+  const [analysis, setAnalysis] = useState<{ open: boolean; tab: AnalysisTab }>({ open: false, tab: "chart" });
+  const [selChart, setSelChart] = useState<string | null>(null);
+  const [dvMenu, setDvMenu] = useState<{ rect: DOMRect; options: string[] } | null>(null);
+  /** Bộ lọc đã đồng bộ vào model (để chỉ ghi AutoFilter khi người dùng thật sự đổi). */
+  const syncedFilters = useRef<Record<number, FilterState | undefined>>({});
+  const svgCache = useRef<{ ver: number; map: Map<string, string> }>({ ver: -1, map: new Map() });
   const undo = useRef<HistoryEntry[]>([]);
   const redo = useRef<HistoryEntry[]>([]);
   const clip = useRef<Clip | null>(null);
@@ -164,6 +204,7 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
           modelRef.current = r.model;
           origBytesRef.current = doc.bytes.slice();
           setWarnings(r.warnings);
+          loadFilters(r.model);
         }
       } catch (e) {
         setLoadError((e as Error).message || "Không đọc được bảng tính");
@@ -182,6 +223,30 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
   useEffect(() => {
     if (active && !dialog) sinkRef.current?.focus();
   }, [active, dialog, si]);
+
+  /** Đọc trạng thái lọc từ model (AutoFilter trong tệp / sau hoàn tác) mà không đánh dấu thay đổi. */
+  function loadFilters(m: WorkbookModel) {
+    const f: Record<number, FilterState> = {};
+    m.sheets.forEach((s, i) => {
+      const x = filterFromSheet(s);
+      if (x) f[i] = x;
+    });
+    syncedFilters.current = f;
+    setFilters(f);
+  }
+  useEffect(() => {
+    if (filters === syncedFilters.current) return;
+    const prev = syncedFilters.current;
+    syncedFilters.current = filters;
+    let changed = false;
+    const m = modelRef.current;
+    const idx = new Set([...Object.keys(prev), ...Object.keys(filters)].map(Number));
+    for (const i of idx) {
+      if (prev[i] === filters[i] || !m.sheets[i]) continue;
+      if (syncFilterToSheet(m.sheets[i], filters[i] ?? undefined)) changed = true;
+    }
+    if (changed && !doc.readOnly) host.changed();
+  }, [filters]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---------- Lịch sử ---------- */
   const push = (e: HistoryEntry) => {
@@ -221,7 +286,7 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
     if (e.kind === "cells") applyChanges(modelRef.current, e.changes, "back");
     else {
       restoreWorkbook(modelRef.current, e.before);
-      setFilters({});
+      loadFilters(modelRef.current);
     }
     redo.current.push(e);
     afterMutation();
@@ -232,7 +297,7 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
     if (e.kind === "cells") applyChanges(modelRef.current, e.changes, "forward");
     else {
       restoreWorkbook(modelRef.current, e.after);
-      setFilters({});
+      loadFilters(modelRef.current);
     }
     undo.current.push(e);
     afterMutation();
@@ -317,6 +382,13 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
         // Tự đóng ngoặc thiếu.
         const open = (f.match(/\(/g) ?? []).length - (f.match(/\)/g) ?? []).length;
         if (open > 0) after = { ...after, f: f + ")".repeat(open) };
+      }
+      const rule = ruleAt(sheet, e.r, e.c);
+      const err = rule && rule.showErrorMessage !== false ? validateCell(rule, after, modelRef.current, sheet) : null;
+      if (err) {
+        host.notify(`${rule?.errorTitle ? `${rule.errorTitle}: ` : ""}${err}`, "error");
+        setEditing(e);
+        return;
       }
       commitCells(`Sửa ${a1(e.r, e.c)}`, [{ sheet: si, k, before, after }]);
     }
@@ -548,7 +620,14 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
         if (what === "delCol") deleteCols(m, sh, rg.c1, nCols);
       },
     );
-    setFilters((f) => ({ ...f, [si]: undefined as unknown as FilterState }));
+    const nf = filterFromSheet(modelRef.current.sheets[si]);
+    setFilters((f) => {
+      const n = { ...f };
+      if (nf) n[si] = nf;
+      else delete n[si];
+      syncedFilters.current = n;
+      return n;
+    });
   };
 
   const doSort = (range: Range, col: number, dir: "asc" | "desc", header: boolean) => {
@@ -787,14 +866,23 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
         const m = merges.masters.get(k);
         const cell = sheet.cells.get(k);
         const st = cell?.style;
+        const cfs = cfEval ? cfEval(r, c, cell) : null;
         const css: string[] = [];
         const num = cell && (cell.t === "n" || cell.t === "d");
+        const bw: Record<string, string> = { thin: "0.75pt solid", medium: "1.5pt solid", thick: "2.25pt solid", double: "2.25pt double", dotted: "0.75pt dotted", dashed: "0.75pt dashed" };
+        for (const side of ["top", "bottom", "left", "right"] as const) {
+          const line = st?.border?.[side];
+          if (line) css.push(`border-${side}:${bw[line] ?? "0.75pt solid"} #000`);
+        }
+        if (cfs?.fill) css.push(`background:${cfs.fill}`);
+        if (cfs?.color) css.push(`color:${cfs.color}`);
+        if (cfs?.bold) css.push("font-weight:700");
         css.push(`text-align:${st?.align ?? (num ? "right" : "left")}`);
         if (st?.bold) css.push("font-weight:700");
         if (st?.italic) css.push("font-style:italic");
         if (st?.underline) css.push("text-decoration:underline");
-        if (st?.color) css.push(`color:${st.color}`);
-        if (st?.fill) css.push(`background:${st.fill}`);
+        if (st?.color && !cfs?.color) css.push(`color:${st.color}`);
+        if (st?.fill && !cfs?.fill) css.push(`background:${st.fill}`);
         if (st?.fontSize) css.push(`font-size:${st.fontSize}pt`);
         if (st?.wrap) css.push("white-space:pre-wrap");
         const span = m ? ` colspan="${m.c2 - m.c1 + 1}" rowspan="${m.r2 - m.r1 + 1}"` : "";
@@ -804,8 +892,17 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
     }
     const cols: string[] = [];
     for (let c = rg.c1; c <= c2; c++) cols.push(`<col style="width:${sheet.colWidths[c] ?? DEFAULT_COL_PX}px">`);
-    const body = `<div class="sheet"><div class="title">${escapeHtml(doc.displayName)} — ${escapeHtml(sheet.name)}</div><table><colgroup>${cols.join("")}</colgroup>${rows.join("")}</table></div>`;
-    const css = `.sheet{padding:12mm}.title{font:600 9pt Arial,sans-serif;color:#555;margin-bottom:4mm}table{border-collapse:collapse;table-layout:fixed;font:10pt Calibri,"Segoe UI",Arial,sans-serif}td{border:0.5pt solid #bfbfbf;padding:1px 4px;white-space:nowrap;overflow:hidden;vertical-align:bottom}tr{page-break-inside:avoid}`;
+    // Biểu đồ in sau bảng, theo kích thước neo (px ở thu phóng 100%).
+    const charts = (sheet.charts ?? []).map((ch) => {
+      let w = 0, h = 0;
+      for (let c = ch.anchor.from.c; c < ch.anchor.to.c; c++) w += sheet.colWidths[c] ?? DEFAULT_COL_PX;
+      for (let r = ch.anchor.from.r; r < ch.anchor.to.r; r++) h += sheet.rowHeights[r] ?? DEFAULT_ROW_PX;
+      w = Math.min(Math.max(200, w), land ? 1000 : 680);
+      h = Math.min(Math.max(150, h), 600);
+      return `<div class="chart" style="width:${w}px;height:${h}px">${renderChart(ch, w, h, false)}</div>`;
+    });
+    const body = `<div class="sheet"><div class="title">${escapeHtml(doc.displayName)} — ${escapeHtml(sheet.name)}</div><table><colgroup>${cols.join("")}</colgroup>${rows.join("")}</table>${charts.join("")}</div>`;
+    const css = `.sheet{padding:12mm}.title{font:600 9pt Arial,sans-serif;color:#555;margin-bottom:4mm}table{border-collapse:collapse;table-layout:fixed;font:10pt Calibri,"Segoe UI",Arial,sans-serif}td{border:0.5pt solid #bfbfbf;padding:1px 4px;white-space:nowrap;overflow:hidden;vertical-align:bottom}tr{page-break-inside:avoid}.chart{margin-top:6mm;page-break-inside:avoid}.chart svg{display:block;width:100%;height:100%}`;
     return { html: printDocument(body, { title: `${doc.displayName} - ${sheet.name}`, css, page: land ? "A4 landscape" : "A4" }), landscape: land };
   };
 
@@ -962,6 +1059,14 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
         commitEdit({ dr: d[0], dc: d[1] });
       }
       if (e.key === "F2") { e.preventDefault(); setEditing({ ...editing, mode: editing.mode === "enter" ? "edit" : "enter" }); }
+      return;
+    }
+    if (selChart && (e.key === "Delete" || e.key === "Backspace")) { e.preventDefault(); deleteChart(selChart); return; }
+    if (selChart && e.key === "Escape") { e.preventDefault(); setSelChart(null); return; }
+    if (e.altKey && e.key === "ArrowDown" && dvRule?.type === "list") {
+      e.preventDefault();
+      const btn = document.querySelector<HTMLElement>("[data-testid=sheets-editor] .xs-dvbtn");
+      if (btn) openDvList(btn.getBoundingClientRect());
       return;
     }
     const { r, c } = sel;
@@ -1160,7 +1265,170 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
       case "zoom": return setZoom(x.v);
       case "grid": return setShowGrid(!showGrid);
       case "formulaBar": return setShowBar(!showBar);
+      case "border": return doBorders(x.v);
+      case "condFormat": return guard() && setDialog({ kind: "cf" });
+      case "validation": return guard() && setDialog({ kind: "dv" });
+      case "formatTable": return guard() && setDialog({ kind: "table", range: dataRange() });
+      case "insertChart":
+      case "analysis":
+        return setAnalysis((a) => (a.open && (x.a === "analysis" || a.tab === "chart") ? { ...a, open: false } : { open: true, tab: x.a === "insertChart" ? "chart" : a.tab }));
+      case "names": return setDialog({ kind: "names" });
+      case "trace": return setDialog({ kind: "trace" });
+      case "textToCols": {
+        if (!guard()) return;
+        const rg = sel.range.r1 === sel.range.r2 ? currentRegion(sel.range) : sel.range;
+        return setDialog({ kind: "t2c", col: sel.c, rows: [rg.r1, rg.r2] });
+      }
+      case "removeDups": return guard() && setDialog({ kind: "dups", range: dataRange() });
+      case "joinCols": return guard() && setDialog({ kind: "join", range: dataRange() });
+      case "trimText": {
+        if (!guard()) return;
+        const rg = dataRange();
+        const res = trimNormalize(sheet, rg);
+        if (!res.changed) return host.notify(`Không có ô nào cần chuẩn hóa trong ${rangeA1(rg)}.`, "info");
+        commitEdits("Chuẩn hóa văn bản", res.edits);
+        return host.notify(`Đã chuẩn hóa ${res.changed} ô (bỏ khoảng trắng thừa, Unicode NFC). Hoàn tác bằng Ctrl+Z.`, "success");
+      }
+      case "errorRows": {
+        const rg = dataRange();
+        const header = looksLikeHeader(rg);
+        return setDialog({ kind: "errors", rows: errorRows(sheet, rg, header), range: rg, header });
+      }
     }
+  };
+
+  /* ---------- P1: công cụ dữ liệu, định dạng, biểu đồ ---------- */
+  /** Vùng dữ liệu: vùng chọn, hoặc vùng liền quanh ô nếu chỉ chọn một ô (cắt theo phần có dữ liệu). */
+  const dataRange = (base: Range = sel.range): Range => {
+    const rg = base.r1 === base.r2 && base.c1 === base.c2 ? currentRegion(base) : base;
+    const ext = usedExtent(sheet);
+    return { ...rg, r2: Math.min(rg.r2, Math.max(ext.rows - 1, rg.r1)), c2: Math.min(rg.c2, Math.max(ext.cols - 1, rg.c1)) };
+  };
+  const looksLikeHeader = (rg: Range): boolean => {
+    let text = 0, total = 0;
+    for (let c = rg.c1; c <= rg.c2; c++) {
+      const cell = sheet.cells.get(key(rg.r1, c));
+      if (cell?.v === null || cell?.v === undefined) continue;
+      total++;
+      if (cell.t === "s") text++;
+    }
+    return total > 0 && text === total && rg.r2 > rg.r1;
+  };
+  const commitEdits = (label: string, edits: CellEdit[]) => commitCells(label, edits.map((e) => ({ sheet: si, ...e })));
+  const doBorders = (mode: BorderMode) => {
+    if (!guard()) return;
+    const rg = sel.range;
+    if ((rg.r2 - rg.r1 + 1) * (rg.c2 - rg.c1 + 1) > 200000) return host.notify("Vùng chọn quá lớn để kẻ viền.", "warning");
+    commitEdits(mode === "none" ? "Xóa viền" : "Kẻ viền", applyBorders(sheet, rg, mode));
+  };
+  const gotoRange = (sheetName: string, rg: Range) => {
+    const i = modelRef.current.sheets.findIndex((s) => s.name.toLowerCase() === sheetName.toLowerCase());
+    if (i < 0) return host.notify(`Không tìm thấy trang tính “${sheetName}”.`, "error");
+    if (i !== si) {
+      if (editing) commitEdit();
+      if (modelRef.current.sheets[i].state !== "visible") return host.notify(`Trang tính “${sheetName}” đang ẩn.`, "info");
+      modelRef.current.activeSheet = i;
+      bump();
+    }
+    setSel({ r: rg.r1, c: rg.c1, range: rg });
+    setScrollTarget((t) => ({ r: rg.r1, c: rg.c1, n: (t?.n ?? 0) + 1 }));
+  };
+  /** Thêm trang tính mới chứa các hàng (giữ nguyên ô, chuyển về cột A). */
+  const rowsToNewSheet = (label: string, baseName: string, rows: number[], range: Range) => {
+    let name = "";
+    structural(label, () => {
+      const m = modelRef.current;
+      name = uniqueSheetName(baseName, m.sheets.map((x) => x.name));
+      const ns = newSheet(name);
+      ns.rowCount = Math.max(100, rows.length + 20);
+      ns.colCount = Math.max(26, range.c2 - range.c1 + 5);
+      rows.forEach((r, i) => {
+        for (let c = range.c1; c <= range.c2; c++) {
+          const cell = m.sheets[si].cells.get(key(r, c));
+          // Chỉ chép giá trị: công thức có thể tham chiếu hàng không được chép.
+          if (cell) ns.cells.set(key(i, c - range.c1), { ...cell, f: undefined, stale: false, style: cell.style ? { ...cell.style } : undefined, styleChanged: true });
+        }
+      });
+      for (let c = range.c1; c <= range.c2; c++) if (sheet.colWidths[c]) ns.colWidths[c - range.c1] = sheet.colWidths[c];
+      ns.colWidthsChanged = true;
+      m.sheets.splice(si + 1, 0, ns);
+      m.activeSheet = si + 1;
+    });
+    setSel(single(0, 0));
+    return name;
+  };
+
+  const sheetCharts = sheet.charts ?? [];
+  const chartSel = sheetCharts.find((c) => c.id === selChart) ?? null;
+  const createChart = (type: ChartType, o: { source: string; title?: string; showLabels: boolean; showGrid: boolean; showLegend: boolean; seriesByCol: boolean; range: Range }) => {
+    if (!guard()) return;
+    const ch = newChart(o.source, o.range, type, o.title);
+    Object.assign(ch, { showLabels: o.showLabels, showGrid: o.showGrid, showLegend: o.showLegend, seriesByCol: o.seriesByCol });
+    structural("Chèn biểu đồ", () => {
+      const sh = modelRef.current.sheets[si];
+      sh.charts = [...(sh.charts ?? []), ch];
+    });
+    setSelChart(ch.id);
+  };
+  const updateChart = (id: string, patch: Partial<ChartModel>) => {
+    if (!guard()) return;
+    const cur = modelRef.current.sheets[si].charts?.find((c) => c.id === id);
+    if (!cur) return;
+    if (Object.entries(patch).every(([k, v]) => JSON.stringify(cur[k as keyof ChartModel]) === JSON.stringify(v))) return;
+    const onlyAnchor = Object.keys(patch).every((k) => k === "anchor");
+    structural(onlyAnchor ? "Di chuyển biểu đồ" : "Sửa biểu đồ", () => {
+      const ch = modelRef.current.sheets[si].charts?.find((c) => c.id === id);
+      if (!ch) return false;
+      Object.assign(ch, patch);
+      if (patch.anchor) ch.moved = true;
+      if (!onlyAnchor) ch.dirty = true;
+    });
+  };
+  const deleteChart = (id: string) => {
+    if (!guard()) return;
+    structural("Xóa biểu đồ", () => {
+      const sh = modelRef.current.sheets[si];
+      sh.charts = (sh.charts ?? []).filter((c) => c.id !== id);
+    });
+    setSelChart(null);
+  };
+  const isDark = () => {
+    const t = document.documentElement.getAttribute("data-theme");
+    return t ? t === "dark" : typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
+  };
+  const renderChart = (ch: ChartModel, w: number, h: number, dark = isDark()): string => {
+    if (svgCache.current.ver !== ver) svgCache.current = { ver, map: new Map() };
+    const k = `${si}|${ch.id}|${Math.round(w)}|${Math.round(h)}|${dark}`;
+    const hit = svgCache.current.map.get(k);
+    if (hit) return hit;
+    const m = modelRef.current;
+    const hidden = (name: string, r: number) => {
+      const i = m.sheets.findIndex((s) => s.name === name);
+      return i === si && !!layout.filtered && layout.rowVis[r] === -1;
+    };
+    let svg: string;
+    try {
+      svg = chartSvg(ch, chartData(m, sheet, ch, hidden), w, h, { dark });
+    } catch {
+      svg = "";
+    }
+    svgCache.current.map.set(k, svg);
+    return svg;
+  };
+  const cfEval = useMemo(() => cfEvaluator(sheet), [sheet, ver]); // eslint-disable-line react-hooks/exhaustive-deps
+  const dvRule = ruleAt(sheet, sel.r, sel.c);
+  const openDvList = (rect: DOMRect) => {
+    if (!dvRule || readOnly) return;
+    const options = listOptions(dvRule, modelRef.current, sheet);
+    if (!options.length) return host.notify("Danh sách xác thực trống hoặc tham chiếu không hợp lệ.", "info");
+    setDvMenu({ rect, options });
+  };
+  const pickDv = (v: string) => {
+    setDvMenu(null);
+    const k = key(sel.r, sel.c);
+    const before = sheet.cells.get(k);
+    commitCells(`Chọn ${a1(sel.r, sel.c)}`, [{ sheet: si, k, before, after: parseInput(v, before) ?? undefined }]);
+    sinkRef.current?.focus();
   };
 
   const applyPainter = () => {
@@ -1208,6 +1476,7 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
           printArea,
           merged: inMerge,
           stale: staleCount,
+          analysisOn: analysis.open,
         }}
       />
       {allWarnings.length > 0 && (
@@ -1281,6 +1550,7 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
           {activeCell?.stale && <span className="xs-badge is-warn" title="Hàm chưa hỗ trợ — hiển thị giá trị đã lưu trong tệp">chưa tính lại</span>}
         </div>
       )}
+      <div className="xs-work">
       <div className="xs-main">
         {loading ? (
           <div className="tk-empty">Đang mở bảng tính…</div>
@@ -1297,8 +1567,23 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
             sinkRef={sinkRef}
             sinkProps={sinkProps}
             formatPainter={!!painter}
+            cf={cfEval}
+            dvList={dvRule?.type === "list" && !readOnly}
+            onDvList={openDvList}
+            charts={sheetCharts}
+            chartSvg={(ch, w, h) => renderChart(ch, w, h)}
+            selectedChart={selChart}
+            onChartSelect={(id) => {
+              if (editing) commitEdit();
+              setSelChart(id);
+              if (id) setAnalysis((a) => ({ open: true, tab: a.open ? a.tab : "chart" }));
+              sinkRef.current?.focus();
+            }}
+            onChartAnchor={(id, anchor) => updateChart(id, { anchor })}
+            chartsReadOnly={readOnly}
             onSelect={(s) => {
               if (editing && pickStart.current === null) commitEdit();
+              if (selChart) setSelChart(null);
               select(s, false);
             }}
             onDragEnd={applyPainter}
@@ -1334,6 +1619,26 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
             }}
           />
         )}
+      </div>
+      {analysis.open && !loading && (
+        <AnalysisPanel
+          tab={analysis.tab}
+          setTab={(t) => setAnalysis({ open: true, tab: t })}
+          model={model}
+          sheet={sheet}
+          sel={sel.range}
+          region={dataRange(single(sel.r, sel.c).range)}
+          filtered={!!layout.filtered}
+          skipRow={(r) => !!layout.filtered && layout.rowVis[r] === -1}
+          chart={chartSel}
+          readOnly={readOnly}
+          onCreate={createChart}
+          onUpdate={updateChart}
+          onDelete={deleteChart}
+          onClose={() => { setAnalysis((a) => ({ ...a, open: false })); sinkRef.current?.focus(); }}
+          ver={ver}
+        />
+      )}
       </div>
       <div className="xs-sheetbar">
         <ToolButton icon="chevronLeft" label="Cuộn danh sách trang tính sang trái" onClick={() => tabsScroll.current?.scrollBy({ left: -160, behavior: "smooth" })} />
@@ -1451,6 +1756,188 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
             setFilterMenu(null);
           }}
         />
+      )}
+      {dialog?.kind === "cf" && (
+        <CondFormatDialog
+          sheet={sheet}
+          range={sel.range}
+          onClose={() => setDialog(null)}
+          onApply={(rules) => {
+            setDialog(null);
+            if (JSON.stringify(rules) === JSON.stringify(sheet.condFormats ?? [])) return;
+            structural("Định dạng có điều kiện", () => {
+              const sh = modelRef.current.sheets[si];
+              sh.condFormats = rules;
+              sh.cfChanged = true;
+            });
+          }}
+        />
+      )}
+      {dialog?.kind === "dv" && (
+        <ValidationDialog
+          range={sel.range}
+          current={dvRule}
+          onClose={() => setDialog(null)}
+          onApply={(rule, ref) => {
+            setDialog(null);
+            const target = parseRangeA1(ref.replace(/\$/g, ""));
+            if (!target) return host.notify(`Vùng “${ref}” không hợp lệ.`, "error");
+            structural(rule ? "Xác thực dữ liệu" : "Xóa xác thực dữ liệu", () => {
+              const sh = modelRef.current.sheets[si];
+              const inside = (r: string) => {
+                const g = parseRangeA1(r.replace(/\$/g, ""));
+                return !!g && g.r1 >= target.r1 && g.r2 <= target.r2 && g.c1 >= target.c1 && g.c2 <= target.c2;
+              };
+              const rest = (sh.validations ?? []).filter((v) => !v.ref.split(/\s+/).every(inside));
+              sh.validations = rule ? [...rest, { ...rule, ref: rangeA1(target) }] : rest;
+              sh.dvChanged = true;
+            });
+          }}
+        />
+      )}
+      {dialog?.kind === "t2c" && (
+        <TextToColumnsDialog
+          sheet={sheet}
+          col={dialog.col}
+          rows={dialog.rows}
+          onClose={() => setDialog(null)}
+          onRun={async (o) => {
+            const d = dialog;
+            const res = textToColumns(sheet, d.col, d.rows[0], d.rows[1], o);
+            if (!res.edits.length) return host.notify("Không có ô văn bản nào cần tách trong cột đã chọn.", "info");
+            if (res.conflicts.length) {
+              const ok = await host.confirm(`Các ô ${res.conflicts.slice(0, 6).join(", ")}${res.conflicts.length > 6 ? ` và ${res.conflicts.length - 6} ô khác` : ""} đang có dữ liệu và sẽ bị ghi đè. Tiếp tục?`, { title: "Ghi đè dữ liệu?", okLabel: "Ghi đè", danger: true });
+              if (!ok) return;
+            }
+            setDialog(null);
+            commitEdits("Văn bản thành cột", res.edits);
+            host.notify(`Đã tách thành tối đa ${res.maxParts} cột. Hoàn tác bằng Ctrl+Z.`, "success");
+          }}
+        />
+      )}
+      {dialog?.kind === "dups" && (
+        <RemoveDupsDialog
+          sheet={sheet}
+          range={dialog.range}
+          onClose={() => setDialog(null)}
+          onRun={(cols, header, toNewSheet) => {
+            const rg = dialog.range;
+            setDialog(null);
+            const res = removeDuplicates(sheet, rg, cols, header);
+            if (toNewSheet) {
+              const rows = header ? [rg.r1, ...res.keptRows.filter((r) => r !== rg.r1)] : res.keptRows;
+              const name = rowsToNewSheet("Loại bỏ trùng sang trang tính mới", `${sheet.name.slice(0, 20)} - không trùng`, rows, rg);
+              return host.notify(`Tìm thấy ${res.removed} dòng trùng. Đã lưu ${res.kept} dòng duy nhất sang trang tính “${name}”; dữ liệu gốc giữ nguyên.`, "success");
+            }
+            if (!res.removed) return host.notify("Không có dòng trùng.", "info");
+            commitEdits("Loại bỏ trùng", res.edits);
+            host.notify(`Đã xóa ${res.removed} dòng trùng, giữ ${res.kept} dòng duy nhất. Hoàn tác bằng Ctrl+Z.`, "success");
+          }}
+        />
+      )}
+      {dialog?.kind === "join" && (
+        <JoinColumnsDialog
+          sheet={sheet}
+          range={dialog.range}
+          onClose={() => setDialog(null)}
+          onRun={async (cols, sep, target, header) => {
+            const rg = dialog.range;
+            const res = joinColumns(sheet, rg.r1, rg.r2, cols, sep, target, header ? rg.r1 : undefined);
+            const busy = res.edits.filter((e) => e.before && e.before.v !== null && e.before.v !== "" && !(header && e.k === key(rg.r1, target))).length;
+            if (busy && !(await host.confirm(`Cột ${colName(target)} đang có ${busy} ô dữ liệu sẽ bị ghi đè. Tiếp tục?`, { title: "Ghi đè dữ liệu?", okLabel: "Ghi đè", danger: true }))) return;
+            setDialog(null);
+            commitEdits("Ghép cột", res.edits);
+            host.notify(`Đã ghép ${cols.length} cột vào cột ${colName(target)}. Hoàn tác bằng Ctrl+Z.`, "success");
+          }}
+        />
+      )}
+      {dialog?.kind === "table" && (
+        <TableStyleDialog
+          range={dialog.range}
+          onClose={() => setDialog(null)}
+          onRun={(style) => {
+            const rg = dialog.range;
+            setDialog(null);
+            const res = formatAsTable(sheet, rg, style);
+            commitEdits("Định dạng dưới dạng bảng", res.edits);
+            const fr = res.filterRange;
+            setFilters((f) => ({ ...f, [si]: { headerRow: fr.r1, c1: fr.c1, c2: fr.c2, cols: f[si]?.headerRow === fr.r1 ? f[si].cols : {} } }));
+          }}
+        />
+      )}
+      {dialog?.kind === "names" && (
+        <NamesDialog
+          model={model}
+          defaultRef={`${sheet.name.match(/^[A-Za-z_][A-Za-z0-9_.]*$/) ? sheet.name : `'${sheet.name.replace(/'/g, "''")}'`}!${rangeA1(sel.range).replace(/([A-Z]+)(\d+)/g, "$$$1$$$2")}`}
+          onClose={() => setDialog(null)}
+          onSave={(name, ref, old) => {
+            if (doc.readOnly) return "Tài liệu đang ở chế độ chỉ xem.";
+            let err: string | null = null;
+            structural(old ? "Sửa tên" : "Thêm tên", () => {
+              err = setDefinedName(modelRef.current, name, ref, old);
+              if (err) return false;
+            });
+            return err;
+          }}
+          onDelete={(name) => !doc.readOnly && structural("Xóa tên", () => deleteDefinedName(modelRef.current, name))}
+          onGoto={(ref) => {
+            const p = parseSourceRef(ref.replace(/^=/, ""), sheet.name);
+            if (!p) return host.notify(`Không đi tới được “${ref}”.`, "error");
+            setDialog(null);
+            gotoRange(p.sheet, p.range);
+          }}
+        />
+      )}
+      {dialog?.kind === "trace" && (
+        <TraceDialog
+          cellLabel={`${sheet.name}!${a1(sel.r, sel.c)}`}
+          precedents={precedents(model, sheet, sel.r, sel.c)}
+          dependents={dependents(model, sheet, sel.r, sel.c)}
+          errors={errorCells(model)}
+          external={externalRefCells(model)}
+          links={model.externalLinks ?? []}
+          onClose={() => setDialog(null)}
+          onGoto={(name, rg) => {
+            setDialog(null);
+            gotoRange(name, rg);
+          }}
+        />
+      )}
+      {dialog?.kind === "errors" && (
+        <ErrorRowsDialog
+          rows={dialog.rows}
+          range={dialog.range}
+          onClose={() => setDialog(null)}
+          onGoto={(r) => {
+            setDialog(null);
+            gotoRange(sheet.name, { r1: r, c1: dialog.range.c1, r2: r, c2: dialog.range.c2 });
+          }}
+          onToSheet={() => {
+            const d = dialog;
+            setDialog(null);
+            if (!guard()) return;
+            const rows = [...(d.header ? [d.range.r1] : []), ...d.rows.map((x) => x.r)];
+            const name = rowsToNewSheet("Tách dòng lỗi", "Dòng lỗi", rows, d.range);
+            host.notify(`Đã chép ${d.rows.length} dòng lỗi sang trang tính “${name}”.`, "success");
+          }}
+        />
+      )}
+      {dvMenu && (
+        <div className="xs-popover-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setDvMenu(null)}>
+          <div
+            className="xs-ctxmenu xs-dvmenu"
+            role="listbox"
+            aria-label="Chọn giá trị"
+            style={{ left: Math.min(dvMenu.rect.left - 120, window.innerWidth - 230), top: Math.min(dvMenu.rect.bottom + 2, window.innerHeight - 260) }}
+            onKeyDown={(e) => e.key === "Escape" && (setDvMenu(null), sinkRef.current?.focus())}
+          >
+            {dvMenu.options.map((o, i) => (
+              <button key={`${o}${i}`} type="button" role="option" aria-selected={formatValue(activeCell) === o} autoFocus={i === 0} onClick={() => pickDv(o)}>
+                {o || "(trống)"}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
       {ctx && (
         <ContextMenu

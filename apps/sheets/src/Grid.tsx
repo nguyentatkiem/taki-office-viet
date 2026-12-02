@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { colName, DEFAULT_COL_PX, formatValue, key, normRange, type CellModel, type Range, type SheetModel } from "@taki/xlsx-gateway";
+import { colName, DEFAULT_COL_PX, formatValue, key, normRange, type CellModel, type CfStyle, type ChartModel, type Range, type SheetModel } from "@taki/xlsx-gateway";
 import { Icon } from "@taki/ui";
 import { bsearch, parseMerges, type Editing, type FilterState, type Layout, type Selection } from "./state";
 
@@ -30,7 +30,21 @@ export interface GridProps {
   /** Kết thúc kéo chọn (dùng cho sao chép định dạng). */
   onDragEnd?(): void;
   formatPainter: boolean;
+  /** Định dạng có điều kiện tính cho từng ô. */
+  cf?: ((r: number, c: number, cell: CellModel | undefined) => CfStyle | null) | null;
+  /** Ô hiện hành có danh sách xác thực → hiện nút ▾. */
+  dvList?: boolean;
+  onDvList?(rect: DOMRect): void;
+  charts?: ChartModel[];
+  chartSvg?(chart: ChartModel, w: number, h: number): string;
+  selectedChart?: string | null;
+  onChartSelect?(id: string | null): void;
+  onChartAnchor?(id: string, anchor: ChartModel["anchor"]): void;
+  chartsReadOnly?: boolean;
 }
+
+const BORDER_PX: Record<string, number> = { thin: 1, medium: 2, thick: 3, double: 3, dotted: 1, dashed: 1 };
+const BORDER_STYLE: Record<string, string> = { thin: "solid", medium: "solid", thick: "solid", double: "double", dotted: "dotted", dashed: "dashed" };
 
 interface Quad {
   x: number;
@@ -83,7 +97,24 @@ function cellStyle(cell: CellModel | undefined, zoom: number): CSSProperties {
     s.whiteSpace = "pre-wrap";
     s.wordBreak = "break-word";
   }
+  const b = st?.border;
+  if (b) {
+    for (const side of ["top", "bottom", "left", "right"] as const) {
+      const line = b[side];
+      if (!line) continue;
+      const prop = `border${side[0].toUpperCase()}${side.slice(1)}` as "borderTop";
+      s[prop] = `${BORDER_PX[line] ?? 1}px ${BORDER_STYLE[line] ?? "solid"} var(--xs-border-ink)`;
+    }
+  }
   return s;
+}
+
+function applyCf(style: CSSProperties, cf: CfStyle | null | undefined): CSSProperties {
+  if (!cf) return style;
+  if (cf.fill) style.background = cf.fill;
+  if (cf.color) style.color = cf.color;
+  if (cf.bold) style.fontWeight = 700;
+  return style;
 }
 
 export function Grid(p: GridProps) {
@@ -235,9 +266,10 @@ export function Grid(p: GridProps) {
           const vEnd = L.rowVis[m.r2] >= 0 ? L.rowVis[m.r2] : v;
           hh = L.rowTops[vEnd + 1] - L.rowTops[v];
         }
-        if (!cell || (cell.v === null && !cell.style?.fill)) continue;
+        const cfs = p.cf ? p.cf(r, c, cell) : null;
+        if (!cell || (cell.v === null && !cell.style?.fill && !cell.style?.border && !cfs?.fill)) continue;
         const text = formatValue(cell);
-        const style = cellStyle(cell, L.zoom);
+        const style = applyCf(cellStyle(cell, L.zoom), cfs);
         // Tràn chữ sang ô trống bên phải (như Excel) với chuỗi canh trái không ngắt dòng.
         if (!m && cell.t === "s" && !cell.style?.wrap && (!cell.style?.align || cell.style.align === "left") && text.length * 7 * L.zoom > w) {
           let c2 = c;
@@ -247,7 +279,7 @@ export function Grid(p: GridProps) {
           }
           if (c2 > c) {
             w = L.colLefts[c2 + 1] - L.colLefts[c];
-            if (!cell.style?.fill) style.background = "transparent";
+            if (!cell.style?.fill && !cfs?.fill) style.background = "transparent";
           }
         }
         out.push(
@@ -323,6 +355,25 @@ export function Grid(p: GridProps) {
     }
     const ar = rangeRect(activeRange, q);
     if (ar && !editing) items.push(<div key={`act${qi}`} className="xs-active" style={ar} />);
+    if (ar && !editing && p.dvList && qi === qs.findIndex((qq) => rangeRect(activeRange, qq))) {
+      items.push(
+        <button
+          key={`dv${qi}`}
+          type="button"
+          className="xs-dvbtn"
+          style={{ left: ar.left + ar.width + 1, top: ar.top + Math.max(0, ar.height - 20) }}
+          aria-label="Chọn từ danh sách"
+          title="Chọn từ danh sách (Alt+↓)"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            p.onDvList?.((e.currentTarget as HTMLElement).getBoundingClientRect());
+          }}
+        >
+          ▾
+        </button>,
+      );
+    }
     if (fillPreview) {
       const fr = rangeRect(fillPreview, q);
       if (fr) items.push(<div key={`fill${qi}`} className="xs-fillpreview" style={fr} />);
@@ -530,7 +581,113 @@ export function Grid(p: GridProps) {
             {...p.sinkProps}
           />
         </div>
+        {p.charts && p.charts.length > 0 && p.chartSvg && (
+          <ChartsLayer p={p} L={L} scroll={scroll} view={view} scroller={scroller} />
+        )}
       </div>
+    </div>
+  );
+}
+
+/* ---------- Lớp biểu đồ ---------- */
+
+type Box = { x1: number; y1: number; x2: number; y2: number };
+
+function rowTopOf(L: Layout, r: number): number {
+  if (r < L.rowVis.length) {
+    for (let i = r; i < Math.min(L.rowVis.length, r + 2000); i++) if (L.rowVis[i] >= 0) return L.rowTops[L.rowVis[i]];
+    return L.totalH;
+  }
+  return L.totalH + (r - L.rowVis.length) * 22 * L.zoom;
+}
+function colLeftOf(L: Layout, c: number): number {
+  if (c < L.colLefts.length) return L.colLefts[c];
+  return L.totalW + (c - (L.colLefts.length - 1)) * DEFAULT_COL_PX * L.zoom;
+}
+function cellAt(L: Layout, x: number, y: number): { r: number; c: number } {
+  const c = Math.max(0, Math.min(L.colLefts.length - 2, bsearch(L.colLefts, Math.max(0, x))));
+  const v = Math.max(0, Math.min(L.rowMap.length - 1, bsearch(L.rowTops, Math.max(0, y))));
+  return { r: L.rowMap[v] ?? 0, c };
+}
+
+function ChartsLayer({ p, L, scroll, view, scroller }: { p: GridProps; L: Layout; scroll: { x: number; y: number }; view: { w: number; h: number }; scroller: React.RefObject<HTMLDivElement> }) {
+  const [drag, setDrag] = useState<{ id: string; box: Box } | null>(null);
+  const boxOf = (ch: ChartModel): Box => ({ x1: colLeftOf(L, ch.anchor.from.c), y1: rowTopOf(L, ch.anchor.from.r), x2: colLeftOf(L, ch.anchor.to.c), y2: rowTopOf(L, ch.anchor.to.r) });
+  const start = (e: React.MouseEvent, ch: ChartModel, handle: string | null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    p.onChartSelect?.(ch.id);
+    if (p.chartsReadOnly) return;
+    const b0 = boxOf(ch);
+    const sx = e.clientX;
+    const sy = e.clientY;
+    let cur = b0;
+    const move = (ev: MouseEvent) => {
+      const dx = ev.clientX - sx;
+      const dy = ev.clientY - sy;
+      const b = { ...b0 };
+      if (!handle) {
+        b.x1 += dx; b.x2 += dx; b.y1 += dy; b.y2 += dy;
+      } else {
+        if (handle.includes("w")) b.x1 = Math.min(b0.x2 - 40, b0.x1 + dx);
+        if (handle.includes("e")) b.x2 = Math.max(b0.x1 + 40, b0.x2 + dx);
+        if (handle.includes("n")) b.y1 = Math.min(b0.y2 - 30, b0.y1 + dy);
+        if (handle.includes("s")) b.y2 = Math.max(b0.y1 + 30, b0.y2 + dy);
+      }
+      if (b.x1 < 0) { b.x2 -= b.x1; b.x1 = 0; }
+      if (b.y1 < 0) { b.y2 -= b.y1; b.y1 = 0; }
+      cur = b;
+      setDrag({ id: ch.id, box: b });
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      setDrag(null);
+      if (cur === b0) return;
+      const from = cellAt(L, cur.x1 + 1, cur.y1 + 1);
+      let to: { r: number; c: number };
+      if (!handle) to = { r: from.r + (ch.anchor.to.r - ch.anchor.from.r), c: from.c + (ch.anchor.to.c - ch.anchor.from.c) };
+      else {
+        const t = cellAt(L, cur.x2 - 1, cur.y2 - 1);
+        to = { r: Math.max(from.r + 1, t.r + 1), c: Math.max(from.c + 1, t.c + 1) };
+      }
+      if (from.r !== ch.anchor.from.r || from.c !== ch.anchor.from.c || to.r !== ch.anchor.to.r || to.c !== ch.anchor.to.c) p.onChartAnchor?.(ch.id, { from, to });
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+  return (
+    <div className="xs-charts" style={{ width: view.w, height: view.h }}>
+      {p.charts!.map((ch) => {
+        const b = drag?.id === ch.id ? drag.box : boxOf(ch);
+        const left = b.x1 - scroll.x;
+        const top = b.y1 - scroll.y;
+        const w = Math.max(40, b.x2 - b.x1);
+        const h = Math.max(30, b.y2 - b.y1);
+        if (left > view.w || top > view.h || left + w < 0 || top + h < 0) return null;
+        const selected = p.selectedChart === ch.id;
+        return (
+          <div
+            key={ch.id}
+            className={`xs-chart${selected ? " is-selected" : ""}`}
+            style={{ left, top, width: w, height: h }}
+            role="img"
+            aria-label={`Biểu đồ${ch.title ? `: ${ch.title}` : ""}`}
+            tabIndex={0}
+            onMouseDown={(e) => start(e, ch, null)}
+            onWheel={(e) => scroller.current?.scrollBy({ left: e.deltaX, top: e.deltaY })}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") p.onChartSelect?.(null);
+            }}
+          >
+            <div className="xs-chart-svg" dangerouslySetInnerHTML={{ __html: p.chartSvg!(ch, w, h) }} />
+            {selected && !p.chartsReadOnly &&
+              ["nw", "n", "ne", "e", "se", "s", "sw", "w"].map((hd) => (
+                <span key={hd} className={`xs-chandle is-${hd}`} onMouseDown={(e) => start(e, ch, hd)} />
+              ))}
+          </div>
+        );
+      })}
     </div>
   );
 }

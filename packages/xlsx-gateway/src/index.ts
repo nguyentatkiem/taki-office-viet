@@ -4,3 +4,7 @@ export { recalc, parseInput, offsetFormula, shiftFormula, renameSheetInFormula, 
 export * from "./xlsx";
 export * from "./csv";
 export * from "./ops";
+export * from "./charts";
+export * from "./condfmt";
+export * from "./validation";
+export * from "./datatools";

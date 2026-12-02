@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Icon, ToolButton } from "@taki/ui";
-import type { CellStyle } from "@taki/xlsx-gateway";
+import type { BorderMode, CellStyle } from "@taki/xlsx-gateway";
 
 export type RibbonTab = "home" | "insert" | "layout" | "formulas" | "data" | "view";
 const TABS: { id: RibbonTab; label: string }[] = [
@@ -30,7 +30,9 @@ export type Act =
   | { a: "importCsv" | "sortAsc" | "sortDesc" | "sortDialog" | "filter" | "clearFilter" | "exportCsv" }
   | { a: "freeze"; v: "row" | "col" | "sel" | "none" }
   | { a: "zoom"; v: number }
-  | { a: "grid" | "formulaBar" };
+  | { a: "grid" | "formulaBar" }
+  | { a: "border"; v: BorderMode }
+  | { a: "condFormat" | "formatTable" | "insertChart" | "analysis" | "names" | "trace" | "textToCols" | "removeDups" | "validation" | "trimText" | "joinCols" | "errorRows" };
 
 export interface RibbonState {
   style: CellStyle;
@@ -48,6 +50,36 @@ export interface RibbonState {
   printArea: "sheet" | "selection";
   merged: boolean;
   stale: number;
+  analysisOn: boolean;
+}
+
+const BORDERS: { v: BorderMode; label: string }[] = [
+  { v: "all", label: "Tất cả viền" },
+  { v: "outer", label: "Viền ngoài" },
+  { v: "thickOuter", label: "Viền ngoài đậm" },
+  { v: "bottom", label: "Viền dưới" },
+  { v: "bottomThick", label: "Viền dưới đậm" },
+  { v: "none", label: "Không viền" },
+];
+
+function BorderPick({ disabled, onPick }: { disabled?: boolean; onPick(v: BorderMode): void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="xs-dd">
+      <button type="button" className="tk-tool" aria-label="Kẻ viền" title="Kẻ viền" disabled={disabled} aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(!open)}>
+        <Icon name="table" size={16} /><span className="xs-caret">▾</span>
+      </button>
+      {open && (
+        <div className="xs-ddmenu xs-menu" role="menu" onMouseLeave={() => setOpen(false)}>
+          {BORDERS.map((b) => (
+            <button key={b.v} type="button" role="menuitem" className="xs-menuitem" onClick={() => { onPick(b.v); setOpen(false); }}>
+              <span className={`xs-bicon is-${b.v}`} aria-hidden="true" /> {b.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 const P1 = "Thuộc bản nâng cao (P1), chưa có trong bản này";
@@ -150,9 +182,7 @@ export function Ribbon({ s, act, tab, setTab }: { s: RibbonState; act(a: Act): v
               <ToolButton icon="bold" label="Đậm" shortcut="Ctrl+B" active={!!st.bold} disabled={ro} onClick={() => act({ a: "bold" })} />
               <ToolButton icon="italic" label="Nghiêng" shortcut="Ctrl+I" active={!!st.italic} disabled={ro} onClick={() => act({ a: "italic" })} />
               <ToolButton icon="underline" label="Gạch chân" shortcut="Ctrl+U" active={!!st.underline} disabled={ro} onClick={() => act({ a: "underline" })} />
-              <button type="button" className="tk-tool" disabled title={`Kẻ viền — ${P1}`} aria-label="Kẻ viền (chưa khả dụng)">
-                <Icon name="table" size={16} /><span className="xs-caret">▾</span>
-              </button>
+              <BorderPick disabled={ro} onPick={(v) => act({ a: "border", v })} />
               <ColorPick label="Màu tô" icon="highlight" value={st.fill} disabled={ro} onPick={(v) => act({ a: "fill", v })} />
               <ColorPick label="Màu chữ" icon="color" value={st.color} disabled={ro} onPick={(v) => act({ a: "color", v })} />
             </Group>
@@ -181,8 +211,8 @@ export function Ribbon({ s, act, tab, setTab }: { s: RibbonState; act(a: Act): v
               <TB label="Giảm số chữ số thập phân" disabled={ro} onClick={() => act({ a: "decDec" })}>.00</TB>
             </Group>
             <Group label="Kiểu">
-              <TB label="Định dạng có điều kiện" disabled title={`Định dạng có điều kiện — ${P1}`}>Định dạng có điều kiện</TB>
-              <TB label="Định dạng dưới dạng bảng" disabled title={`Định dạng dưới dạng bảng — ${P1}`}>Định dạng dưới dạng bảng</TB>
+              <TB label="Định dạng có điều kiện" disabled={ro} onClick={() => act({ a: "condFormat" })}>Định dạng có điều kiện</TB>
+              <TB label="Định dạng dưới dạng bảng" disabled={ro} onClick={() => act({ a: "formatTable" })}>Định dạng dưới dạng bảng</TB>
             </Group>
             <Group label="Ô">
               <TB label="Chèn hàng phía trên" disabled={ro} onClick={() => act({ a: "insRowAbove" })}>Chèn</TB>
@@ -205,7 +235,7 @@ export function Ribbon({ s, act, tab, setTab }: { s: RibbonState; act(a: Act): v
             </Group>
             <Group label="Đối tượng">
               <TB label="Ảnh" disabled title={`Chèn ảnh — ${P1}`}><Icon name="image" size={16} /> Ảnh</TB>
-              <TB label="Biểu đồ" disabled title={`Biểu đồ — ${P1}. Biểu đồ có sẵn trong tệp được giữ nguyên khi có thể.`}><Icon name="sheet" size={16} /> Biểu đồ</TB>
+              <TB label="Biểu đồ" active={s.analysisOn} onClick={() => act({ a: "insertChart" })}><Icon name="sheet" size={16} /> Biểu đồ</TB>
               <TB label="PivotTable" disabled title={`PivotTable — ${P1}`}>PivotTable</TB>
             </Group>
           </>
@@ -239,8 +269,8 @@ export function Ribbon({ s, act, tab, setTab }: { s: RibbonState; act(a: Act): v
               {s.stale > 0 && <span className="xs-muted" title="Hàm chưa hỗ trợ: đang hiển thị giá trị đã lưu trong tệp">{s.stale} ô chưa tính lại</span>}
             </Group>
             <Group label="Kiểm tra">
-              <TB label="Quản lý tên" disabled title={`Named range — ${P1}`}>Quản lý tên</TB>
-              <TB label="Truy vết lỗi" disabled title={`Truy vết nguồn lỗi — ${P1}`}>Truy vết</TB>
+              <TB label="Quản lý tên" onClick={() => act({ a: "names" })}>Quản lý tên</TB>
+              <TB label="Truy vết công thức, lỗi và liên kết ngoài" onClick={() => act({ a: "trace" })}>Truy vết</TB>
             </Group>
           </>
         )}
@@ -258,9 +288,12 @@ export function Ribbon({ s, act, tab, setTab }: { s: RibbonState; act(a: Act): v
               <TB label="Xóa mọi điều kiện lọc" disabled={!s.filterOn} onClick={() => act({ a: "clearFilter" })}>Xóa lọc</TB>
             </Group>
             <Group label="Công cụ dữ liệu">
-              <TB label="Văn bản thành cột" disabled title={`Văn bản thành cột — ${P1}`}>Văn bản thành cột</TB>
-              <TB label="Loại bỏ trùng" disabled title={`Loại bỏ trùng — ${P1}`}>Loại bỏ trùng</TB>
-              <TB label="Xác thực dữ liệu" disabled title={`Xác thực dữ liệu — ${P1}`}>Xác thực dữ liệu</TB>
+              <TB label="Văn bản thành cột" disabled={ro} onClick={() => act({ a: "textToCols" })}>Văn bản thành cột</TB>
+              <TB label="Loại bỏ trùng" disabled={ro} onClick={() => act({ a: "removeDups" })}>Loại bỏ trùng</TB>
+              <TB label="Xác thực dữ liệu" disabled={ro} onClick={() => act({ a: "validation" })}>Xác thực dữ liệu</TB>
+              <TB label="Chuẩn hóa văn bản (bỏ khoảng trắng thừa, chuẩn Unicode NFC)" disabled={ro} onClick={() => act({ a: "trimText" })}>Chuẩn hóa</TB>
+              <TB label="Ghép cột thành khóa" disabled={ro} onClick={() => act({ a: "joinCols" })}>Ghép cột</TB>
+              <TB label="Tìm dòng lỗi" onClick={() => act({ a: "errorRows" })}>Dòng lỗi</TB>
               <TB label="Chuyển kiểu sang Văn bản" disabled={ro} onClick={() => act({ a: "convertType", v: "text" })}>→ Văn bản</TB>
               <TB label="Chuyển kiểu sang Số" disabled={ro} onClick={() => act({ a: "convertType", v: "number" })}>→ Số</TB>
             </Group>
@@ -277,6 +310,9 @@ export function Ribbon({ s, act, tab, setTab }: { s: RibbonState; act(a: Act): v
             <Group label="Hiển thị">
               <label className="xs-check"><input type="checkbox" checked={s.showGrid} onChange={() => act({ a: "grid" })} /> Đường lưới</label>
               <label className="xs-check"><input type="checkbox" checked={s.showFormulaBar} onChange={() => act({ a: "formulaBar" })} /> Thanh công thức</label>
+            </Group>
+            <Group label="Phân tích">
+              <TB label="Bảng Phân tích (biểu đồ, tóm tắt, thống kê)" active={s.analysisOn} onClick={() => act({ a: "analysis" })}>Phân tích</TB>
             </Group>
             <Group label="Thu phóng">
               <select className="tk-select" aria-label="Thu phóng" value={s.zoom} onChange={(e) => act({ a: "zoom", v: Number(e.target.value) })}>

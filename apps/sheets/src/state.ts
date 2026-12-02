@@ -1,4 +1,5 @@
 import {
+  colName,
   DEFAULT_COL_PX,
   DEFAULT_ROW_PX,
   key,
@@ -33,17 +34,24 @@ export type CellChange = { sheet: number; k: string; before?: CellModel; after?:
 export interface WbSnap {
   sheets: SheetModel[];
   activeSheet: number;
+  names?: Record<string, string>;
+  nameDisplay?: Record<string, string>;
 }
 export type HistoryEntry =
   | { kind: "cells"; label: string; changes: CellChange[] }
   | { kind: "wb"; label: string; before: WbSnap; after: WbSnap };
 
 export function snapWorkbook(m: WorkbookModel): WbSnap {
-  return { sheets: m.sheets.map(snapshotSheet), activeSheet: m.activeSheet };
+  return { sheets: m.sheets.map(snapshotSheet), activeSheet: m.activeSheet, names: m.names ? { ...m.names } : undefined, nameDisplay: m.nameDisplay ? { ...m.nameDisplay } : undefined };
 }
 export function restoreWorkbook(m: WorkbookModel, s: WbSnap) {
   m.sheets = s.sheets.map(snapshotSheet);
   m.activeSheet = s.activeSheet;
+  if (JSON.stringify(m.names ?? {}) !== JSON.stringify(s.names ?? {})) {
+    m.names = s.names ? { ...s.names } : undefined;
+    m.nameDisplay = s.nameDisplay ? { ...s.nameDisplay } : undefined;
+    m.namesChanged = true;
+  }
 }
 
 /** Áp một nhóm thay đổi ô (một bước hoàn tác). */
@@ -83,6 +91,58 @@ export function rowPasses(sheet: SheetModel, r: number, f: FilterState): boolean
     if (cond.values && !cond.values.has(text)) return false;
     if (cond.contains.trim() && !vnIncludes(text, cond.contains)) return false;
   }
+  return true;
+}
+
+/** Hàng dữ liệu cuối trong vùng cột của bộ lọc. */
+export function filterLastRow(sheet: SheetModel, f: FilterState): number {
+  let last = f.headerRow;
+  for (const k of sheet.cells.keys()) {
+    const i = k.indexOf(",");
+    const r = Number(k.slice(0, i));
+    const c = Number(k.slice(i + 1));
+    if (c >= f.c1 && c <= f.c2 && r > last) {
+      const v = sheet.cells.get(k)?.v;
+      if (v !== null && v !== undefined && v !== "") last = r;
+    }
+  }
+  return last;
+}
+
+/** Trạng thái lọc đọc từ AutoFilter trong tệp. */
+export function filterFromSheet(sheet: SheetModel): FilterState | undefined {
+  if (!sheet.autoFilter) return undefined;
+  const rg = parseRangeA1(sheet.autoFilter.replace(/\$/g, ""));
+  if (!rg) return undefined;
+  const cols: Record<number, ColumnFilter> = {};
+  for (const [c, fc] of Object.entries(sheet.filterCols ?? {})) cols[Number(c)] = { values: fc.values ? new Set(fc.values) : null, contains: fc.contains ?? "" };
+  return { headerRow: rg.r1, c1: rg.c1, c2: rg.c2, cols };
+}
+
+/** Ghi trạng thái lọc vào model (để lưu thành AutoFilter). Trả về true nếu có thay đổi thật. */
+export function syncFilterToSheet(sheet: SheetModel, f: FilterState | undefined): boolean {
+  let ref: string | undefined;
+  let cols: SheetModel["filterCols"];
+  let hidden: number[] | undefined;
+  if (f) {
+    const last = filterLastRow(sheet, f);
+    ref = `${colName(f.c1)}${f.headerRow + 1}:${colName(f.c2)}${Math.max(last, f.headerRow + 1) + 1}`;
+    const entries = Object.entries(f.cols).filter(([, x]) => x.values !== null || x.contains.trim() !== "");
+    if (entries.length) {
+      cols = {};
+      for (const [c, x] of entries) cols[Number(c)] = { values: x.values ? [...x.values].sort() : null, contains: x.contains.trim() || undefined };
+      hidden = [];
+      for (let r = f.headerRow + 1; r <= last; r++) if (!rowPasses(sheet, r, f)) hidden.push(r);
+    }
+  }
+  const sig = (a?: string, b?: unknown, h?: number[]) => JSON.stringify([a ?? null, b ?? null, h ?? []]);
+  const before = sig(sheet.autoFilter?.replace(/\$/g, ""), sheet.filterCols, sheet.filterHidden);
+  const after = sig(ref, cols, hidden);
+  if (before === after) return false;
+  sheet.autoFilter = ref;
+  sheet.filterCols = cols;
+  sheet.filterHidden = hidden;
+  sheet.autoFilterChanged = true;
   return true;
 }
 
@@ -189,13 +249,14 @@ export function parseMerges(sheet: SheetModel) {
 
 /** Thông điệp cho cảnh báo của gateway. */
 export const WARNING_TEXT: Record<string, string> = {
-  chartsMayBeLost: "Tệp có biểu đồ. Bản này chưa sửa được biểu đồ và biểu đồ có thể không được giữ khi lưu đè — nên dùng Lưu bản sao.",
+  chartsMayBeLost: "Tệp có biểu đồ không đọc được. Biểu đồ đó có thể không được giữ khi lưu đè — nên dùng Lưu bản sao.",
+  chartsReadOnly: "Một số biểu đồ dùng nguồn dữ liệu phức tạp: được hiển thị và giữ nguyên khi lưu nhưng chỉ di chuyển/đổi kích thước được, chưa sửa được dữ liệu.",
   pivotsMayBeLost: "Tệp có PivotTable. PivotTable chưa được hỗ trợ và có thể mất khi lưu — nên dùng Lưu bản sao.",
   externalLinks: "Tệp có liên kết tới workbook khác. Liên kết ngoài không tự cập nhật; công thức hiển thị giá trị đã lưu.",
   macrosDropped: "Tệp có macro VBA. Macro không được chạy và sẽ không được giữ khi lưu.",
   drawingsMayBeLost: "Tệp có hình vẽ/ảnh. Một số đối tượng đồ họa có thể không được giữ khi lưu.",
   slicersMayBeLost: "Tệp có slicer/timeline, chưa được hỗ trợ.",
-  conditionalFormatsMayChange: "Tệp có định dạng có điều kiện. Quy tắc được giữ khi lưu nhưng chưa hiển thị trong bản này.",
+  conditionalFormatsMayChange: "Tệp có định dạng có điều kiện loại chưa hỗ trợ (thanh dữ liệu, bộ biểu tượng…): được giữ khi có thể nhưng chưa hiển thị.",
   sparklinesMayBeLost: "Tệp có sparkline, có thể không được giữ khi lưu.",
   staleFormulas: "Một số công thức dùng hàm chưa hỗ trợ — đang hiển thị giá trị đã lưu trong tệp (đánh dấu ◤ \"chưa tính lại\").",
   circularReferences: "Có tham chiếu vòng — các ô liên quan hiển thị #REF!.",

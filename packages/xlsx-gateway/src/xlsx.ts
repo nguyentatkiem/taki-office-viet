@@ -2,7 +2,10 @@ import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { formatValue } from "./format";
 import { recalc } from "./formula";
-import { DEFAULT_COL_PX, key, newSheet, parseKey, typeOf, usedExtent, type CellModel, type CellStyle, type CellValue, type SheetModel, type WorkbookModel } from "./model";
+import { injectCharts, readCharts, sheetPathsOf } from "./charts";
+import { readCondFormats, writeCondFormats } from "./condfmt";
+import { DEFAULT_COL_PX, key, newSheet, parseKey, parseRangeA1, typeOf, usedExtent, type BorderLine, type CellBorder, type CellModel, type CellStyle, type CellValue, type FilterColumnModel, type SheetModel, type WorkbookModel } from "./model";
+import { readValidations, writeValidations } from "./validation";
 
 /** Handle giữ workbook gốc để ghi ngược, bảo toàn phần chưa sửa mà thư viện giữ được. */
 export interface XlsxHandle {
@@ -48,6 +51,16 @@ function readStyle(cell: ExcelCell): CellStyle | undefined {
   const h = cell.alignment?.horizontal;
   if (h === "left" || h === "center" || h === "right") s.align = h;
   if (cell.alignment?.wrapText) s.wrap = true;
+  const b = cell.border as Partial<Record<"top" | "bottom" | "left" | "right", { style?: string }>> | undefined;
+  if (b) {
+    const out: CellBorder = {};
+    for (const side of ["top", "bottom", "left", "right"] as const) {
+      const st = b[side]?.style;
+      if (st && ["thin", "medium", "thick", "double", "dotted", "dashed"].includes(st)) out[side] = st as BorderLine;
+      else if (st) out[side] = "thin";
+    }
+    if (Object.keys(out).length) s.border = out;
+  }
   return Object.keys(s).length ? s : undefined;
 }
 
@@ -134,10 +147,34 @@ function sheetFromWorksheet(ws: ExcelJS.Worksheet): SheetModel {
   s.sourceMerges = [...s.merges];
   const af = ws.autoFilter as unknown;
   if (typeof af === "string") s.autoFilter = af;
+  else if (af && typeof af === "object" && "from" in (af as object)) {
+    const a = af as { from: string | { row: number; column: number }; to: string | { row: number; column: number } };
+    const cell = (x: string | { row: number; column: number }) => (typeof x === "string" ? x : `${String.fromCharCode(64 + x.column)}${x.row}`);
+    s.autoFilter = `${cell(a.from)}:${cell(a.to)}`;
+  }
+  try {
+    const cf = readCondFormats(ws);
+    if (cf.length) s.condFormats = cf;
+    const dv = readValidations(ws);
+    if (dv.length) s.validations = dv;
+  } catch {
+    /* quy tắc lạ — giữ nguyên trong tệp */
+  }
   const ext = usedExtent(s);
   s.rowCount = Math.max(ext.rows + 50, 100, ws.rowCount);
   s.colCount = Math.max(ext.cols + 5, 26, ws.columnCount);
   return s;
+}
+
+function readNameDisplay(wb: ExcelJS.Workbook): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    const list = (wb.definedNames as unknown as { model?: { name: string; ranges: string[] }[] }).model ?? [];
+    for (const d of list) if (d?.name && d.ranges?.length === 1) out[d.name.toLowerCase()] = d.name;
+  } catch {
+    /* không có tên */
+  }
+  return out;
 }
 
 /** Tên được định nghĩa (workbook-level) → tham chiếu "Sheet!$A$1:$B$2". */
@@ -152,13 +189,64 @@ function readDefinedNames(wb: ExcelJS.Workbook): Record<string, string> {
   return out;
 }
 
+/** Điều kiện lọc (filterColumn) của AutoFilter trong XML sheet — ExcelJS không đọc phần này. */
+async function readFilterColumns(zip: JSZip, sheetPath: string): Promise<Record<number, FilterColumnModel> | undefined> {
+  const xml = await zip.file(sheetPath)?.async("string");
+  const af = xml && /<autoFilter\b[^>]*ref="([^"]+)"[^>]*>([\s\S]*?)<\/autoFilter>/.exec(xml);
+  if (!af) return undefined;
+  const rg = parseRangeA1(af[1].replace(/\$/g, ""));
+  if (!rg) return undefined;
+  const out: Record<number, FilterColumnModel> = {};
+  const un = (t: string) => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+  for (const m of af[2].matchAll(/<filterColumn\b[^>]*colId="(\d+)"[^>]*>([\s\S]*?)<\/filterColumn>/g)) {
+    const col = rg.c1 + Number(m[1]);
+    const vals = [...m[2].matchAll(/<filter\b[^>]*val="([^"]*)"/g)].map((x) => un(x[1]));
+    const custom = /<customFilter\b[^>]*val="\*([^"*]*)\*"/.exec(m[2]);
+    if (vals.length || /<filters\b[^>]*blank="1"/.test(m[2])) out[col] = { values: vals };
+    else if (custom) out[col] = { values: null, contains: un(custom[1]) };
+  }
+  return out;
+}
+
 export async function loadXlsx(bytes: Uint8Array): Promise<LoadResult> {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
   const warnings = await inspectParts(bytes);
   const sheets = wb.worksheets.map(sheetFromWorksheet);
   if (!sheets.length) sheets.push(newSheet("Trang tính 1"));
-  const model: WorkbookModel = { sheets, activeSheet: Math.max(0, sheets.findIndex((s) => s.state === "visible")), names: readDefinedNames(wb) };
+  const names = readDefinedNames(wb);
+  const model: WorkbookModel = { sheets, activeSheet: Math.max(0, sheets.findIndex((s) => s.state === "visible")), names, nameDisplay: readNameDisplay(wb), namesLoaded: Object.keys(names) };
+  // Biểu đồ, liên kết ngoài, điều kiện lọc: đọc thẳng từ gói (ExcelJS bỏ qua).
+  try {
+    const { bySheet, externalLinks } = await readCharts(bytes);
+    for (const s of sheets) {
+      const ch = bySheet.get(s.name);
+      if (ch?.length) s.charts = ch;
+    }
+    if (externalLinks.length) model.externalLinks = externalLinks;
+    const all = [...bySheet.values()].flat();
+    const wi = warnings.indexOf("chartsMayBeLost");
+    if (wi >= 0 && all.length && all.every((c) => c.srcXml)) warnings.splice(wi, 1);
+    if (all.some((c) => !c.source)) warnings.push("chartsReadOnly");
+    const zip = await JSZip.loadAsync(bytes);
+    const paths = await sheetPathsOf(zip);
+    let cfXml = 0;
+    for (const s of sheets) {
+      const p = paths.get(s.name);
+      if (!p) continue;
+      if (s.autoFilter) {
+        const fc = await readFilterColumns(zip, p);
+        if (fc && Object.keys(fc).length) s.filterCols = fc;
+      }
+      const x = await zip.file(p)?.async("string");
+      if (x) cfXml += (x.match(/<cfRule\b/g) ?? []).length + (x.match(/<x14:cfRule\b/g) ?? []).length;
+    }
+    const cfLoaded = sheets.reduce((n, s) => n + (s.condFormats?.length ?? 0), 0);
+    const ci = warnings.indexOf("conditionalFormatsMayChange");
+    if (ci >= 0 && cfXml <= cfLoaded) warnings.splice(ci, 1);
+  } catch {
+    /* gói lạ: vẫn mở được dữ liệu */
+  }
   const view = (wb.views?.[0] as { activeTab?: number } | undefined)?.activeTab;
   if (typeof view === "number" && sheets[view]?.state === "visible") model.activeSheet = view;
   const rc = recalc(model);
@@ -194,6 +282,11 @@ function writeStyle(cell: ExcelCell, st: CellStyle | undefined) {
   if (s.fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: hexToArgb(s.fill) } };
   else if ((cell.fill as ExcelJS.FillPattern | undefined)?.pattern === "solid") cell.fill = { type: "pattern", pattern: "none" };
   cell.alignment = { ...(cell.alignment ?? {}), horizontal: s.align, vertical: s.valign, wrapText: !!s.wrap };
+  if (s.border) {
+    const b: Partial<ExcelJS.Borders> = {};
+    for (const side of ["top", "bottom", "left", "right"] as const) if (s.border[side]) b[side] = { style: s.border[side] as ExcelJS.BorderStyle, color: { argb: "FF000000" } };
+    cell.border = b as ExcelJS.Borders;
+  } else if (cell.border && Object.keys(cell.border).length) cell.border = {} as ExcelJS.Borders;
 }
 
 /** Chữ ký giá trị để nhận ra ô chưa sửa. */
@@ -288,13 +381,76 @@ export async function saveXlsx(model: WorkbookModel, handle?: XlsxHandle): Promi
       for (const [ci, px] of Object.entries(sheet.colWidths)) ws.getColumn(Number(ci) + 1).width = Math.max(1, Math.round(((px - 5) / 7) * 100) / 100);
       sheet.colWidthsChanged = false;
     }
+    if (sheet.cfChanged) {
+      writeCondFormats(ws, sheet.condFormats ?? []);
+      sheet.cfChanged = false;
+    }
+    if (sheet.dvChanged) {
+      writeValidations(ws, sheet.validations ?? []);
+      sheet.dvChanged = false;
+    }
+    if (sheet.autoFilterChanged) {
+      const rg = sheet.autoFilter ? parseRangeA1(sheet.autoFilter.replace(/\$/g, "")) : null;
+      (ws as unknown as { autoFilter: unknown }).autoFilter = sheet.autoFilter ?? null;
+      // Hàng ẩn do lọc: ghi hidden đúng theo trạng thái lọc hiện tại trong vùng dữ liệu.
+      const hidden = new Set(sheet.filterHidden ?? []);
+      if (rg) for (let r = rg.r1 + 1; r <= Math.max(rg.r2, ...hidden); r++) {
+        const row = ws.getRow(r + 1);
+        const h = hidden.has(r);
+        if (!!row.hidden !== h) row.hidden = h;
+      }
+    }
     ws.views = sheet.frozen.rows || sheet.frozen.cols
       ? [{ state: "frozen", xSplit: sheet.frozen.cols, ySplit: sheet.frozen.rows, topLeftCell: undefined, activeCell: undefined }]
       : [{ state: "normal" }];
   });
+  if (model.namesChanged) {
+    // Chỉ thay tên do ứng dụng quản lý (đơn vùng); tên hệ thống (_xlnm.*) và đa vùng giữ nguyên.
+    const dn = wb.definedNames as unknown as { model: { name: string; ranges: string[] }[] };
+    const managed = new Set([...(model.namesLoaded ?? []), ...Object.keys(model.names ?? {})]);
+    const keep = (dn.model ?? []).filter((d) => !managed.has(d.name.toLowerCase()));
+    const mine = Object.entries(model.names ?? {}).map(([k, ref]) => ({ name: model.nameDisplay?.[k] ?? k, ranges: [ref] }));
+    dn.model = [...keep, ...mine];
+    model.namesChanged = false;
+    model.namesLoaded = Object.keys(model.names ?? {});
+  }
   wb.views = [{ x: 0, y: 0, width: 20000, height: 12000, firstSheet: 0, activeTab: model.activeSheet, visibility: "visible" }];
   const buf = await wb.xlsx.writeBuffer();
-  return new Uint8Array(buf as ArrayBuffer);
+  let out = new Uint8Array(buf as ArrayBuffer);
+  out = await writeFilterColumns(out, model);
+  out = await injectCharts(out, model);
+  return out;
+}
+
+function xmlAttr(s: string): string {
+  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+}
+
+/** Ghi điều kiện lọc (filterColumn) vào phần tử autoFilter mà ExcelJS tạo. */
+async function writeFilterColumns(bytes: Uint8Array, model: WorkbookModel): Promise<Uint8Array> {
+  const targets = model.sheets.filter((s) => s.autoFilter && s.filterCols && Object.keys(s.filterCols).length);
+  if (!targets.length) return bytes;
+  const zip = await JSZip.loadAsync(bytes);
+  const paths = await sheetPathsOf(zip);
+  for (const s of targets) {
+    const p = paths.get(s.name);
+    const rg = parseRangeA1(s.autoFilter!.replace(/\$/g, ""));
+    if (!p || !rg) continue;
+    let xml = await zip.file(p)!.async("string");
+    const cols = Object.entries(s.filterCols!)
+      .map(([c, f]) => {
+        const id = Number(c) - rg.c1;
+        if (id < 0 || id > rg.c2 - rg.c1) return "";
+        if (f.values) return `<filterColumn colId="${id}"><filters>${f.values.map((v) => `<filter val="${xmlAttr(v)}"/>`).join("")}</filters></filterColumn>`;
+        if (f.contains) return `<filterColumn colId="${id}"><customFilters><customFilter operator="equal" val="*${xmlAttr(f.contains)}*"/></customFilters></filterColumn>`;
+        return "";
+      })
+      .join("");
+    if (!cols) continue;
+    xml = xml.replace(/<autoFilter\b([^>]*?)\/>/, `<autoFilter$1>${cols}</autoFilter>`).replace(/<autoFilter\b([^>]*?)>(?:(?!<\/autoFilter>)[\s\S])*<\/autoFilter>/, (m, attrs: string) => (m.includes(cols) ? m : `<autoFilter${attrs}>${cols}</autoFilter>`));
+    zip.file(p, xml);
+  }
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
 }
 
 export interface WorkbookSummary {

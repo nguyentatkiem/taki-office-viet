@@ -1,4 +1,5 @@
 import { offsetFormula, renameSheetInFormula, shiftFormula, shiftSpan } from "./formula";
+import { cloneChart, transformChartXmlRefs } from "./charts";
 import { key, parseKey, parseRangeA1, rangeA1, type CellModel, type Range, type SheetModel, type WorkbookModel } from "./model";
 
 /** So sánh kiểu Excel: số < chuỗi < logic; ô trống luôn cuối. Chuỗi so theo vi. */
@@ -54,6 +55,18 @@ function shiftAllFormulas(model: WorkbookModel, target: SheetModel, kind: "rows"
     for (const cell of s.cells.values()) {
       if (cell.f) cell.f = shiftFormula(cell.f, { formulaSheet: s.name, targetSheet: target.name, kind, at, delta });
     }
+    // Nguồn biểu đồ (ở mọi sheet) trỏ vào sheet bị chèn/xóa.
+    for (const ch of s.charts ?? []) {
+      const opts = { formulaSheet: s.name, targetSheet: target.name, kind, at, delta };
+      if (ch.source) {
+        const next = shiftFormula(ch.source, opts);
+        if (next !== ch.source) {
+          ch.source = next.includes("#REF!") ? "" : next;
+          if (!ch.srcXml) ch.dirty = true;
+        }
+      }
+      if (ch.srcXml) ch.srcXml = transformChartXmlRefs(ch.srcXml, (ref) => shiftFormula(ref, { ...opts, formulaSheet: "" }));
+    }
   }
   // Tên định nghĩa luôn có tiền tố sheet → dời như tham chiếu tuyệt đối (ExcelJS cũng dời khi ghi).
   if (model.names) for (const [n, ref] of Object.entries(model.names)) model.names[n] = shiftFormula(ref, { formulaSheet: "", targetSheet: target.name, kind, at, delta });
@@ -95,6 +108,44 @@ function moveCells(sheet: SheetModel, kind: "rows" | "cols", at: number, delta: 
     const nr = kind === "rows" ? { ...r, r1: sp[0], r2: sp[1] } : { ...r, c1: sp[0], c2: sp[1] };
     return nr.r1 === nr.r2 && nr.c1 === nr.c2 ? [] : [rangeA1(nr)];
   });
+  // Neo biểu đồ, vùng định dạng có điều kiện / xác thực / bộ lọc đi theo hàng cột.
+  const shiftIdx = (i: number) => (delta < 0 && i >= at && i < at - delta ? at : i >= at ? Math.max(at, i + delta) : i);
+  for (const ch of sheet.charts ?? []) {
+    const a = ch.anchor;
+    const f = kind === "rows" ? { ...a.from, r: shiftIdx(a.from.r) } : { ...a.from, c: shiftIdx(a.from.c) };
+    const t = kind === "rows" ? { ...a.to, r: Math.max(f.r + 1, shiftIdx(a.to.r)) } : { ...a.to, c: Math.max(f.c + 1, shiftIdx(a.to.c)) };
+    if (f.r !== a.from.r || f.c !== a.from.c || t.r !== a.to.r || t.c !== a.to.c) {
+      ch.anchor = { from: f, to: t };
+      ch.moved = true;
+    }
+  }
+  const shiftRef = (ref: string): string =>
+    ref
+      .split(/\s+/)
+      .map((part) => {
+        const r = parseRangeA1(part.replace(/\$/g, ""));
+        if (!r) return part;
+        const sp = kind === "rows" ? shiftSpan(r.r1, r.r2, at, delta) : shiftSpan(r.c1, r.c2, at, delta);
+        if (!sp) return "";
+        return rangeA1(kind === "rows" ? { ...r, r1: sp[0], r2: sp[1] } : { ...r, c1: sp[0], c2: sp[1] });
+      })
+      .filter(Boolean)
+      .join(" ");
+  if (sheet.condFormats?.length) {
+    sheet.condFormats = sheet.condFormats.map((r) => ({ ...r, ref: shiftRef(r.ref) })).filter((r) => r.ref);
+    sheet.cfChanged = true;
+  }
+  if (sheet.validations?.length) {
+    sheet.validations = sheet.validations.map((r) => ({ ...r, ref: shiftRef(r.ref) })).filter((r) => r.ref);
+    sheet.dvChanged = true;
+  }
+  if (sheet.autoFilter) {
+    const next = shiftRef(sheet.autoFilter);
+    if (next !== sheet.autoFilter) {
+      sheet.autoFilter = next || undefined;
+      sheet.autoFilterChanged = true;
+    }
+  }
   sheet.ops.push({ kind, at, delta });
 }
 
@@ -119,6 +170,11 @@ export function renameSheet(model: WorkbookModel, sheet: SheetModel, newName: st
   const old = sheet.name;
   for (const s of model.sheets) for (const cell of s.cells.values()) if (cell.f) cell.f = renameSheetInFormula(cell.f, old, newName);
   if (model.names) for (const [n, ref] of Object.entries(model.names)) model.names[n] = renameSheetInFormula(ref, old, newName);
+  for (const s of model.sheets)
+    for (const ch of s.charts ?? []) {
+      if (ch.source) ch.source = renameSheetInFormula(ch.source, old, newName);
+      if (ch.srcXml) ch.srcXml = transformChartXmlRefs(ch.srcXml, (ref) => renameSheetInFormula(ref, old, newName));
+    }
   sheet.name = newName;
 }
 
@@ -126,10 +182,23 @@ export function renameSheet(model: WorkbookModel, sheet: SheetModel, newName: st
 export function snapshotSheet(sheet: SheetModel): SheetModel {
   const cells = new Map<string, CellModel>();
   for (const [k, v] of sheet.cells) cells.set(k, { ...v, style: v.style ? { ...v.style } : undefined });
-  return { ...sheet, cells, colWidths: { ...sheet.colWidths }, rowHeights: { ...sheet.rowHeights }, frozen: { ...sheet.frozen }, merges: [...sheet.merges], ops: [...sheet.ops] };
+  return {
+    ...sheet,
+    cells,
+    colWidths: { ...sheet.colWidths },
+    rowHeights: { ...sheet.rowHeights },
+    frozen: { ...sheet.frozen },
+    merges: [...sheet.merges],
+    ops: [...sheet.ops],
+    charts: sheet.charts?.map(cloneChart),
+    condFormats: sheet.condFormats?.map((r) => ({ ...r, values: [...r.values], colors: r.colors ? [...r.colors] : undefined })),
+    validations: sheet.validations?.map((r) => ({ ...r, formulae: [...r.formulae] })),
+    filterCols: sheet.filterCols ? Object.fromEntries(Object.entries(sheet.filterCols).map(([k, v]) => [k, { ...v, values: v.values ? [...v.values] : null }])) : undefined,
+    filterHidden: sheet.filterHidden ? [...sheet.filterHidden] : undefined,
+  };
 }
 
 /** Bản sao sâu workbook để tuần tự hóa mà không làm thay đổi model đang sửa (lịch sử hoàn tác giữ nguyên hiệu lực). */
 export function cloneWorkbook(wb: WorkbookModel): WorkbookModel {
-  return { ...wb, sheets: wb.sheets.map(snapshotSheet), names: wb.names ? { ...wb.names } : undefined };
+  return { ...wb, sheets: wb.sheets.map(snapshotSheet), names: wb.names ? { ...wb.names } : undefined, nameDisplay: wb.nameDisplay ? { ...wb.nameDisplay } : undefined, namesLoaded: wb.namesLoaded ? [...wb.namesLoaded] : undefined };
 }

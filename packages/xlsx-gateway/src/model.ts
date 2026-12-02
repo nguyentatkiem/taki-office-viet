@@ -15,6 +15,94 @@ export interface CellStyle {
   font?: string;
   valign?: "top" | "middle" | "bottom";
   wrap?: boolean;
+  border?: CellBorder;
+}
+
+export type BorderLine = "thin" | "medium" | "thick" | "double" | "dotted" | "dashed";
+export interface CellBorder {
+  top?: BorderLine;
+  bottom?: BorderLine;
+  left?: BorderLine;
+  right?: BorderLine;
+}
+
+/* ---------- Biểu đồ (XLS-07) ---------- */
+
+export type ChartType = "col" | "bar" | "line" | "pie" | "area" | "scatter" | "combo";
+export interface CellPos {
+  r: number;
+  c: number;
+}
+export interface ChartSeriesCache {
+  name: string;
+  cats: (string | number)[];
+  vals: (number | null)[];
+}
+export interface ChartModel {
+  id: string;
+  type: ChartType;
+  title?: string;
+  showLabels: boolean;
+  showGrid: boolean;
+  showLegend: boolean;
+  /** Vùng nguồn A1, có thể kèm tên sheet ("'Doanh thu'!A1:D5"); rỗng nếu biểu đồ gốc không suy ra được vùng. */
+  source: string;
+  /** true: mỗi cột là một chuỗi số liệu (hàng đầu là tên); false: mỗi hàng. */
+  seriesByCol: boolean;
+  anchor: { from: CellPos; to: CellPos };
+  /** XML phần biểu đồ gốc — ghi nguyên văn nếu người dùng không sửa biểu đồ này. */
+  srcXml?: string;
+  /** Các phần phụ thuộc của biểu đồ gốc (style/colors…): đường dẫn tương đối → nội dung. */
+  srcParts?: { rel: string; type: string; target: string; data: string; contentType: string }[];
+  /** Neo gốc (twoCellAnchor) — ghi lại nguyên văn khi biểu đồ không di chuyển. */
+  srcAnchorXml?: string;
+  /** Dữ liệu đệm đọc từ tệp (dùng khi không suy ra được vùng nguồn). */
+  cache?: ChartSeriesCache[];
+  /** Đã sửa trong phiên → dựng lại XML. */
+  dirty?: boolean;
+  moved?: boolean;
+}
+
+/* ---------- Định dạng có điều kiện ---------- */
+
+export type CfKind = "gt" | "lt" | "ge" | "le" | "between" | "eq" | "ne" | "dup" | "unique" | "top" | "bottom" | "text" | "scale2" | "scale3" | "raw";
+export interface CfRule {
+  ref: string;
+  kind: CfKind;
+  /** Hằng số so sánh (gt/lt/between…), N của top/bottom, chuỗi của text. */
+  values: (number | string)[];
+  percent?: boolean;
+  /** Định dạng áp khi thỏa (không dùng cho thang màu). */
+  fill?: string;
+  color?: string;
+  bold?: boolean;
+  /** Thang màu: 2 hoặc 3 màu (min → [mid] → max). */
+  colors?: string[];
+  /** Quy tắc ExcelJS gốc (giữ nguyên khi không sửa / không hiểu). */
+  raw?: unknown;
+}
+
+/* ---------- Xác thực dữ liệu ---------- */
+
+export type DvType = "list" | "whole" | "decimal" | "date" | "textLength" | "custom";
+export interface DvRule {
+  ref: string;
+  type: DvType;
+  operator?: "between" | "notBetween" | "equal" | "notEqual" | "greaterThan" | "lessThan" | "greaterThanOrEqual" | "lessThanOrEqual";
+  formulae: (string | number | Date)[];
+  allowBlank?: boolean;
+  showErrorMessage?: boolean;
+  errorTitle?: string;
+  error?: string;
+  prompt?: string;
+  /** Loại gốc ExcelJS khi không phải loại hỗ trợ (giữ nguyên khi ghi). */
+  rawType?: string;
+}
+
+/** Điều kiện lọc cột lưu vào AutoFilter của tệp. */
+export interface FilterColumnModel {
+  values: string[] | null;
+  contains?: string;
 }
 
 export interface CellModel {
@@ -58,6 +146,16 @@ export interface SheetModel {
   /** Sheet nhân bản từ sheet nguồn (sourceId) — chép style khi lưu. */
   duplicateOf?: number;
   colWidthsChanged?: boolean;
+  charts?: ChartModel[];
+  condFormats?: CfRule[];
+  cfChanged?: boolean;
+  validations?: DvRule[];
+  dvChanged?: boolean;
+  /** Điều kiện lọc theo cột (chỉ số cột tuyệt đối). */
+  filterCols?: Record<number, FilterColumnModel>;
+  /** Hàng bị ẩn do lọc (ghi hidden vào tệp). */
+  filterHidden?: number[];
+  autoFilterChanged?: boolean;
 }
 
 export interface WorkbookModel {
@@ -65,6 +163,13 @@ export interface WorkbookModel {
   activeSheet: number;
   /** Tên được định nghĩa: tên viết thường → "Sheet!$A$1:$B$2". */
   names?: Record<string, string>;
+  /** Tên hiển thị (giữ hoa/thường) theo khóa viết thường. */
+  nameDisplay?: Record<string, string>;
+  /** Tên đơn vùng có trong tệp lúc tải (được quản lý; tên khác như _xlnm giữ nguyên). */
+  namesLoaded?: string[];
+  namesChanged?: boolean;
+  /** Liên kết tới workbook ngoài (đường dẫn đích). */
+  externalLinks?: string[];
 }
 
 export const DEFAULT_COL_PX = 88;

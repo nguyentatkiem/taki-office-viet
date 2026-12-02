@@ -7,7 +7,7 @@ Trạng thái theo quy ước đặc tả: **Có và đã kiểm thử** · **C�
 
 | Bộ kiểm thử | Lệnh | Kết quả (Linux x64) |
 | --- | --- | --- |
-| Unit test (21 tệp) | `npm test` | 182/182 đạt |
+| Unit test (51 tệp, bản 0.2.0) | `npm test` | 740/740 đạt |
 | Typecheck + lint (biến thừa) | `npm run typecheck && npm run lint` | sạch |
 | Smoke CLI + MCP stdio | `node taki/smoke.mjs` | 16/16 đạt |
 | E2E Electron — luồng chung | `xvfb-run -a npm run test:e2e` | 26/26 đạt, ảnh tại `tests/e2e/.tmp/screenshots` |
@@ -98,3 +98,14 @@ Tất cả mục dưới đây ở trạng thái **Có, cần kiểm thử** (đ
 | AG-04/05/06 | Trợ lý AI: Ollama/OpenAI-compatible/Anthropic, khóa mã hóa, duyệt diff | unit với phản hồi giả lập; **chưa gọi model thật** |
 
 Lỗi phát hiện bởi E2E P1 và đã sửa: CSP chặn WebAssembly làm OCR không chạy trong app (thêm `'wasm-unsafe-eval'`, không mở `eval` cho JS); trang Công cụ hiển thị sai trạng thái “chưa khả dụng” cho tính năng đã có.
+
+## Vòng rà soát P1 (02/12/2026)
+
+Bốn agent rà mã P1 độc lập; các lỗi tái hiện được (~37) đã sửa kèm test hồi quy (`*review-fixes*`, `*regress-v2*`, `w2-regress`, `redact-leak`, `ocr-cancel`). Đã chạy lại: `npm run typecheck`, `npm run lint`, `npm test` (740/740), `npm run build:all`, `taki/smoke.mjs`, E2E `run.mjs`, `editors.mjs`, `p1.mjs` (đều đạt, headless Xvfb), và bản đóng gói AppImage khởi động không lỗi JS, CLI đi kèm chạy được.
+- **Bảo mật:** che dữ liệu PDF từng để lại trang gốc qua widget/liên kết/chú thích (nay gỡ tham chiếu, xóa object mồ côi, dừng nếu còn sót; không chép tiêu đề/metadata); thoát khỏi `<style>` và lách bộ lọc CSS/Mermaid `themeCSS`; khóa API AI nay gắn với nhà cung cấp + máy chủ, bắt buộc `https` ngoài máy cục bộ, URL không được chứa thông tin đăng nhập.
+- **Word:** xuất DOCX song song lẫn trạng thái; `$'`/`$&` trong tiêu đề mục lục hỏng tệp; xóa qua nhiều đoạn, ảnh, trường trộn khi theo dõi thay đổi; so sánh mất định dạng (nay theo từ, bảng theo ô); tên tệp trộn thư dành riêng của Windows; kiểm chính tả chạy đồng bộ (nay chia lát ≤8 ms, bộ đệm theo đoạn).
+- **Excel/PowerPoint:** nhân bản slide/sheet dùng chung dữ liệu biểu đồ; công thức CF/DV và “Xóa trùng lặp” không dời; xác thực nhiều vùng chồng nhau; co giãn cỡ slide bỏ qua nhóm hình; biểu đồ mồ côi khi xóa slide; cache biểu đồ cũ.
+- **Công cụ tiếng Việt:** đọc sai số tiền VND (`1.250` vs `12,5`); Unicode chỉ có dấu Latin-1 bị nhận nhầm là TCVN3; dấu VNI/VIQR tách run; khớp shop/đơn hủy có tiền; tệp XLSX điền mẫu giữ giá trị công thức cũ.
+- **PDF/OCR:** kích thước trang che theo CropBox; chữ ký méo trên trang xoay; danh sách chọn nhiều; hủy OCR báo sai và rò worker. In PDF trực tiếp: nút In tắt kèm lý do (Cần bổ sung).
+
+Giới hạn còn lại: sheet nhân bản chưa chép ảnh; so sánh không báo thay đổi chỉ về định dạng; chuỗi TCVN3 rất ngắn có thể bị nhận là Unicode (chọn tay được); khi theo dõi thay đổi, Backspace đầu mục danh sách bị chặn.

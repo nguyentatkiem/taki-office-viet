@@ -16,7 +16,11 @@ export interface Tab {
   /** Khóa để buộc editor nạp lại (tải lại/khôi phục). */
   mountKey: number;
   status: string;
-  external?: { deleted: boolean };
+  external?: { deleted: boolean; /** COLLAB-01: người vừa lưu tệp (từ khóa TAKI của họ). */ by?: string };
+  /** COLLAB-01: người khác đang giữ khóa sửa tệp này. */
+  collab?: import("../shared/api").ForeignLock | null;
+  /** COLLAB-01: mở chỉ đọc vì tệp đang được người khác sửa (khác với thiếu quyền ghi). */
+  lockReadOnly?: boolean;
   /** Snapshot cũ đã được khôi phục vào tab này — xóa khi lưu/bỏ. */
   recoveredFrom?: string;
   /** Tệp nguồn đã đổi so với lúc lưu nháp: lần Lưu đầu tiên phải qua hộp thoại xung đột. */

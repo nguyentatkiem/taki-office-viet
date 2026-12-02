@@ -2,7 +2,7 @@
 
 Bộ văn phòng desktop **miễn phí, chạy trên máy (local-first), mặc định tiếng Việt** cho Windows, macOS và Linux. Một cửa sổ, sáu trình biên tập: **Word (DOCX), Excel (XLSX/CSV), PowerPoint (PPTX), PDF, HTML, Markdown**. Không cần đăng nhập, dùng được khi ngắt mạng. Có CLI và máy chủ MCP để Claude Code / Codex làm việc với tài liệu.
 
-> Bản 0.2.0 gồm **P0 và các tính năng nâng cao P1** (công cụ tiếng Việt, hồ sơ và điền mẫu, đối soát Shopee/TikTok Shop, OCR, theo dõi thay đổi, biểu đồ, trợ lý AI có duyệt…). Đây là bản dựa trên theo đặc tả [`docs/TAKI_OFFICE_VIET_01_DAC_TA_CHUC_NANG.md`](docs/TAKI_OFFICE_VIET_01_DAC_TA_CHUC_NANG.md). Trạng thái thực của từng chức năng nằm ở [`taki/AUDIT.md`](taki/AUDIT.md) và trong ứng dụng (Cài đặt → Năng lực bản build). Tính năng P1/P2 được hiển thị là “Không khả dụng trong build” kèm lý do — không có nút giả.
+> Bản 0.3.0 gồm **P0, các tính năng nâng cao P1** (công cụ tiếng Việt, hồ sơ và điền mẫu, đối soát Shopee/TikTok Shop, OCR, theo dõi thay đổi, biểu đồ, trợ lý AI có duyệt…) **và P2 không cần máy chủ** (chính sách tổ chức, kho mẫu trực tuyến có chữ ký, đồng bộ qua thư mục đám mây/NAS, cộng tác trên thư mục dùng chung — xem [`docs/P2_DAC_TA.md`](docs/P2_DAC_TA.md), tài liệu cho IT [`docs/QUAN_TRI_TO_CHUC.md`](docs/QUAN_TRI_TO_CHUC.md)). Đây là bản dựa trên theo đặc tả [`docs/TAKI_OFFICE_VIET_01_DAC_TA_CHUC_NANG.md`](docs/TAKI_OFFICE_VIET_01_DAC_TA_CHUC_NANG.md). Trạng thái thực của từng chức năng nằm ở [`taki/AUDIT.md`](taki/AUDIT.md) và trong ứng dụng (Cài đặt → Năng lực bản build). Chức năng chưa có hoặc bị tổ chức tắt được hiển thị “Không khả dụng” kèm lý do — không có nút giả.
 
 ![TAKI Office Việt — Trang chủ](docs/images/01-trang-chu.png)
 

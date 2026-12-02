@@ -24,14 +24,6 @@ const P1 = (id: string, editor: Capability["editor"], label: string): Capability
   reasonKey: "capability.p1",
   label,
 });
-const P2 = (id: string, editor: Capability["editor"], label: string): Capability => ({
-  id,
-  editor,
-  priority: "P2",
-  state: "unavailable",
-  reasonKey: "capability.p2",
-  label,
-});
 const P0 = (id: string, editor: Capability["editor"], label: string, state: CapabilityState = "needsTesting"): Capability => ({
   id,
   editor,
@@ -107,17 +99,30 @@ export const CAPABILITIES: Capability[] = [
   { id: "AG-06", editor: "agent", priority: "P1", state: "needsTesting", label: "Duyệt và hoàn tác đề xuất AI" },
   P1("AG-07", "agent", "Luồng batch"),
   // P2 · Bản mở rộng, không cần máy chủ (docs/P2_DAC_TA.md). Nhánh nào chạy xong thì đổi state.
-  P2("ORG-01", "shell", "Chính sách tổ chức (tệp do IT cài)"),
-  P2("TPL-01", "shell", "Kho mẫu trực tuyến (danh mục có chữ ký)"),
-  P2("SYNC-01", "shell", "Đồng bộ qua thư mục đám mây/NAS"),
-  P2("COLLAB-01", "shell", "Cộng tác trên thư mục dùng chung (khóa sửa, người đang mở)"),
+  { id: "ORG-01", editor: "shell", priority: "P2", state: "needsTesting", label: "Chính sách tổ chức (tệp do IT cài)" },
+  { id: "TPL-01", editor: "shell", priority: "P2", state: "needsTesting", label: "Kho mẫu trực tuyến (danh mục có chữ ký)" },
+  { id: "SYNC-01", editor: "shell", priority: "P2", state: "needsTesting", label: "Đồng bộ qua thư mục đám mây/NAS" },
+  { id: "COLLAB-01", editor: "shell", priority: "P2", state: "needsTesting", label: "Cộng tác trên thư mục dùng chung (khóa sửa, người đang mở)" },
 ];
 
+/** Năng lực bị chính sách tổ chức tắt (ORG-01) — tiến trình nạp chính sách đặt một lần lúc khởi động. */
+const orgDisabled = new Set<string>();
+export function setOrgDisabledCapabilities(ids: readonly string[]): void {
+  orgDisabled.clear();
+  for (const id of ids) orgDisabled.add(id);
+}
+const withOrg = (c: Capability): Capability => (orgDisabled.has(c.id) ? { ...c, state: "unavailable", reasonKey: "capability.org" } : c);
+
 export function listCapabilities(filter?: { editor?: Capability["editor"] }): Capability[] {
-  return CAPABILITIES.filter((c) => !filter?.editor || c.editor === filter.editor);
+  return CAPABILITIES.filter((c) => !filter?.editor || c.editor === filter.editor).map(withOrg);
+}
+
+export function getCapability(id: string): Capability | undefined {
+  const c = CAPABILITIES.find((x) => x.id === id);
+  return c && withOrg(c);
 }
 
 export function isAvailable(id: string): boolean {
-  const c = CAPABILITIES.find((x) => x.id === id);
+  const c = getCapability(id);
   return !!c && c.state !== "unavailable" && c.state !== "planned";
 }

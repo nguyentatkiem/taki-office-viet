@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { diffLines, diffWordsWithSpace } from "diff";
 import type { AiRequest, AiResult, AiService, AiStatus, AiTask } from "./ai";
 import { Icon } from "./icons";
+import { OrgLock } from "./org";
 import "./ai-panel.css";
 
 export interface AiPanelProps {
@@ -158,7 +159,13 @@ export function AiPanel({ ai, kind, scopeLabel, context, original, isStale, onAp
           <div>
             <strong>Trợ lý AI chưa sẵn sàng.</strong>
             <p>{status.reason ?? "Bật trong Cài đặt → Trợ lý AI."}</p>
-            <p className="ai-muted">Bật trong Cài đặt → Trợ lý AI. Mọi tính năng soạn thảo khác vẫn chạy bình thường, không cần mạng.</p>
+            {/^Tổ chức của bạn/.test(status.reason ?? "") ? (
+              <p className="ai-muted">
+                <OrgLock /> Liên hệ bộ phận IT nếu cần dùng. Mọi tính năng soạn thảo khác vẫn chạy bình thường.
+              </p>
+            ) : (
+              <p className="ai-muted">Bật trong Cài đặt → Trợ lý AI. Mọi tính năng soạn thảo khác vẫn chạy bình thường, không cần mạng.</p>
+            )}
           </div>
         </div>
       ) : (

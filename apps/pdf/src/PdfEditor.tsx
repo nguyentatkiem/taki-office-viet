@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { PDFDocument, PageSizes } from "pdf-lib";
-import { Banner, FindBar, Icon, ToolButton, Toolbar, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
+import { Banner, FindBar, Icon, orgOff, ToolButton, Toolbar, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
 import { vnFindAll } from "@taki/vn-tools";
 import { stripExt } from "@taki/core";
 import {
@@ -617,15 +617,15 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
         <LTool icon="shape" label="Hình" active={mode === "view" && tool === "rect"} disabled={roAnnot} onClick={() => { setMode("view"); pickTool("rect"); }} title="Kéo để vẽ hình chữ nhật" />
         <LTool icon="pen" label="Bút" active={mode === "view" && tool === "ink"} disabled={roAnnot} onClick={() => { setMode("view"); pickTool("ink"); }} title="Vẽ tự do" />
         <LTool icon="trash" label="Xóa" active={mode === "view" && tool === "eraser"} disabled={roAnnot} onClick={() => { setMode("view"); pickTool("eraser"); }} title={annotBlocked ?? "Bấm vào chú thích để xóa"} />
-        <LTool icon="shield" label="Che dữ liệu" active={mode === "view" && tool === "redact"} disabled={!!encrypted || !perms.copy} onClick={() => { setMode("view"); pickTool("redact"); }} title={encrypted ? "PDF được mã hóa — chưa hỗ trợ" : "Kéo để chọn vùng cần che thật (xóa khỏi tệp), lưu thành bản sao"} />
-        <LTool icon="pen" label="Chữ ký ảnh" active={mode === "view" && tool === "sign"} disabled={ro} onClick={() => signInput.current?.click()} title={editBlocked ?? "Đặt ảnh chữ ký/con dấu lên trang — đây KHÔNG phải chữ ký số"} />
+        <LTool icon="shield" label="Che dữ liệu" active={mode === "view" && tool === "redact"} disabled={!!encrypted || !perms.copy || !!orgOff("PDF-06")} onClick={() => { setMode("view"); pickTool("redact"); }} title={orgOff("PDF-06") ?? (encrypted ? "PDF được mã hóa — chưa hỗ trợ" : "Kéo để chọn vùng cần che thật (xóa khỏi tệp), lưu thành bản sao")} />
+        <LTool icon="pen" label="Chữ ký ảnh" active={mode === "view" && tool === "sign"} disabled={ro || !!orgOff("PDF-06")} onClick={() => signInput.current?.click()} title={orgOff("PDF-06") ?? editBlocked ?? "Đặt ảnh chữ ký/con dấu lên trang — đây KHÔNG phải chữ ký số"} />
         <input ref={signInput} type="file" accept="image/png,image/jpeg" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void pickSignImage(f); }} />
         <Sep />
         <LTool icon="template" label="Tổ chức trang" active={mode === "organize"} onClick={() => setMode((m) => (m === "organize" ? "view" : "organize"))} />
         <LTool icon="search" label="Tìm" onClick={() => { setMode("view"); setFindOpen(true); }} />
         <ToolButton icon="text" label="Sửa nội dung" disabled title="Sửa nội dung: chưa sửa trực tiếp chữ/ảnh trong PDF ở bản này (PDF-04). Ứng dụng không dùng lớp phủ để giả là đã sửa." />
-        <LTool icon="eye" label="OCR" active={mode === "ocr" && ocrInitial === "ocr"} onClick={() => { setOcrInitial("ocr"); setMode("ocr"); }} title="Nhận dạng chữ trang scan (chạy trên máy), lưu DOCX/MD/TXT" />
-        <LTool icon="export" label="PDF sang Word" active={mode === "ocr" && ocrInitial === "convert"} onClick={() => { setOcrInitial("convert"); setMode("ocr"); }} title="Chuyển lớp chữ có sẵn sang DOCX (bố cục gần đúng)" />
+        <LTool icon="eye" label="OCR" active={mode === "ocr" && ocrInitial === "ocr"} disabled={!!orgOff("PDF-05")} onClick={() => { setOcrInitial("ocr"); setMode("ocr"); }} title={orgOff("PDF-05") ?? "Nhận dạng chữ trang scan (chạy trên máy), lưu DOCX/MD/TXT"} />
+        <LTool icon="export" label="PDF sang Word" active={mode === "ocr" && ocrInitial === "convert"} disabled={!!orgOff("PDF-05")} onClick={() => { setOcrInitial("convert"); setMode("ocr"); }} title={orgOff("PDF-05") ?? "Chuyển lớp chữ có sẵn sang DOCX (bố cục gần đúng)"} />
       </Toolbar>
       {(info?.hasSignature || doc.warnings.includes("signature")) && <Banner kind="warning">Tài liệu có chữ ký số — mọi thay đổi làm chữ ký mất hiệu lực. Ứng dụng không xác minh chữ ký; hãy dùng “Lưu bản sao” để giữ tệp gốc.</Banner>}
       {editBlocked && encrypted && <Banner kind="info">{editBlocked}</Banner>}

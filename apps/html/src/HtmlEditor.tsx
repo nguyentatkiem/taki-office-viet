@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { html as htmlLang } from "@codemirror/lang-html";
-import { AiPanel, Banner, Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
+import { AiPanel, orgOff, Banner, Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
 import { bodyOf, findExternalRefs, HEAD_OPEN, previewDocument, sanitizeHtml } from "@taki/markup";
 import { exportDocx } from "@taki/docx-engine";
 import { SourcePane, type SourcePaneHandle } from "./source-pane";
@@ -147,8 +147,8 @@ export const HtmlEditor = forwardRef<EditorHandle, EditorProps>(function HtmlEdi
             icon="spark"
             label="Trợ lý AI"
             active={!!aiRange}
-            disabled={doc.readOnly || !host.ai}
-            title={!host.ai ? "Trợ lý AI chưa được bật (Cài đặt → Trợ lý AI)" : "Gửi vùng chọn (hoặc khối mã hiện tại) cho Trợ lý AI — xem trước phạm vi, duyệt thay đổi trước khi áp dụng"}
+            disabled={doc.readOnly || !host.ai || !!orgOff("AG-05")}
+            title={orgOff("AG-05") ?? (!host.ai ? "Trợ lý AI chưa được bật (Cài đặt → Trợ lý AI)" : "Gửi vùng chọn (hoặc khối mã hiện tại) cho Trợ lý AI — xem trước phạm vi, duyệt thay đổi trước khi áp dụng")}
             onClick={() => {
               if (aiRange) return setAiRange(null);
               const view = pane.current?.view;

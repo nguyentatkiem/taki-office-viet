@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { TakiError, fromSystemError } from "@taki/core";
+import { checkPolicyFile, showPolicy } from "./policy";
 import { capabilities, conversionRoutes, convert, createFromTemplate, info, listTemplates, PathScope, pdfPages, read } from "@taki/agent-core";
 import { runMcp } from "./mcp";
 
@@ -48,6 +49,8 @@ Cách dùng: taki-office <lệnh> [tham số] [--tùy-chọn]
   templates list                     Danh sách mẫu local
   templates create <id> <ra>         Tạo tài liệu từ mẫu (bản sao)
   capabilities                       Năng lực của bản build
+  policy check <tệp>                 Kiểm tra tệp chính sách tổ chức (ORG-01) trước khi triển khai
+  policy show [--file TỆP]           Chính sách đang hiệu lực trên máy này
   mcp [--root THƯ_MỤC]... [--read-only]
                                      Chạy máy chủ MCP stdio (Claude Code/Codex)
 
@@ -64,7 +67,7 @@ export function parseArgs(argv: string[]) {
       const k = eq < 0 ? a.slice(2) : a.slice(2, eq);
       const v = eq < 0 ? undefined : a.slice(eq + 1);
       const next = argv[i + 1];
-      const takesValue = ["pages", "degrees", "sheet", "delimiter", "max-chars", "root", "templates-dir"].includes(k);
+      const takesValue = ["pages", "degrees", "sheet", "delimiter", "max-chars", "root", "templates-dir", "file"].includes(k);
       if (takesValue && v === undefined && (next === undefined || next.startsWith("--"))) throw Object.assign(new Error("usage"), { usage: true, flag: k });
       const val = v ?? (takesValue ? (i++, next) : true);
       if (k === "root") flags.root = [...((flags.root as string[]) ?? []), String(val)];
@@ -150,6 +153,20 @@ export async function main(argv: string[]): Promise<number> {
       case "capabilities":
         out(capabilities());
         break;
+      case "policy": {
+        if (args[0] === "check") {
+          need(2);
+          const r = await checkPolicyFile(args[1]);
+          out(r);
+          // Tệp có lỗi → mã 3 (tệp không hợp lệ) để script triển khai dừng lại.
+          return r.ok ? EXIT.ok : EXIT.invalid;
+        }
+        if (args[0] === "show") {
+          out(await showPolicy(flags.file as string | undefined));
+          break;
+        }
+        throw Object.assign(new Error("usage"), { usage: true });
+      }
       default:
         process.stderr.write(`Lệnh không hợp lệ: ${cmd}\n\n${HELP}\n`);
         return EXIT.usage;

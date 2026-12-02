@@ -77,7 +77,7 @@ Biến `TAKI_POLICY_FILE` chỉ có tác dụng ở bản chưa đóng gói (ph�
 }
 ```
 
-`file` và `preview` là URL tương đối so với `catalog.json`, hoặc URL tuyệt đối. Ứng dụng chỉ nhận `docx`, `xlsx`, `pptx`.
+`file` và `preview` là URL tương đối so với `catalog.json`, hoặc URL tuyệt đối. Ứng dụng chỉ nhận `docx`, `xlsx`, `pptx`. Trường tùy chọn `publicKey` (khóa Ed25519 thô 32 byte, base64) chỉ dùng để hiện dấu vân tay khi người dùng thêm danh mục; sau đó ứng dụng xác thực bằng khóa đã ghim, không bằng khóa trong tệp.
 
 **Tin cậy:**
 
@@ -107,7 +107,8 @@ Bất kỳ bước nào sai thì không cài, và báo lý do bằng tiếng Vi�
 - Kho mẫu có thêm thẻ **Trực tuyến**: danh mục, bộ lọc theo nhóm, ảnh xem trước, các nút Cài, Cập nhật (khi `version` mới hơn) và Gỡ.
 - Mẫu đã cài hiện cạnh mẫu có sẵn, kèm nhãn nguồn.
 - Khi mất mạng, ứng dụng dùng bản danh mục lưu đệm gần nhất và ghi rõ thời điểm của bản đó.
-- Danh sách danh mục người dùng thêm và các khóa đã tin được lưu trong kv `template-catalogs`, nên được đồng bộ (SYNC-01).
+- Danh sách danh mục người dùng thêm (chỉ tên + URL) lưu trong kv `template-catalogs` và được đồng bộ (SYNC-01); ứng dụng coi nội dung này là đầu vào không tin cậy (kiểm từng mục, quy tắc https, tối đa 50).
+- Khóa người dùng đã xác nhận lưu trong kv `template-trust`, **chỉ trên máy này, không đồng bộ** — ai ghi được vào thư mục đồng bộ cũng không cài được khóa tin cậy. Danh mục đến từ đồng bộ hiện “chưa tin cậy” cho tới khi người dùng xác nhận dấu vân tay. Renderer không ghi trực tiếp hai namespace này.
 
 **Chính sách:** `allowOnline: false` tắt thẻ Trực tuyến; nút bị tắt kèm lý do. `catalogs` thay danh sách mặc định. `allowUserCatalogs: false` ẩn nút “Thêm danh mục”.
 
@@ -127,7 +128,7 @@ TAKI Office Sync/
 
 - hồ sơ doanh nghiệp (kv `profiles`, mỗi hồ sơ là một mục);
 - cấu hình ánh xạ đối soát;
-- danh mục mẫu và khóa đã tin (`template-catalogs`);
+- danh sách danh mục mẫu (`template-catalogs`, chỉ tên + URL; khóa đã tin `template-trust` KHÔNG đồng bộ);
 - từ điển chính tả riêng (nếu có);
 - các cài đặt `theme`, `locale`, `autosaveRecoverySeconds`, `restoreSession`.
 

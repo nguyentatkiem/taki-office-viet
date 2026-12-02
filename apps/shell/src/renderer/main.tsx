@@ -5,7 +5,9 @@ import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/700.css";
 import "@taki/ui/styles.css";
 import "./shell.css";
+import { setOrgPolicy } from "@taki/ui";
 import { App } from "./App";
+import { taki } from "./bridge";
 
 /** Lớp bắt lỗi gốc: lỗi giao diện không bao giờ để lại cửa sổ trống. Bản nháp phục hồi vẫn được giữ. */
 class RootBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -31,8 +33,14 @@ class RootBoundary extends Component<{ children: ReactNode }, { error: Error | n
   }
 }
 
-createRoot(document.getElementById("root")!).render(
-  <RootBoundary>
-    <App />
-  </RootBoundary>,
-);
+// Chính sách tổ chức (ORG-01) nạp trước khi vẽ để nút/năng lực bị tắt không “nháy” bật rồi tắt.
+void taki
+  .policy()
+  .then(setOrgPolicy, () => undefined)
+  .finally(() =>
+    createRoot(document.getElementById("root")!).render(
+      <RootBoundary>
+        <App />
+      </RootBoundary>,
+    ),
+  );

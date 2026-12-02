@@ -29,6 +29,8 @@ export const ExportRequestSchema = z.object({
 });
 
 export const PathsSchema = z.array(z.string().min(1).max(4096)).max(200);
+/** COLLAB-01: cách mở theo đường dẫn. */
+export const OpenModesSchema = z.record(z.string().min(1).max(4096), z.enum(["edit", "readOnly", "copy"])).optional();
 export const DocIdSchema = z.string().min(1).max(100);
 
 const aiProvider = z.enum(["ollama", "openai-compatible", "anthropic"]);
@@ -75,6 +77,8 @@ export const SettingsPatchSchema = z
     nativeMenu: z.boolean(),
     autosaveRecoverySeconds: z.number().int().min(5).max(600),
     aiConfig: AiConfigSchema,
+    /** COLLAB-01: tên hiển thị trong khóa sửa; rỗng = tên người dùng hệ điều hành. */
+    displayName: z.string().max(100),
   })
   .partial()
   .strict();
@@ -95,3 +99,9 @@ export const KvNamespaceSchema = z.string().regex(/^[a-z0-9][a-z0-9.-]{0,63}$/);
 export const KV_MAX_BYTES = 8 * 1024 * 1024;
 
 export const SessionTabsSchema = z.array(z.object({ path: z.string().min(1).max(4096) })).max(100);
+
+// TPL-01 · Kho mẫu trực tuyến
+export const CatalogUrlSchema = z.string().min(8).max(2048);
+export const CatalogEntryIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+export const CatalogKeySchema = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
+export const InstalledTemplateIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}@[0-9a-f]{12}$/);

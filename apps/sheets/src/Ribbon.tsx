@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { Icon, ToolButton } from "@taki/ui";
+import { Icon, orgOff, ToolButton } from "@taki/ui";
 import type { BorderMode, CellStyle } from "@taki/xlsx-gateway";
 
 export type RibbonTab = "home" | "insert" | "layout" | "formulas" | "data" | "view";
@@ -235,7 +235,7 @@ export function Ribbon({ s, act, tab, setTab }: { s: RibbonState; act(a: Act): v
             </Group>
             <Group label="Đối tượng">
               <TB label="Ảnh" disabled title={`Chèn ảnh — ${P1}`}><Icon name="image" size={16} /> Ảnh</TB>
-              <TB label="Biểu đồ" active={s.analysisOn} onClick={() => act({ a: "insertChart" })}><Icon name="sheet" size={16} /> Biểu đồ</TB>
+              <TB label="Biểu đồ" active={s.analysisOn} disabled={!!orgOff("XLS-07")} title={orgOff("XLS-07")} onClick={() => act({ a: "insertChart" })}><Icon name="sheet" size={16} /> Biểu đồ</TB>
               <TB label="PivotTable" disabled title={`PivotTable — ${P1}`}>PivotTable</TB>
             </Group>
           </>

@@ -15,7 +15,29 @@ import type {
 /** Kết quả IPC: không ném lỗi qua ranh giới, luôn trả payload có mã. */
 export type Result<T> = { ok: true; value: T } | { ok: false; error: ErrorPayload };
 
+/** COLLAB-01: khóa sửa của người/máy khác trên tệp (TAKI, Microsoft Office, LibreOffice). */
+export interface ForeignLock {
+  kind: "taki" | "office" | "libreoffice";
+  user: string;
+  device?: string;
+  since?: number;
+  lastSave?: number;
+}
+
+/** COLLAB-01: cách mở một đường dẫn — sửa (mặc định), chỉ đọc, hoặc bản sao chưa đặt tên. */
+export type OpenMode = "edit" | "readOnly" | "copy";
+
+/** COLLAB-01: kết quả kiểm khóa trước khi mở. */
+export interface CollabCheck {
+  path: string;
+  lock: ForeignLock | null;
+  /** Chính sách bắt buộc tôn trọng khóa — không có lựa chọn "Vẫn sửa". */
+  enforce: boolean;
+}
+
 export interface OpenedDocument {
+  /** COLLAB-01: tài liệu mở chỉ đọc vì đang có người khác sửa. */
+  lockedBy?: ForeignLock;
   ref: DocumentRef;
   bytes: Uint8Array;
   sniff: SniffResult;
@@ -97,12 +119,55 @@ export interface AppInfo {
   cliHint: string;
 }
 
+/** SYNC-01 · trạng thái đồng bộ qua thư mục. */
+export interface SyncStatus {
+  /** Đồng bộ đang bật (có thư mục và không bị chính sách tắt). */
+  enabled: boolean;
+  folder: string | null;
+  folderSource: "user" | "policy" | null;
+  disabledByPolicy: boolean;
+  /** Người dùng được chọn/đổi/tắt thư mục. */
+  canChangeFolder: boolean;
+  running: boolean;
+  lastSync: number | null;
+  lastReport: {
+    pushed: number;
+    pulled: number;
+    gcRemoved: number;
+    conflicts: number;
+    skipped: { file: string; reason: string }[];
+    tooLargeLocal: string[];
+  } | null;
+  /** Lỗi lượt gần nhất: folderUnreachable, formatNewer, formatForeign, io. */
+  error: { code: string; detail?: string } | null;
+  itemCount: number;
+  devices: { deviceId: string; name: string; lastSync: number; self: boolean }[];
+  deviceId: string;
+  deviceName: string;
+  conflictCount: number;
+  namespaces: readonly string[];
+}
+
+export interface SyncConflict {
+  ns: string;
+  id: string;
+  device: string;
+  time: number;
+  file: string;
+}
+
 /** Sự kiện main → renderer. */
 export type ShellEvent =
   | { type: "open-paths"; paths: string[] }
-  | { type: "file-changed"; docId: string; fingerprint: FileFingerprint | null; deleted: boolean }
+  | { type: "file-changed"; docId: string; fingerprint: FileFingerprint | null; deleted: boolean; by?: string }
+  /** COLLAB-01: người khác đang giữ khóa sửa tài liệu (null: không còn). */
+  | { type: "collab"; docId: string; lock: ForeignLock | null }
   | { type: "menu"; command: MenuCommand }
-  | { type: "before-quit" };
+  | { type: "before-quit" }
+  /** SYNC-01: dữ liệu cục bộ vừa được cập nhật từ thư mục đồng bộ (namespace kv hoặc "settings"). */
+  | { type: "sync-applied"; namespaces: string[] }
+  /** SYNC-01: trạng thái đồng bộ đổi (đang chạy/xong/lỗi) — gọi sync.status() để lấy chi tiết. */
+  | { type: "sync-status" };
 
 export type MenuCommand =
   | "new-docx" | "new-xlsx" | "new-pptx" | "new-html" | "new-md"
@@ -124,7 +189,12 @@ export interface TakiBridge {
   pickFiles(): Promise<string[]>;
   /** Phân loại trước khi mở (UI-02). */
   classify(paths: string[]): Promise<ClassifiedFile[]>;
-  openPaths(paths: string[]): Promise<Result<OpenedDocument | null>[]>;
+  /** `modes` (COLLAB-01): cách mở theo từng đường dẫn; thiếu → "edit". */
+  openPaths(paths: string[], modes?: Record<string, OpenMode>): Promise<Result<OpenedDocument | null>[]>;
+  collab: {
+    /** Kiểm khóa của người khác trước khi mở (COLLAB-01). */
+    check(paths: string[]): Promise<CollabCheck[]>;
+  };
   /** Đường dẫn của File thả vào (webUtils). */
   pathForFile(file: File): string;
   reload(docId: string): Promise<Result<OpenedDocument>>;
@@ -159,6 +229,17 @@ export interface TakiBridge {
     list(): Promise<TemplateRecord[]>;
     read(id: string): Promise<Result<{ record: TemplateRecord; bytes: Uint8Array }>>;
   };
+  /** TPL-01 · Kho mẫu trực tuyến. Renderer chỉ gửi URL/id; Main tải, xác thực chữ ký và cài. */
+  catalog: {
+    state(): Promise<import("../main/catalog").CatalogState>;
+    fetch(url: string): Promise<Result<import("../main/catalog").CatalogView>>;
+    preview(url: string, entryId: string): Promise<Result<string | null>>;
+    probe(url: string): Promise<Result<import("../main/catalog").CatalogProbe>>;
+    add(url: string, key: string): Promise<Result<import("../main/catalog").CatalogState>>;
+    remove(url: string): Promise<Result<import("../main/catalog").CatalogState>>;
+    install(url: string, entryId: string): Promise<Result<TemplateRecord>>;
+    uninstall(id: string): Promise<Result<void>>;
+  };
   /** Kho JSON cục bộ cho công cụ (hồ sơ doanh nghiệp, cấu hình đối soát…). */
   history: {
     list(docId: string): Promise<{ id: string; time: number; size: number; name: string }[]>;
@@ -172,6 +253,16 @@ export interface TakiBridge {
     test(cfg: { provider: AiProviderId; baseUrl?: string; model?: string }): Promise<Result<{ ok: true; model: string }>>;
     /** Khóa gắn với origin của baseUrl (mặc định: máy chủ đang cấu hình); chỉ gửi tới đúng origin đó. */
     setKey(provider: AiProviderId, key: string | null, baseUrl?: string): Promise<Result<boolean>>;
+  };
+  /** SYNC-01 · Đồng bộ qua thư mục (docs/P2_DAC_TA.md §3). */
+  sync: {
+    status(): Promise<SyncStatus>;
+    /** Mở hộp thoại chọn thư mục ở Main rồi bật đồng bộ. Hủy hộp thoại → trạng thái hiện tại. */
+    chooseFolder(): Promise<Result<SyncStatus>>;
+    disable(): Promise<Result<SyncStatus>>;
+    syncNow(): Promise<SyncStatus>;
+    conflicts(): Promise<SyncConflict[]>;
+    openConflictsFolder(): Promise<void>;
   };
   kv: {
     get(ns: string): Promise<unknown>;
@@ -197,6 +288,12 @@ export const IPC = {
   policyGet: "taki:policy-get",
   pickFiles: "taki:pick-files",
   kvGet: "taki:kv-get",
+  syncStatus: "taki:sync-status",
+  syncChooseFolder: "taki:sync-choose-folder",
+  syncDisable: "taki:sync-disable",
+  syncNow: "taki:sync-now",
+  syncConflicts: "taki:sync-conflicts",
+  syncOpenConflicts: "taki:sync-open-conflicts",
   aiStatus: "taki:ai-status",
   aiRun: "taki:ai-run",
   aiCancel: "taki:ai-cancel",
@@ -211,6 +308,7 @@ export const IPC = {
   integrationsLaunch: "taki:integrations-launch",
   integrationsRegister: "taki:integrations-register",
   openPaths: "taki:open-paths",
+  collabCheck: "taki:collab-check",
   reload: "taki:reload",
   save: "taki:save",
   exportDoc: "taki:export",
@@ -233,6 +331,14 @@ export const IPC = {
   sessionLoad: "taki:session-load",
   templatesList: "taki:templates-list",
   templatesRead: "taki:templates-read",
+  catalogState: "taki:catalog-state",
+  catalogFetch: "taki:catalog-fetch",
+  catalogPreview: "taki:catalog-preview",
+  catalogProbe: "taki:catalog-probe",
+  catalogAdd: "taki:catalog-add",
+  catalogRemove: "taki:catalog-remove",
+  catalogInstall: "taki:catalog-install",
+  catalogUninstall: "taki:catalog-uninstall",
   showInFolder: "taki:show-in-folder",
   openExternalFile: "taki:open-external",
   dirtyCount: "taki:dirty-count",

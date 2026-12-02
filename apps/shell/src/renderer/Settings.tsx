@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
-import { CAPABILITIES, type UserSettings } from "@taki/core";
+import { aiDisabledByOrg, listCapabilities, lockedSettingKeys, mcpRegisterAllowed, type UserSettings } from "@taki/core";
 import { t } from "@taki/i18n";
-import { Button, Icon } from "@taki/ui";
+import { Button, Icon, OrgLock, useOrgPolicy } from "@taki/ui";
 import type { AiStatusInfo, AppInfo, IntegrationStatus, McpLaunch } from "../shared/api";
 import type { AiConfig, AiProviderId } from "@taki/core";
 import { taki } from "./bridge";
+import { DisplayNameRow } from "./CollabSettings";
+import { AiOrgNote, OrgSettings } from "./OrgSettings";
+import { SyncSettings } from "./SyncSettings";
 import { toast } from "./toasts";
 
-type Section = "appearance" | "files" | "shortcuts" | "ai" | "agents" | "capabilities" | "about";
+type Section = "appearance" | "files" | "shortcuts" | "ai" | "agents" | "capabilities" | "org" | "sync" | "about";
 
 const SECTIONS: { id: Section; icon: string; label: string }[] = [
   { id: "appearance", icon: "palette", label: "Giao diện và ngôn ngữ" },
@@ -16,6 +19,8 @@ const SECTIONS: { id: Section; icon: string; label: string }[] = [
   { id: "ai", icon: "spark", label: "Trợ lý AI" },
   { id: "agents", icon: "code", label: "Claude Code / Codex" },
   { id: "capabilities", icon: "shield", label: "Năng lực bản build" },
+  { id: "sync", icon: "rotate", label: "Đồng bộ" },
+  { id: "org", icon: "lock", label: "Tổ chức" },
   { id: "about", icon: "info", label: "Giới thiệu" },
 ];
 
@@ -27,6 +32,8 @@ export function SettingsPage({ settings, onChange, onReset, initial = "appearanc
   initial?: Section;
 }) {
   const [sec, setSec] = useState<Section>(initial);
+  // Cài đặt do chính sách tổ chức ép (ORG-01): hiển thị khóa; Main cũng bỏ qua khi ghi.
+  const locked = new Set<string>(lockedSettingKeys(useOrgPolicy()));
   return (
     <div className="st">
       <nav className="st-nav" aria-label="Mục cài đặt">
@@ -61,10 +68,13 @@ export function SettingsPage({ settings, onChange, onReset, initial = "appearanc
                 <strong>{t("settings.language")}</strong>
                 <p>Giao diện mặc định tiếng Việt. Ngày dd/mm/yyyy, tiền ₫ theo vi-VN.</p>
               </div>
-              <select className="tk-select" value={settings.locale} onChange={(e) => onChange({ locale: e.target.value as "vi" | "en" })} aria-label={t("settings.language")}>
-                <option value="vi">Tiếng Việt</option>
-                <option value="en">English (một phần)</option>
-              </select>
+              <div className="st-inline">
+                {locked.has("locale") && <OrgLock />}
+                <select className="tk-select" value={settings.locale} disabled={locked.has("locale")} onChange={(e) => onChange({ locale: e.target.value as "vi" | "en" })} aria-label={t("settings.language")}>
+                  <option value="vi">Tiếng Việt</option>
+                  <option value="en">English (một phần)</option>
+                </select>
+              </div>
             </div>
             <div className="st-row">
               <div>
@@ -90,31 +100,41 @@ export function SettingsPage({ settings, onChange, onReset, initial = "appearanc
                 <strong>Chu kỳ lưu bản nháp phục hồi</strong>
                 <p>Bản nháp lưu riêng trong thư mục ứng dụng, không ghi vào tệp gốc. Chỉ xóa khi bạn lưu hoặc bỏ.</p>
               </div>
-              <select className="tk-select" value={settings.autosaveRecoverySeconds} onChange={(e) => onChange({ autosaveRecoverySeconds: Number(e.target.value) })} aria-label="Chu kỳ lưu bản nháp">
-                {[10, 15, 30, 60, 120].map((s) => (
-                  <option key={s} value={s}>
-                    {s} giây
-                  </option>
-                ))}
-              </select>
+              <div className="st-inline">
+                {locked.has("autosaveRecoverySeconds") && <OrgLock />}
+                <select className="tk-select" value={settings.autosaveRecoverySeconds} disabled={locked.has("autosaveRecoverySeconds")} onChange={(e) => onChange({ autosaveRecoverySeconds: Number(e.target.value) })} aria-label="Chu kỳ lưu bản nháp">
+                  {[...new Set([10, 15, 30, 60, 120, settings.autosaveRecoverySeconds])]
+                    .sort((a, b) => a - b)
+                    .map((s) => (
+                      <option key={s} value={s}>
+                        {s} giây
+                      </option>
+                    ))}
+                </select>
+              </div>
             </div>
             <div className="st-row">
               <div>
                 <strong>{t("settings.outputFolder")}</strong>
                 <p>{settings.outputFolder ?? t("settings.outputFolderNone")}</p>
               </div>
-              <div className="st-inline">
-                <Button
-                  onClick={async () => {
-                    const f = await taki.settings.chooseOutputFolder();
-                    if (f) onChange({ outputFolder: f });
-                  }}
-                >
-                  {t("settings.choose")}
-                </Button>
-                {settings.outputFolder && <Button onClick={() => onChange({ outputFolder: null })}>Bỏ chọn</Button>}
-              </div>
+              {locked.has("outputFolder") ? (
+                <OrgLock />
+              ) : (
+                <div className="st-inline">
+                  <Button
+                    onClick={async () => {
+                      const f = await taki.settings.chooseOutputFolder();
+                      if (f) onChange({ outputFolder: f });
+                    }}
+                  >
+                    {t("settings.choose")}
+                  </Button>
+                  {settings.outputFolder && <Button onClick={() => onChange({ outputFolder: null })}>Bỏ chọn</Button>}
+                </div>
+              )}
             </div>
+            <DisplayNameRow value={settings.displayName} onCommit={(displayName) => onChange({ displayName })} />
             <div className="st-row">
               <div>
                 <strong>{t("settings.reset")}</strong>
@@ -130,6 +150,8 @@ export function SettingsPage({ settings, onChange, onReset, initial = "appearanc
         {sec === "ai" && <AiSettings config={settings.aiConfig} onChange={(aiConfig) => onChange({ aiConfig })} />}
         {sec === "agents" && <Agents />}
         {sec === "capabilities" && <Capabilities />}
+        {sec === "sync" && <SyncSettings />}
+        {sec === "org" && <OrgSettings />}
         {sec === "about" && <About />}
       </div>
     </div>
@@ -184,6 +206,7 @@ function Agents() {
   const [status, setStatus] = useState<IntegrationStatus[] | null>(null);
   const [launch, setLaunch] = useState<McpLaunch | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const mcpBlocked = !mcpRegisterAllowed(useOrgPolicy());
   const refresh = () => void taki.integrations.status().then(setStatus);
   useEffect(() => {
     refresh();
@@ -225,7 +248,8 @@ function Agents() {
                 </span>
                 <Button
                   variant={s?.registered ? "default" : "primary"}
-                  disabled={!s?.installed || busy === id}
+                  disabled={!s?.installed || busy === id || mcpBlocked}
+                  title={mcpBlocked ? "Tổ chức của bạn không cho phép đăng ký MCP" : undefined}
                   onClick={async () => {
                     setBusy(id);
                     const r = await taki.integrations.register(id);
@@ -282,7 +306,7 @@ function Capabilities() {
           <h2 className="st-h2">{names[g]}</h2>
           <table className="st-table">
             <tbody>
-              {CAPABILITIES.filter((c) => c.editor === g).map((c) => (
+              {listCapabilities({ editor: g }).map((c) => (
                 <tr key={c.id}>
                   <td className="cap-id">{c.id}</td>
                   <td>{c.label}</td>
@@ -372,6 +396,9 @@ function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiCo
   useEffect(refresh, [config]);
   const p = PROVIDERS.find((x) => x.id === config.provider) ?? PROVIDERS[0];
   const set = (patch: Partial<AiConfig>) => onChange({ ...config, ...patch });
+  const org = useOrgPolicy();
+  const orgAiOff = aiDisabledByOrg(org);
+  const orgAi = org.policy.ai;
   const host = st?.host || (() => {
     try {
       return new URL(config.baseUrl || p.defUrl).host;
@@ -382,6 +409,7 @@ function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiCo
   return (
     <section>
       <h1>Trợ lý AI</h1>
+      <AiOrgNote />
       <p className="st-p">
         Tùy chọn, mặc định tắt. Trợ lý chỉ gửi <b>đúng phần bạn chọn</b> trong tài liệu, luôn cho xem phạm vi trước khi gửi, và chỉ thay đổi tài liệu khi bạn bấm <b>Áp dụng thay đổi</b> (hoàn tác được). Mất mạng hay tắt AI không ảnh hưởng việc soạn thảo.
       </p>
@@ -390,7 +418,7 @@ function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiCo
           <strong>Bật Trợ lý AI</strong>
           <p>{st ? (st.enabled ? `Sẵn sàng · ${st.provider} · ${st.model}` : st.reason) : "Đang kiểm tra…"}</p>
         </div>
-        <Toggle checked={config.enabled} onChange={(v) => set({ enabled: v })} label="Bật Trợ lý AI" />
+        {orgAiOff ? <OrgLock /> : <Toggle checked={config.enabled} onChange={(v) => set({ enabled: v })} label="Bật Trợ lý AI" />}
       </div>
       <div className="st-row">
         <div>
@@ -408,7 +436,7 @@ function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiCo
           }}
         >
           {PROVIDERS.map((x) => (
-            <option key={x.id} value={x.id}>
+            <option key={x.id} value={x.id} disabled={!!orgAi?.allowedProviders && !orgAi.allowedProviders.includes(x.id)}>
               {x.label}
             </option>
           ))}

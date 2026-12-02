@@ -13,3 +13,31 @@ describe("parseArgs", () => {
     expect(parseArgs(["mcp", "--root", "/a", "--root", "/b", "--read-only"]).flags).toMatchObject({ root: ["/a", "/b"], "read-only": true });
   });
 });
+
+describe("policy (ORG-01)", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { checkPolicyFile, showPolicy } = await import("../src/policy");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "taki-cli-pol-"));
+  it("check: hợp lệ / hỏng / khóa lạ", async () => {
+    writeFileSync(path.join(dir, "ok.json"), JSON.stringify({ ai: { allowCloud: false }, la: 1 }));
+    const ok = await checkPolicyFile(path.join(dir, "ok.json"));
+    expect(ok.ok).toBe(true);
+    expect(ok.warnings.join()).toContain("la");
+    writeFileSync(path.join(dir, "bad.json"), JSON.stringify({ sync: { enabled: "co" } }));
+    const bad = await checkPolicyFile(path.join(dir, "bad.json"));
+    expect(bad.ok).toBe(false);
+    expect(bad.effective?.sync).toEqual({ enabled: false });
+  });
+  it("check: tệp không tồn tại → NOT_FOUND", async () => {
+    await expect(checkPolicyFile(path.join(dir, "khong.json"))).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+  it("show --file", async () => {
+    writeFileSync(path.join(dir, "s.json"), JSON.stringify({ organization: { name: "Công ty TNHH Ví Dụ" } }));
+    const r = await showPolicy(path.join(dir, "s.json"));
+    expect(r.present).toBe(true);
+    expect(r.effective.organization?.name).toBe("Công ty TNHH Ví Dụ");
+    expect((await showPolicy(path.join(dir, "khong.json"))).present).toBe(false);
+  });
+});

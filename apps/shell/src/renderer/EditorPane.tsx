@@ -1,6 +1,7 @@
 import { Component, useEffect, useState, type ReactNode } from "react";
 import { t } from "@taki/i18n";
 import { Banner, Button, type EditorHandle, type EditorHost, type EditorModule } from "@taki/ui";
+import { lockText } from "./collab";
 import { loadEditor } from "./editors";
 import type { Tab } from "./state";
 
@@ -52,6 +53,7 @@ export function EditorPane({ tab, active, host, onHandle, onReload, onSaveCopy, 
     <div className={`sh-editor sh-kind-${tab.editor}`}>
       {tab.external && (
         <Banner kind="warning" onClose={onDismissExternal}>
+          {tab.external.by && !tab.external.deleted && <strong>{tab.external.by} vừa lưu tệp này. </strong>}
           {tab.external.deleted ? (
             <>Tệp gốc đã bị xóa hoặc di chuyển. Nội dung đang mở vẫn được giữ — hãy dùng Lưu thành để lưu lại.</>
           ) : dirty ? (
@@ -69,7 +71,14 @@ export function EditorPane({ tab, active, host, onHandle, onReload, onSaveCopy, 
           )}
         </Banner>
       )}
-      {tab.doc.readOnly && <Banner kind="info">Tệp chỉ đọc (không có quyền ghi). Bạn vẫn có thể xem, xuất hoặc Lưu bản sao.</Banner>}
+      {tab.doc.readOnly &&
+        (tab.lockReadOnly ? (
+          <Banner kind="info">
+            Mở chỉ đọc vì {tab.collab ? lockText(tab.collab).replace(/^Đang được/, "tệp đang được") : "tệp đang được người khác sửa"}. Lưu (Ctrl+S) sẽ mở Lưu thành để lưu thành tệp khác.
+          </Banner>
+        ) : (
+          <Banner kind="info">Tệp chỉ đọc (không có quyền ghi). Bạn vẫn có thể xem, xuất hoặc Lưu bản sao.</Banner>
+        ))}
       <div className="sh-editor-host">
         {err && <div className="sh-crash">Không nạp được trình biên tập: {err}</div>}
         {!mod && !err && <div className="sh-loading">Đang mở…</div>}

@@ -1,4 +1,4 @@
-import type { ToolModule } from "@taki/ui";
+import { orgOff, type ToolModule } from "@taki/ui";
 
 /** Danh mục công cụ (tab công cụ). Siêu dữ liệu tĩnh để Trang chủ hiển thị mà không cần nạp mã công cụ. */
 export interface ToolEntry {
@@ -36,6 +36,11 @@ export const TOOLS: ToolEntry[] = [
     load: () => import("@taki/tool-recon").then((m) => m.tool),
   },
 ];
+
+/** Lý do công cụ bị tắt: tổ chức tắt năng lực chính (đầu tiên) của công cụ (ORG-01). */
+export function toolOffReason(e: ToolEntry): string | undefined {
+  return orgOff(e.capabilityIds[0]);
+}
 
 const cache = new Map<string, Promise<ToolModule>>();
 export function loadTool(id: string): Promise<ToolModule> {

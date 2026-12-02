@@ -1,0 +1,55 @@
+{
+  "$comment": "Ví dụ chính sách tổ chức TAKI Office Việt (ORG-01). Tổ chức và dữ liệu đều hư cấu. Kiểm tra trước khi triển khai: taki-office policy check policy.json",
+  "schemaVersion": 1,
+  "organization": {
+    "name": "Công ty TNHH Ví Dụ",
+    "supportContact": "Phòng IT — máy lẻ 123, it@vidu.example"
+  },
+  "ai": {
+    "enabled": true,
+    "allowedProviders": ["ollama", "openai-compatible"],
+    "allowedOrigins": ["http://127.0.0.1:11434", "https://ai.vidu.example"],
+    "allowCloud": true
+  },
+  "templates": {
+    "allowOnline": true,
+    "catalogs": [{ "name": "Mẫu nội bộ Ví Dụ", "url": "https://mau.vidu.example/catalog.json" }],
+    "allowUserCatalogs": false,
+    "trustedKeys": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+  },
+  "sync": {
+    "enabled": true,
+    "folder": "%HOME%/OneDrive - Ví Dụ/TAKI",
+    "allowUserFolder": false
+  },
+  "collab": {
+    "enabled": true,
+    "staleLockMinutes": 10,
+    "enforceLocks": true
+  },
+  "profile": {
+    "locked": true,
+    "profiles": [
+      {
+        "id": "vidu-hn",
+        "name": "Công ty TNHH Ví Dụ",
+        "taxCode": "0100000001",
+        "address": "Số 1 Đường Hư Cấu, Quận Mẫu, Hà Nội",
+        "phone": "024 0000 0000",
+        "email": "lienhe@vidu.example",
+        "signer": "Nguyễn Văn Mẫu",
+        "signerTitle": "Giám đốc"
+      }
+    ]
+  },
+  "settings": {
+    "autosaveRecoverySeconds": 30,
+    "locale": "vi"
+  },
+  "features": {
+    "disabled": ["VN-06"]
+  },
+  "integrations": {
+    "allowMcpRegister": false
+  }
+}

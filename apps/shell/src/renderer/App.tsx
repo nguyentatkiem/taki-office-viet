@@ -6,12 +6,13 @@ import type { ClassifiedFile, MenuCommand, OpenedDocument, Result, SaveMode } fr
 import { taki } from "./bridge";
 import { CommandBar } from "./CommandBar";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette";
+import { chooseOpenModes, lockText, presenceText } from "./collab";
 import { ConfirmDialog, ConflictDialog, ExportDialog, HistoryDialog, OpenFilesDialog, QuitDialog, RecoveryDialog, type ConfirmRequest, type ExportJob } from "./dialogs";
 import { EditorPane } from "./EditorPane";
 import { Home, type HomePage } from "./Home";
 import { SettingsPage } from "./Settings";
 import { ToolPane } from "./ToolPane";
-import { TOOLS } from "./tools";
+import { TOOLS, toolOffReason } from "./tools";
 import { isDirty, makeTab, type Tab } from "./state";
 import { TabBar } from "./TabBar";
 import { Toasts, toast } from "./toasts";
@@ -39,6 +40,10 @@ const AI_DETAIL: Record<string, string> = {
   aiUrlUserinfo: "Địa chỉ máy chủ không được chứa tên người dùng hoặc mật khẩu",
   aiBadUrl: "Địa chỉ máy chủ không hợp lệ",
   aiDuplicateRun: "Yêu cầu đang chạy — hãy chờ hoặc bấm Dừng",
+  aiOrgDisabled: "Tổ chức của bạn đã tắt Trợ lý AI",
+  aiOrgBlocked: "Tổ chức của bạn không cho phép nhà cung cấp hoặc máy chủ này",
+  orgProfilesLocked: "Hồ sơ doanh nghiệp do tổ chức quản lý — không sửa được",
+  orgMcpBlocked: "Tổ chức của bạn không cho phép đăng ký MCP",
 };
 
 export function aiErrorText(e: ErrorPayload): string {
@@ -98,6 +103,18 @@ export function App() {
       setLocale(s.locale);
     });
   }, []);
+  // SYNC-01: cài đặt vừa nhận từ thư mục đồng bộ → nạp lại.
+  useEffect(
+    () =>
+      taki.on((e) => {
+        if (e.type === "sync-applied" && e.namespaces.includes("settings"))
+          void taki.settings.get().then((s) => {
+            setSettings(s);
+            setLocale(s.locale);
+          });
+      }),
+    [],
+  );
   useEffect(() => {
     if (!settings) return;
     const root = document.documentElement;
@@ -115,7 +132,7 @@ export function App() {
       return;
     }
     const warn = warningMessages(d.sniff.warnings);
-    setTabs((list) => [...list, makeTab(d.ref, d.bytes, d.sniff.warnings)]);
+    setTabs((list) => [...list, makeTab(d.ref, d.bytes, d.sniff.warnings, d.lockedBy ? { collab: d.lockedBy, lockReadOnly: true } : {})]);
     setActive(d.ref.id);
     warn.forEach((w) => toast(w, "warning"));
   }, []);
@@ -135,10 +152,14 @@ export function App() {
   const openPaths = useCallback(
     async (paths: string[]) => {
       if (!paths.length) return;
-      const res = await taki.openPaths(paths);
-      handleOpenResults(res, paths.map((p) => p.split(/[\\/]/).pop() ?? p));
+      // COLLAB-01: tệp đang được người khác sửa → hỏi mở chỉ đọc / bản sao / vẫn sửa.
+      const checks = await taki.collab.check(paths).catch(() => []);
+      const chosen = await chooseOpenModes(paths, checks, confirm);
+      if (!chosen.paths.length) return;
+      const res = await taki.openPaths(chosen.paths, chosen.modes);
+      handleOpenResults(res, chosen.paths.map((p) => p.split(/[\\/]/).pop() ?? p));
     },
-    [handleOpenResults],
+    [handleOpenResults, confirm],
   );
 
   /** Nhiều tệp: phân loại trước rồi cho chọn mở (UI-02); một tệp: mở thẳng. */
@@ -169,6 +190,8 @@ export function App() {
   const openTool = useCallback((toolId: string, args?: Record<string, string>) => {
     const e = TOOLS.find((t) => t.id === toolId);
     if (!e) return;
+    const off = toolOffReason(e);
+    if (off) return void toast(off, "warning");
     const id = `tool:${toolId}`;
     const a = args ? { ...args, nonce: String(Date.now()) } : undefined;
     setToolTabs((l) => (l.some((x) => x.id === id) ? l.map((x) => (x.id === id && a ? { ...x, args: a } : x)) : [...l, { id, toolId, title: e.title, icon: e.icon, status: "", args: a }]));
@@ -260,6 +283,8 @@ export function App() {
             snapshotRevision: Math.min(x.snapshotRevision, revAtStart),
             external: undefined,
             staleSource: false,
+            // COLLAB-01: Lưu thành sang tệp mới → không còn là bản chỉ đọc của tệp người khác đang sửa.
+            ...(saved.ref.path !== x.ref.path ? { lockReadOnly: false, collab: null } : {}),
           }));
           if (tab.recoveredFrom) void taki.recovery.discard(tab.recoveredFrom);
           toast(t("toast.saved", { name: saved.ref.displayName }), "success");
@@ -455,7 +480,8 @@ export function App() {
     return taki.on((e) => {
       if (e.type === "open-paths") void openWithClassify(e.paths);
       else if (e.type === "menu") runCommand(e.command);
-      else if (e.type === "file-changed") update(e.docId, (x) => ({ ...x, external: { deleted: e.deleted } }));
+      else if (e.type === "file-changed") update(e.docId, (x) => ({ ...x, external: { deleted: e.deleted, by: e.by } }));
+      else if (e.type === "collab") update(e.docId, (x) => ({ ...x, collab: e.lock }));
       else if (e.type === "before-quit") setQuitting(true);
     });
   }, [openWithClassify, runCommand, update]);
@@ -649,6 +675,10 @@ export function App() {
           get: async <T,>(ns: string) => (await taki.kv.get(ns)) as T | null,
           set: (ns, value) => taki.kv.set(ns, value),
         },
+        onKvChanged: (cb) =>
+          taki.on((e) => {
+            if (e.type === "sync-applied") cb(e.namespaces);
+          }),
         setStatus: (s) => setToolTabs((l) => l.map((x) => (x.id === id && x.status !== s ? { ...x, status: s } : x))),
       };
       toolHosts.set(id, h);
@@ -706,7 +736,7 @@ export function App() {
         setActive("home");
       }),
       c("settings", "Cài đặt", "Đi tới", "settings", () => runCommand("settings"), { shortcut: "Ctrl+,", keywords: "giao dien toi sang theme" }),
-      ...TOOLS.map((tl) => c(`tool-${tl.id}`, tl.title, "Công cụ", tl.icon, () => openTool(tl.id), { keywords: tl.description })),
+      ...TOOLS.map((tl) => c(`tool-${tl.id}`, tl.title, "Công cụ", tl.icon, () => openTool(tl.id), { keywords: tl.description, disabledReason: toolOffReason(tl) })),
       ...tabs.map((x) => c(`tab-${x.id}`, `Chuyển tới: ${x.ref.displayName}`, "Tab đang mở", "doc", () => setActive(x.id))),
     ];
     return cmds;
@@ -775,7 +805,15 @@ export function App() {
               settings && (
                 <SettingsPage
                   settings={settings}
-                  onChange={async (patch) => setSettings(await taki.settings.set(patch))}
+                  onChange={async (patch) => {
+                    try {
+                      setSettings(await taki.settings.set(patch));
+                    } catch (e) {
+                      // Main từ chối (vd. chính sách tổ chức chặn nhà cung cấp AI) — báo, giữ cài đặt cũ.
+                      const d = /aiOrg\w+/.exec(String((e as Error)?.message ?? ""))?.[0];
+                      toast(d && AI_DETAIL[d] ? AI_DETAIL[d] : "Không lưu được cài đặt", "error");
+                    }
+                  }}
                   onReset={async () => {
                     if ((await confirm({ title: t("settings.reset"), message: t("settings.resetConfirm"), buttons: [{ id: "ok", label: t("settings.reset"), danger: true }] })) === "ok")
                       setSettings(await taki.settings.reset());
@@ -905,6 +943,11 @@ function StatusBar({ tab, homeStatus, onZoom }: { tab?: Tab; homeStatus: string;
       <span className="sh-status-extra">{tab.status || tab.ref.displayName}</span>
       <span className="sh-status-sep" />
       <span className={`sh-chip ${tab.doc.readOnly ? "is-ro" : ""}`}>{tab.doc.readOnly ? t("status.readOnly") : t("status.editable")}</span>
+      {tab.collab && (
+        <span className="sh-chip is-collab" title={lockText(tab.collab)} data-testid="collab-presence">
+          {presenceText(tab.collab)}
+        </span>
+      )}
       <span className={`sh-savestate ${dirty ? "is-dirty" : ""}`} aria-live="polite">
         {stateLabel}
       </span>

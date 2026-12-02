@@ -1,4 +1,4 @@
-# Kiểm kê năng lực — TAKI Office Việt 0.1.0 (P0)
+# Kiểm kê năng lực — TAKI Office Việt 0.3.0 (P0–P2)
 
 Trạng thái theo quy ước đặc tả: **Có và đã kiểm thử** · **Có, cần kiểm thử** · **Cần bổ sung** · **Không khả dụng trong build**.
 “Đã kiểm thử” ở đây chỉ nghĩa là đã chạy trên **Linux x64 (Electron 33, Xvfb)** bằng unit test, smoke CLI/MCP và E2E giao diện tự động. **Chưa** kiểm thử cài đặt Windows/macOS, chưa đo hiệu năng NFR-02, chưa kiểm thử trợ năng bằng screen reader, chưa mở tệp đầu ra bằng Microsoft Office.
@@ -109,3 +109,26 @@ Bốn agent rà mã P1 độc lập; các lỗi tái hiện được (~37) đã 
 - **PDF/OCR:** kích thước trang che theo CropBox; chữ ký méo trên trang xoay; danh sách chọn nhiều; hủy OCR báo sai và rò worker. In PDF trực tiếp: nút In tắt kèm lý do (Cần bổ sung).
 
 Giới hạn còn lại: sheet nhân bản chưa chép ảnh; so sánh không báo thay đổi chỉ về định dạng; chuỗi TCVN3 rất ngắn có thể bị nhận là Unicode (chọn tay được); khi theo dõi thay đổi, Backspace đầu mục danh sách bị chặn.
+
+## Bản 0.3.0 — P2 không cần máy chủ (02/12/2026)
+
+Đặc tả riêng: `docs/P2_DAC_TA.md`; tài liệu cho IT: `docs/QUAN_TRI_TO_CHUC.md`. Cả bốn mục ở trạng thái **Có, cần kiểm thử**: unit test + E2E Electron headless trên Linux x64; **chưa** thử với OneDrive/Google Drive/Dropbox thật, chưa thử triển khai chính sách bằng GPO/Intune/MDM, chưa thử trên Windows/macOS.
+
+| ID | Nội dung | Bằng chứng |
+| --- | --- | --- |
+| ORG-01 | Tệp chính sách hệ thống, “hỏng thì đóng”; áp ở Main cho AI, cài đặt ép buộc, tắt năng lực, đăng ký MCP, hồ sơ tổ chức; Cài đặt → Tổ chức; `taki-office policy check/show` | unit + smoke CLI + E2E `p2-org.mjs` (có chính sách, chính sách hỏng) |
+| TPL-01 | Danh mục mẫu ký Ed25519 trên web tĩnh; kiểm chữ ký → SHA-256 → zip-gate → không macro; cài/cập nhật/gỡ; bản đệm khi mất mạng; `scripts/catalog.mjs` | unit (sửa byte, sai khóa, chuyển hướng sang http, zip bomb, vbaProject…) + E2E `p2-templates.mjs` qua máy chủ loopback |
+| SYNC-01 | Đồng bộ hồ sơ, ánh xạ đối soát, danh sách danh mục, 4 cài đặt qua thư mục dùng chung; xung đột giữ cả hai bản | unit (2 thiết bị giả lập, lệch đồng hồ, xóa vs sửa, tệp tải dở) + E2E `p2-sync.mjs` (2 thư mục dữ liệu) |
+| COLLAB-01 | Khóa sửa `.~taki-lock.*`, nhận khóa Office/LibreOffice, mở chỉ đọc/bản sao, “X đang sửa”, tên người lưu khi tệp đổi | unit + E2E `p2-collab.mjs` (2 phiên trên cùng tệp) |
+
+Quyết định bảo mật khi tích hợp: khóa tin cậy của danh mục mẫu **không** được đồng bộ (kv `template-trust` chỉ trên máy); danh mục đến qua đồng bộ phải xác nhận dấu vân tay trên từng máy — tránh việc ai ghi được thư mục chung cài khóa giả cho mọi máy.
+
+Giới hạn còn lại:
+- Tải danh mục không qua proxy hệ thống.
+- CLI/MCP chưa áp `features.disabled` và chưa dùng khóa cộng tác.
+- Tắt năng lực theo chính sách chỉ phủ các nút đã liệt kê trong `docs/QUAN_TRI_TO_CHUC.md`.
+- Chính sách chỉ đọc lúc khởi động.
+- Từ điển chính tả riêng chưa được đồng bộ.
+- Máy offline quá 90 ngày có thể làm mục đã xóa xuất hiện lại.
+- Định dạng tệp chủ sở hữu của Office mới chỉ thử bằng dữ liệu mẫu tự tạo.
+- Trong E2E, Ctrl+S được kích hoạt qua mục menu, không phải phím thật.

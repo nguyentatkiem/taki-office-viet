@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Banner, Button, Icon, Modal, type ToolProps } from "@taki/ui";
+import { Banner, Button, Icon, Modal, useOrgPolicy, type ToolProps } from "@taki/ui";
+import { profilesLocked } from "@taki/core";
+import { isOrgProfile, orgCompanyProfiles } from "./org";
 import { fillDocx, fillPptx, fillXlsx, isBlank, previewHtml, resolveDefault, validate, type FieldDef, type FillImages } from "@taki/template-fill";
 import {
   EMPTY_STORE,
@@ -44,6 +46,24 @@ export function ProfileTool({ host, active, args }: ToolProps) {
   const [showErrors, setShowErrors] = useState(false);
   const [manager, setManager] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Hồ sơ do tổ chức cấp (ORG-01): chỉ đọc, đứng đầu danh sách; `locked` → không tạo/sửa hồ sơ riêng.
+  const org = useOrgPolicy();
+  const orgList = useMemo(() => orgCompanyProfiles(org), [org]);
+  const locked = profilesLocked(org);
+  const all = useMemo(() => [...orgList, ...store.profiles], [orgList, store.profiles]);
+  const defaultId = store.defaultId ?? orgList[0]?.id ?? null;
+
+  // SYNC-01: hồ sơ vừa nhận từ máy khác → nạp lại (tránh lần lưu sau ghi đè bằng danh sách cũ).
+  useEffect(
+    () =>
+      host.onKvChanged?.((ns) => {
+        if (!ns.includes(KV_NS)) return;
+        void host.kv.get<ProfileStore>(KV_NS).then((s) => {
+          if (s && Array.isArray(s.profiles)) setStore({ version: 1, profiles: s.profiles, defaultId: s.defaultId ?? null });
+        });
+      }),
+    [host],
+  );
 
   useEffect(() => {
     void (async () => {
@@ -68,14 +88,14 @@ export function ProfileTool({ host, active, args }: ToolProps) {
   );
 
   const tpl = templates.find((t) => t.id === tplId) ?? null;
-  const profile = store.profiles.find((p) => p.id === profileId) ?? null;
+  const profile = all.find((p) => p.id === profileId) ?? null;
   const fields = tpl?.fields ?? [];
   const hasLogoField = fields.some((f) => f.type === "image");
   const logo = useLogo ? profile?.logo ?? null : null;
 
   /** Bắt đầu tài liệu với mẫu + hồ sơ: giá trị hồ sơ chỉ là bản chép cho tài liệu này. */
   const start = (t: TemplateWithFields, pid: string | null) => {
-    const p = store.profiles.find((x) => x.id === pid) ?? null;
+    const p = all.find((x) => x.id === pid) ?? null;
     const v: Record<string, string> = { ...profileValues(p) };
     for (const f of t.fields ?? []) {
       if (f.source === "document") {
@@ -98,12 +118,12 @@ export function ProfileTool({ host, active, args }: ToolProps) {
     const t = templates.find((x) => x.id === args.templateId);
     if (!t) return;
     handledNonce.current = args.nonce;
-    start(t, store.defaultId ?? store.profiles[0]?.id ?? null);
+    start(t, defaultId ?? all[0]?.id ?? null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, templates, args?.templateId, args?.nonce]);
 
   const switchProfile = (pid: string) => {
-    const p = store.profiles.find((x) => x.id === pid) ?? null;
+    const p = all.find((x) => x.id === pid) ?? null;
     setProfileId(pid);
     setValues((v) => ({ ...v, ...profileValues(p) }));
   };
@@ -125,8 +145,8 @@ export function ProfileTool({ host, active, args }: ToolProps) {
   useEffect(() => {
     if (!active) return;
     if (tpl) host.setStatus(`Mẫu: ${tpl.title} (${tpl.format.toUpperCase()}) · Hồ sơ: ${profile?.name || "nhập tay"}${check.ok ? "" : ` · Còn ${check.missingRequired.length + check.invalid.length} mục cần sửa`}`);
-    else host.setStatus(`${store.profiles.length} hồ sơ · ${templates.length} mẫu có trường điền`);
-  }, [active, tpl, profile, check, store.profiles.length, templates.length, host]);
+    else host.setStatus(`${all.length} hồ sơ · ${templates.length} mẫu có trường điền`);
+  }, [active, tpl, profile, check, all.length, templates.length, host]);
 
   const next = () => {
     if (step === 1 && !check.ok) {
@@ -138,7 +158,7 @@ export function ProfileTool({ host, active, args }: ToolProps) {
   };
 
   const saveToProfile = async () => {
-    if (!profile) return;
+    if (!profile || isOrgProfile(profile.id) || locked) return;
     const updated: CompanyProfile = { ...profile, version: profile.version + 1, updatedAt: Date.now() };
     for (const [k, key] of Object.entries(PROFILE_KEYS)) (updated as unknown as Record<string, string>)[k] = values[key] ?? "";
     await persist({ ...store, profiles: store.profiles.map((p) => (p.id === profile.id ? updated : p)) });
@@ -201,7 +221,7 @@ export function ProfileTool({ host, active, args }: ToolProps) {
           )}
         </h1>
         <span className="pr-spacer" />
-        <Button icon="settings" onClick={() => setManager(true)}>
+        <Button icon="settings" disabled={locked} title={locked ? "Hồ sơ doanh nghiệp do tổ chức quản lý" : undefined} onClick={() => setManager(true)}>
           Quản lý hồ sơ ({store.profiles.length})
         </Button>
       </header>
@@ -217,7 +237,7 @@ export function ProfileTool({ host, active, args }: ToolProps) {
 
       {step === 0 && (
         <section className="pr-body">
-          {loaded && !store.profiles.length && (
+          {loaded && !all.length && !locked && (
             <Banner kind="info">
               Chưa có hồ sơ doanh nghiệp. <button type="button" className="pr-link" onClick={() => setManager(true)}>Tạo hồ sơ đầu tiên</button> để điền nhanh tên, mã số thuế, địa chỉ và logo — hoặc chọn mẫu và nhập tay.
             </Banner>
@@ -225,12 +245,13 @@ export function ProfileTool({ host, active, args }: ToolProps) {
           <div className="pr-profile-pick">
             <label>
               Hồ sơ dùng để điền:
-              <select className="tk-select" value={(pick === undefined ? store.defaultId : pick) ?? ""} onChange={(e) => setPick(e.target.value || null)}>
+              <select className="tk-select" value={(pick === undefined ? defaultId : pick) ?? ""} onChange={(e) => setPick(e.target.value || null)}>
                 <option value="">— Nhập tay —</option>
-                {store.profiles.map((p) => (
+                {all.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name || "(chưa đặt tên)"}
-                    {store.defaultId === p.id ? " · mặc định" : ""}
+                    {isOrgProfile(p.id) ? " · của tổ chức" : ""}
+                    {defaultId === p.id ? " · mặc định" : ""}
                   </option>
                 ))}
               </select>
@@ -250,7 +271,7 @@ export function ProfileTool({ host, active, args }: ToolProps) {
                       {t.format.toUpperCase()} · {t.fields?.length ?? 0} trường
                     </span>
                   </div>
-                  <Button variant="primary" onClick={() => start(t, pick === undefined ? store.defaultId : pick)}>
+                  <Button variant="primary" onClick={() => start(t, pick === undefined ? defaultId : pick)}>
                     Chọn mẫu
                   </Button>
                 </div>
@@ -275,9 +296,10 @@ export function ProfileTool({ host, active, args }: ToolProps) {
                   <span>Hồ sơ</span>
                   <select className="tk-select" value={profileId ?? ""} onChange={(e) => (e.target.value ? switchProfile(e.target.value) : setProfileId(null))}>
                     <option value="">— Nhập tay —</option>
-                    {store.profiles.map((p) => (
+                    {all.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name || "(chưa đặt tên)"}
+                        {isOrgProfile(p.id) ? " · của tổ chức" : ""}
                       </option>
                     ))}
                   </select>
@@ -306,7 +328,7 @@ export function ProfileTool({ host, active, args }: ToolProps) {
                     )}
                   </div>
                 )}
-                {profile && (
+                {profile && !isOrgProfile(profile.id) && !locked && (
                   <Button icon="save" onClick={() => void saveToProfile()}>
                     Lưu vào hồ sơ “{profile.name || "chưa đặt tên"}”
                   </Button>

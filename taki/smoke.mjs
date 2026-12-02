@@ -49,6 +49,13 @@ try {
   check("CLI capabilities", r.code === 0 && Array.isArray(r.json) && r.json.some((c) => c.id === "AG-03"));
   r = run("nope");
   check("CLI lệnh sai → mã 2", r.code === 2);
+  // ORG-01: kiểm tra tệp chính sách trước khi triển khai.
+  writeFileSync(path.join(work, "policy-ok.json"), JSON.stringify({ schemaVersion: 1, organization: { name: "Công ty TNHH Ví Dụ" }, ai: { enabled: false } }));
+  writeFileSync(path.join(work, "policy-bad.json"), "{ ai: ");
+  r = run("policy", "check", path.join(work, "policy-ok.json"));
+  check("CLI policy check tệp hợp lệ", r.code === 0 && r.json?.ok === true && r.json.effective?.ai?.enabled === false);
+  r = run("policy", "check", path.join(work, "policy-bad.json"));
+  check("CLI policy check tệp hỏng → mã 3, đóng AI", r.code === 3 && r.json?.ok === false && r.json.effective?.ai?.enabled === false);
 
   // ---- MCP ----
   writeFileSync(path.join(outside, "bi-mat.md"), "# Không được đọc");

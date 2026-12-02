@@ -1,6 +1,6 @@
 import { promises as fsp } from "node:fs";
 import path from "node:path";
-import { TakiError, type AiConfig, type AiProviderId } from "@taki/core";
+import { aiDisabledByOrg, aiPolicyVerdict, NO_POLICY, TakiError, type AiConfig, type AiProviderId, type PolicyState } from "@taki/core";
 import { DEFAULTS, endpointOf, hostOf, listModels, PROVIDER_LABEL, runAi, testConnection, timeoutMsFor, type Endpoint, type FetchLike, type ProviderConfig } from "@taki/ai-provider";
 import type { AiRequest, AiResult, AiStatus } from "../../../../packages/ui/src/ai";
 import { atomicWrite, withFileLock } from "./fs-utils";
@@ -65,6 +65,28 @@ export function applyAiConfigPatch(prev: AiConfig, next: AiConfig): AiConfig {
   return { ...out, consentOrigin: nextOrigin };
 }
 
+/** Phán quyết chính sách cho một đích; URL hỏng → không phải lỗi chính sách (lỗi URL được báo riêng). */
+export function policyVerdictFor(state: PolicyState, cfg: { provider: AiProviderId; baseUrl?: string }) {
+  let origin: string | null = null;
+  let local = false;
+  try {
+    const ep = endpointOf(cfg);
+    origin = ep.origin;
+    local = ep.local;
+  } catch {
+    if (aiDisabledByOrg(state)) return "aiOrgDisabled" as const;
+    return null;
+  }
+  return aiPolicyVerdict(state, { provider: cfg.provider, origin, local });
+}
+
+/** Bản vá aiConfig từ renderer: bật AI tới đích bị chính sách cấm → từ chối (tắt thì luôn được). */
+export function assertAiConfigAllowed(state: PolicyState, next: AiConfig): void {
+  if (!next.enabled) return;
+  const v = policyVerdictFor(state, next);
+  if (v) throw new TakiError("PERMISSION_DENIED", v);
+}
+
 type ProviderCfg = { provider: AiProviderId; baseUrl?: string; model?: string };
 
 /**
@@ -79,7 +101,14 @@ export class AiManager {
     private box: SecretBox,
     private getConfig: () => Promise<AiConfig>,
     private fetchFn: FetchLike = globalThis.fetch as unknown as FetchLike,
+    private getPolicy: () => PolicyState = () => NO_POLICY,
   ) {}
+
+  /** Chính sách tổ chức (ORG-01): tắt AI → aiOrgDisabled; nhà cung cấp/máy chủ ngoài danh sách → aiOrgBlocked. */
+  private assertPolicy(cfg: { provider: AiProviderId; baseUrl?: string }) {
+    const v = policyVerdictFor(this.getPolicy(), cfg);
+    if (v) throw new TakiError("PERMISSION_DENIED", v);
+  }
 
   private async readKeys(): Promise<KeyFile> {
     try {
@@ -110,6 +139,8 @@ export class AiManager {
   /** Lưu khóa gắn với origin của baseUrl (mặc định: máy chủ đang cấu hình cho nhà cung cấp này). */
   async setKey(provider: AiProviderId, key: string | null, baseUrl?: string): Promise<void> {
     if (!this.box.isEncryptionAvailable()) throw new TakiError("PERMISSION_DENIED", "aiNoSecureStore");
+    // Xóa khóa luôn được phép (kể cả khi tổ chức tắt AI); lưu khóa mới phải qua chính sách.
+    if (key) this.assertPolicy({ provider, baseUrl: baseUrl ?? (await this.currentBaseUrl(provider)) });
     const origin = key ? endpointOf({ provider, baseUrl: baseUrl ?? (await this.currentBaseUrl(provider)) }).origin : "";
     await withFileLock(this.file, async () => {
       const keys = await this.readKeys();
@@ -139,7 +170,10 @@ export class AiManager {
     const hasKey = !!ep && !!(await this.keyFor(c.provider, ep.origin));
     const needsConsent = !local && !(ep && c.cloudConsent && c.consentOrigin === ep.origin);
     const base = { provider: PROVIDER_LABEL[c.provider], model: c.model || DEFAULTS[c.provider].model, local, host: hostOf(c), hasKey, secureStore: this.box.isEncryptionAvailable(), needsConsent };
+    const org = policyVerdictFor(this.getPolicy(), c);
+    if (org === "aiOrgDisabled") return { ...base, enabled: false, reason: "Tổ chức của bạn đã tắt Trợ lý AI." };
     if (!c.enabled) return { ...base, enabled: false, reason: "Trợ lý AI đang tắt. Bật trong Cài đặt → Trợ lý AI." };
+    if (org === "aiOrgBlocked") return { ...base, enabled: false, reason: `Tổ chức của bạn không cho phép gửi tới ${base.host || "máy chủ này"}. Chọn nhà cung cấp khác trong Cài đặt → Trợ lý AI.` };
     if (urlProblem) return { ...base, enabled: false, reason: urlProblem };
     if (!base.model) return { ...base, enabled: false, reason: "Chưa chọn mô hình. Chọn trong Cài đặt → Trợ lý AI." };
     if (c.provider === "anthropic" && !hasKey) return { ...base, enabled: false, reason: `Chưa lưu khóa API cho ${base.host}. Nhập trong Cài đặt → Trợ lý AI.` };
@@ -148,10 +182,12 @@ export class AiManager {
   }
 
   async listModels(cfg: { provider: AiProviderId; baseUrl?: string }): Promise<string[]> {
+    this.assertPolicy(cfg);
     return listModels(this.fetchFn, await this.providerConfig(cfg, (await this.getConfig()).timeoutSec));
   }
 
   async test(cfg: ProviderCfg): Promise<{ ok: true; model: string }> {
+    this.assertPolicy(cfg);
     return testConnection(this.fetchFn, await this.providerConfig(cfg, (await this.getConfig()).timeoutSec));
   }
 
@@ -164,6 +200,7 @@ export class AiManager {
       const st = await this.status();
       // Kiểm tra trong Main (không chỉ ở UI): tắt / thiếu khóa / chưa đồng ý gửi đám mây → không gửi gì.
       const c = await this.getConfig();
+      this.assertPolicy(c);
       if (!st.enabled) {
         const permission = c.enabled && (st.needsConsent || (c.provider === "anthropic" && !st.hasKey));
         throw new TakiError(permission ? "PERMISSION_DENIED" : "FEATURE_UNAVAILABLE", st.reason);

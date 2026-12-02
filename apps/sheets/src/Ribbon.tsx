@@ -33,6 +33,7 @@ export type Act =
   | { a: "grid" | "formulaBar" }
   | { a: "border"; v: BorderMode }
   | { a: "pivot" | "pivotRefresh" }
+  | { a: "aiBatch" }
   | { a: "condFormat" | "formatTable" | "insertChart" | "analysis" | "names" | "trace" | "textToCols" | "removeDups" | "validation" | "trimText" | "joinCols" | "errorRows" };
 
 export interface RibbonState {
@@ -280,6 +281,9 @@ export function Ribbon({ s, act, tab, setTab }: { s: RibbonState; act(a: Act): v
             <Group label="Lấy dữ liệu">
               <TB label="Nhập CSV" disabled={ro} onClick={() => act({ a: "importCsv" })}><Icon name="folder" size={16} /> Nhập CSV</TB>
               <TB label="Xuất CSV trang tính này" onClick={() => act({ a: "exportCsv" })}><Icon name="export" size={16} /> Xuất CSV</TB>
+            </Group>
+            <Group label="Trợ lý">
+              <TB label="AI hàng loạt — chạy một yêu cầu AI cho từng dòng của vùng chọn, ghi kết quả vào một cột" disabled={ro || !!orgOff("AG-07")} title={orgOff("AG-07") ?? "Phân loại, chuẩn hóa, dịch… từng dòng — duyệt từng dòng trước khi ghi"} onClick={() => act({ a: "aiBatch" })}><Icon name="spark" size={16} /> AI hàng loạt</TB>
             </Group>
             <Group label="Sắp xếp & lọc">
               <ToolButton icon="sortAsc" label="Sắp xếp A → Z" disabled={ro} onClick={() => act({ a: "sortAsc" })} />

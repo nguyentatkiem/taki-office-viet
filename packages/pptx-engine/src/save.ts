@@ -6,6 +6,7 @@ import { coverage } from "./table";
 import { CT_SLIDE, fromBase64, IMAGE_MIME, readRels, readXml, REL_IMAGE, REL_LAYOUT, REL_NOTES, REL_SLIDE, REL_THEME, relativePath, relsPathOf, resolvePath, type Rel } from "./opc";
 import { patchThemeXml } from "./theme";
 import { writeTransition } from "./transitions";
+import { pruneTimingTargets, writeSlideAnimations } from "./animations";
 import { attr, child, childrenNamed, clone, el, els, findAll, parseXml, path, removeChild, serializeXml, setAttr, text, type XDoc, type XEl, type XNode } from "./xml";
 
 const REL_NOTES_MASTER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster";
@@ -530,15 +531,34 @@ export function tableData(t: TableModel): string {
   return JSON.stringify({ cols: t.cols, colKeys: t.colKeys ?? null, rows: t.rows.map((r) => ({ h: r.h, key: r.key ?? null, cells: r.cells.map((c) => cellData(c)) })) });
 }
 
+const TBL_FLAGS = ["firstRow", "firstCol", "lastRow", "lastCol", "bandRow", "bandCol"] as const;
+
+/** Khóa so sánh kiểu bảng (GUID + cờ) để biết có phải ghi lại a:tblPr. */
+export function tableStyleKey(t: TableModel | undefined): string {
+  const st = t?.styleInfo;
+  return st ? JSON.stringify([st.styleId ?? null, ...TBL_FLAGS.map((f) => !!st[f])]) : "";
+}
+
+/** Ghi cờ kiểu và tableStyleId vào a:tblPr (giữ nền/hiệu ứng/extLst sẵn có). */
+function patchTblPr(tblPr: XEl, st: NonNullable<TableModel["styleInfo"]>) {
+  for (const f of TBL_FLAGS) setAttr(tblPr, f, st[f] ? "1" : undefined);
+  tblPr.children = tblPr.children.filter((c) => !(c.type === "el" && (c.name === "a:tableStyleId" || c.name === "a:tableStyle")));
+  if (st.styleId) {
+    const ext = tblPr.children.findIndex((c) => c.type === "el" && c.name === "a:extLst");
+    const node = el("a:tableStyleId", {}, [text(st.styleId)]);
+    if (ext >= 0) tblPr.children.splice(ext, 0, node);
+    else tblPr.children.push(node);
+  }
+}
+
 function buildTableFrame(s: Shape, id: number): XEl {
   const pxf = el("p:xfrm");
   setXfrm(pxf, { ...s, rot: 0 });
   // Bảng dán/nhân bản từ bảng có kiểu: giữ kiểu bảng gốc (cùng tệp nên tableStyleId có trong tableStyles.xml
   // hoặc là kiểu dựng sẵn của PowerPoint) để màu tiêu đề/xen kẽ không mất sau khi lưu.
   const st = s.table!.styleInfo;
-  const tblPr = st?.styleId
-    ? el("a:tblPr", { firstRow: st.firstRow ? "1" : undefined, bandRow: st.bandRow ? "1" : undefined }, [el("a:tableStyleId", {}, [text(st.styleId)])])
-    : el("a:tblPr", { firstRow: "1", bandRow: "1" });
+  const tblPr = el("a:tblPr", { firstRow: "1", bandRow: "1" });
+  if (st) patchTblPr(tblPr, st);
   const tbl = el("a:tbl", {}, [tblPr, el("a:tblGrid")]);
   patchTable(tbl, s.table!, null);
   return el("p:graphicFrame", {}, [
@@ -602,6 +622,15 @@ function patchShape(node: XEl, s: Shape, origJson: string | undefined): boolean 
     if (s.kind === "table" && s.table && (!orig.table || tableData(orig.table) !== tableData(s.table))) {
       const tbl = findAll(target, "a:tbl")[0];
       if (tbl) patchTable(tbl, s.table, orig.table ?? null);
+    }
+    if (s.kind === "table" && s.table?.styleInfo && tableStyleKey(orig.table) !== tableStyleKey(s.table)) {
+      const tbl = findAll(target, "a:tbl")[0];
+      let tblPr = child(tbl, "a:tblPr");
+      if (tbl && !tblPr) {
+        tblPr = el("a:tblPr");
+        tbl.children.unshift(tblPr);
+      }
+      if (tblPr) patchTblPr(tblPr, s.table.styleInfo);
     }
     return true;
   }
@@ -784,8 +813,12 @@ function patchSlide(doc: XDoc, slide: Slide, original: Map<string, string>, ctx:
       changed = true;
     }
   }
-  let nextId = maxSpId(tree) + 1;
+  // Id mới không trùng id còn được tham chiếu trong p:timing (hình đã xóa nhưng hoạt ảnh cũ còn trỏ tới).
+  const timingSpids = findAll(child(doc.root, "p:timing"), "p:spTgt").map((t) => Number(attr(t, "spid"))).filter(Number.isFinite);
+  let nextId = Math.max(maxSpId(tree), ...timingSpids) + 1;
   const ordered: XEl[] = [];
+  const spids = new Map<string, number>();
+  const textSpids = new Set<number>();
   for (const s of slide.shapes) {
     let node = nodes.get(s.id);
     if (node) {
@@ -809,6 +842,21 @@ function patchSlide(doc: XDoc, slide: Slide, original: Map<string, string>, ctx:
       changed = true;
     }
     ordered.push(node);
+    const cnv = findAll(node, "p:cNvPr")[0];
+    const sid = Number(attr(cnv, "id"));
+    if (Number.isFinite(sid)) {
+      spids.set(s.id, sid);
+      if (node.name === "p:sp" && child(node, "p:txBody")) textSpids.add(sid);
+    }
+    const walkKids = (list: Shape[] | undefined) => list?.forEach((c) => {
+      if (c.spId !== undefined && !spids.has(c.id)) spids.set(c.id, c.spId);
+      walkKids(c.children);
+    });
+    walkKids(s.children);
+  }
+  if ((o.an ?? "[]") !== n.an || (slide.anims ?? []).some((a) => a.target !== "" && !spids.has(a.target))) {
+    writeSlideAnimations(doc.root, slide.anims ?? [], (id) => spids.get(id), textSpids);
+    changed = true;
   }
   // Chỉ sắp lại các node đã được đánh chỉ mục; node không có trong model (p:contentPart…) giữ nguyên chỗ.
   const indexed = new Set<XEl>([...nodes.values(), ...ordered]);
@@ -823,6 +871,8 @@ function patchSlide(doc: XDoc, slide: Slide, original: Map<string, string>, ctx:
     tree.children = [...rest.slice(0, at), ...ordered, ...rest.slice(at)];
     changed = true;
   }
+  // Mọi tham chiếu spid trong p:timing phải trỏ tới hình còn trên slide (chuỗi tương tác, bldLst, hiệu ứng giữ nguyên).
+  if (pruneTimingTargets(doc.root, new Set(findAll(tree, "p:cNvPr").map((c) => attr(c, "id") ?? "")))) changed = true;
   return changed;
 }
 

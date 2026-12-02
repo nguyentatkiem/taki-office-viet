@@ -33,8 +33,19 @@ export type Para = {
   heading?: 1 | 2 | 3 | 4 | 5 | 6;
   align?: "left" | "center" | "right" | "justify";
   list?: { level: number; ordered: boolean };
+  /** Thụt lề (twip). */
+  indent?: { left?: number; right?: number; firstLine?: number; hanging?: number };
+  /** Giãn đoạn (twip) và giãn dòng (auto: 240 = đơn; exact/atLeast: twip). */
+  spacing?: { before?: number; after?: number; line?: number; lineRule?: "auto" | "exact" | "atLeast" };
 };
-export type Table = { type: "table"; /** Số cột khai báo (ODT table:table-column) — kẹp ô gộp theo bảng thật. */ cols?: number; rows: { cells: { blocks: Para[]; colSpan?: number; rowSpan?: number }[] }[] };
+export type Table = {
+  type: "table";
+  /** Số cột khai báo (ODT table:table-column) — kẹp ô gộp theo bảng thật. */
+  cols?: number;
+  /** Độ rộng cột (twip) từ tệp nguồn, nếu đọc được. */
+  colWidthsTw?: number[];
+  rows: { cells: { blocks: Para[]; colSpan?: number; rowSpan?: number }[] }[];
+};
 export type TextDoc = { blocks: (Para | Table)[] };
 
 export interface SlideBox {
@@ -43,14 +54,28 @@ export interface SlideBox {
   y: number;
   w: number;
   h: number;
-  kind: "title" | "body" | "text" | "image";
-  paragraphs?: { text: string; level: number; bullet: boolean; bold?: boolean; sizePt?: number }[];
-  image?: { data: Uint8Array; ext: "png" | "jpg" | "gif" | "svg" };
+  kind: "title" | "body" | "text" | "image" | "shape";
+  paragraphs?: {
+    text: string;
+    level: number;
+    bullet: boolean;
+    bold?: boolean;
+    sizePt?: number;
+    align?: "left" | "center" | "right" | "justify";
+    /** Đoạn có nhiều kiểu chữ (PPT): khi có thì dùng thay cho `text`. */
+    runs?: { text: string; bold?: boolean; italic?: boolean; underline?: boolean; sizePt?: number; color?: string; font?: string }[];
+  }[];
+  image?: { data: Uint8Array; ext: "png" | "jpg" | "gif" | "svg" | "bmp" };
+  /** Hình cơ bản có tô/viền (RRGGBB). */
+  geom?: "rect" | "roundRect" | "ellipse";
+  fill?: string;
+  line?: string;
+  valign?: "top" | "middle" | "bottom";
 }
 export interface Deck {
   widthIn: number;
   heightIn: number;
-  slides: { boxes: SlideBox[]; notes?: string }[];
+  slides: { boxes: SlideBox[]; notes?: string; background?: string }[];
 }
 
 export const cellKey = (r: number, c: number) => `${r},${c}`;

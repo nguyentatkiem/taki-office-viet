@@ -1,6 +1,6 @@
 # Hướng dẫn sử dụng TAKI Office Việt
 
-Phiên bản 0.5.1 (P0 + P1 + P2) · Ảnh chụp lấy trực tiếp từ ứng dụng thật bằng `tests/e2e/screenshots.mjs` và `tests/e2e/screenshots-p2.mjs`; mọi dữ liệu trong ảnh là dữ liệu hư cấu.
+Phiên bản 0.6.0 (P0 + P1 + P2) · Ảnh chụp lấy trực tiếp từ ứng dụng thật bằng `tests/e2e/screenshots.mjs` và `tests/e2e/screenshots-p2.mjs`; mọi dữ liệu trong ảnh là dữ liệu hư cấu.
 
 TAKI Office Việt là bộ văn phòng **miễn phí, chạy hoàn toàn trên máy bạn, mặc định tiếng Việt**. Một cửa sổ có sáu trình biên tập: **Văn bản (DOCX), Bảng tính (XLSX/CSV), Trình chiếu (PPTX), PDF, Trang web (HTML) và Markdown**. Ứng dụng không cần đăng nhập, không gửi tài liệu lên mạng và vẫn dùng được khi mất kết nối.
 
@@ -106,7 +106,7 @@ Khi chọn hoặc kéo thả nhiều tệp, ứng dụng **phân loại trước
 | --- | --- |
 | ✅ **Sẵn sàng** | Mở và sửa được. |
 | ⚠️ **Cần chuyển đổi** | Định dạng cũ (DOC/XLS/PPT), OpenDocument (ODT/ODS/ODP) hoặc tệp có macro (DOCM/XLSM/PPTM). Mở được — thành **bản sao** DOCX/XLSX/PPTX, xem phần *Mở tệp định dạng cũ* bên dưới. |
-| 🔒 **Có bảo vệ** | Tệp đặt mật khẩu — chưa hỗ trợ trong bản này. |
+| 🔒 **Có bảo vệ** | Tệp đặt mật khẩu. DOC/XLS/PPT 97–2003 mật khẩu kiểu RC4 hiện **“Sẵn sàng · có mật khẩu”** và mở được khi bạn nhập mật khẩu (xem *Mở tệp định dạng cũ*); kiểu mật khẩu khác chưa hỗ trợ. |
 | ❌ **Không mở được** | Tệp hỏng, sai cấu trúc, hoặc là tệp ZIP bị đổi đuôi. Thông báo nói rõ nguyên nhân và cách xử lý. |
 
 Tệp có macro VBA vẫn mở được nhưng **macro không bao giờ được chạy**; ứng dụng cảnh báo rằng macro có thể không được giữ khi lưu.
@@ -120,15 +120,16 @@ Tệp Word/Excel/PowerPoint 97–2003, tệp OpenDocument (LibreOffice) và tệ
 | ODT | Chữ, tiêu đề, đậm/nghiêng/gạch chân/màu/cỡ chữ/phông, căn lề, danh sách, bảng (kể cả ô gộp), ảnh, liên kết |
 | ODS, XLS | Giá trị, công thức thông dụng (kể cả công thức dùng chung trong XLS), định dạng số và ngày, ô gộp, độ rộng cột, chữ đậm/nghiêng, nhiều sheet |
 | ODP | Hộp chữ (vị trí, danh sách), ảnh, ghi chú người thuyết trình, cỡ slide |
-| DOC | **Chỉ chữ**, đoạn văn và bảng — không giữ định dạng ký tự, ảnh, đầu/chân trang |
-| PPT | **Chỉ chữ** theo từng slide, ghi chú người thuyết trình — không giữ bố cục, ảnh |
+| DOC | Chữ; đậm/nghiêng/gạch chân/cỡ chữ/phông/màu; căn lề, thụt lề, giãn dòng; kiểu tiêu đề; danh sách; bảng (độ rộng cột, ô gộp ngang); ảnh nội dòng PNG/JPEG/BMP — chưa giữ đầu/chân trang, hình nổi, ảnh EMF/WMF, màu nền ô |
+| PPT | Vị trí và cỡ khung chữ; chữ có định dạng (đậm/nghiêng/gạch chân/cỡ/màu/phông, căn lề, gạch đầu dòng); ảnh PNG/JPEG/BMP; hình chữ nhật/elip có màu tô; màu nền slide; ghi chú người thuyết trình — chưa giữ hiệu ứng, chuyển cảnh, biểu đồ, hình trên slide master, ảnh EMF/WMF (hình tự do được vẽ gần đúng thành hình chữ nhật) |
 | DOCM, XLSM, PPTM | Giữ nguyên toàn bộ, chỉ **gỡ macro** (ứng dụng không bao giờ chạy macro) |
 
-- Nếu máy có **LibreOffice**, dải thông báo có nút **Chuyển lại bằng LibreOffice (chất lượng cao hơn)** — giữ được định dạng, ảnh, bố cục tốt hơn cho DOC/PPT. Tệp RTF, Word 6/95, Excel 5.0/95 và bảng tính "chống sửa" chỉ mở được khi máy có LibreOffice. Không có LibreOffice thì bộ chuyển có sẵn vẫn chạy bình thường. Ứng dụng chạy LibreOffice với hồ sơ tạm chặn tải nội dung từ mạng và dừng hẳn nếu quá 2 phút.
+- Nếu máy có **LibreOffice**, dải thông báo có nút **Chuyển lại bằng LibreOffice (chất lượng cao hơn)** — giữ được định dạng, ảnh, bố cục tốt hơn cho DOC/PPT. Tệp RTF, Word 6/95, Excel 5.0/95 chỉ mở được khi máy có LibreOffice. Không có LibreOffice thì bộ chuyển có sẵn vẫn chạy bình thường. Ứng dụng chạy LibreOffice với hồ sơ tạm chặn tải nội dung từ mạng và dừng hẳn nếu quá 2 phút.
 - Công thức gọi web, DDE hay tệp ngoài (WEBSERVICE, HYPERLINK, DDE…) không được giữ — chỉ giữ giá trị; macro, ribbon tùy biến và liên kết mẫu bên ngoài trong tệp có macro bị gỡ.
 - Công thức không dịch được (công thức mảng, tên vùng, liên kết tệp ngoài…) giữ **giá trị đã tính**; dải thông báo ghi số lượng.
 - Tài liệu dùng phông cũ **.VnTime / VNI-Times** được báo để bạn dùng *Công cụ tiếng Việt* chuyển sang Unicode; phông chưa cài trên máy được liệt kê là *thiếu phông*.
-- Tệp **có mật khẩu**, tệp hỏng hoặc quá lớn báo lý do rõ ràng và không mở.
+- **Tệp có mật khẩu (DOC, XLS, PPT 97–2003):** ứng dụng hỏi *Mật khẩu mở tệp*; gõ sai thì báo và hỏi lại, bấm **Hủy** thì không mở gì. Bảng tính chỉ “bảo vệ chống sửa” (mật khẩu mặc định của Excel) mở thẳng không cần hỏi. Mật khẩu chỉ dùng cho lần mở đó, **không được lưu**. Bản sao lưu ra **không có mật khẩu** — dải thông báo nhắc điều này; hãy cẩn thận khi chia sẻ. Ảnh trong bản trình chiếu PPT có mật khẩu chưa giải mã được (bị bỏ, có ghi chú). Tệp DOCX/XLSX/PPTX hay ODF có mật khẩu chưa mở được.
+- Tệp hỏng hoặc quá lớn báo lý do rõ ràng và không mở. Việc chuyển đổi và giải mã ảnh chạy trong một **tiến trình riêng** có giới hạn bộ nhớ và thời gian: tệp quá nặng chỉ làm dừng tiến trình đó (báo “quá lớn”/“quá thời gian”), cửa sổ ứng dụng và các tệp đang mở không bị ảnh hưởng.
 - Dòng lệnh: `node taki/office.mjs cli convert bao-cao.xls bao-cao.xlsx` (luôn tạo tệp mới).
 
 ### Tệp gần đây, ghim và tìm kiếm
@@ -234,7 +235,7 @@ Khi bạn mở một tệp DOCX nhận từ đồng nghiệp rồi bấm **Lưu*
 - **Điều khiển nội dung** (ô nhập của mẫu Word, có tên/thẻ): sửa chữ bên trong vẫn giữ ô điều khiển.
 - **Khổ giấy riêng** (A5, Legal…): chỉ đổi lề thì khổ giấy giữ nguyên; đổi hướng giấy thì giữ kích thước, đổi chiều.
 
-Những gì **vẫn có thể mất khi bạn sửa đúng đoạn chứa nó**: trường tự động khác số trang (ngày, tham chiếu chéo…) trở thành chữ thường; công thức (Equation) trong đoạn đó bị bỏ. Thêm/bớt hàng, ô của một bảng thì hàng và ô mới dùng định dạng mặc định (thuộc tính bảng gốc vẫn giữ). Ứng dụng nhắc trước các trường hợp này khi mở tệp. Nếu tệp kết quả không hợp lệ vì một lỗi bất ngờ, ứng dụng **từ chối lưu** và báo lỗi — tệp gốc không bị ghi đè.
+**Trường** (ngày, tham chiếu chéo, trộn thư MERGEFIELD, SEQ…) và **công thức** (Equation) trong đoạn hiện thành **ô nền xanh nhạt chỉ đọc**: sửa chữ quanh chúng thì khi lưu trường/công thức vẫn nguyên như tệp gốc; sao chép ô trong cùng tài liệu thì bản sao cũng là trường (như Word); ô dán từ tài liệu khác thành chữ thường. Trường HYPERLINK vẫn là liên kết bấm được, trường có hình (INCLUDEPICTURE) vẫn hiện hình — hai loại này, cùng trường có nhận xét hoặc chú thích bên trong, khi sửa đúng đoạn chứa nó sẽ thành liên kết/hình/chữ thường. Những gì **vẫn có thể mất khi bạn sửa đúng đoạn chứa nó**: trường trải nhiều đoạn (mục lục TOC) trở thành chữ thường. Thêm/bớt hàng, ô của một bảng thì hàng và ô mới dùng định dạng mặc định (thuộc tính bảng gốc vẫn giữ). Ứng dụng nhắc trước các trường hợp này khi mở tệp. Nếu tệp kết quả không hợp lệ vì một lỗi bất ngờ, ứng dụng **từ chối lưu** và báo lỗi — tệp gốc không bị ghi đè.
 
 ### Đầu trang, chân trang và số trang
 
@@ -248,8 +249,8 @@ Những gì **vẫn có thể mất khi bạn sửa đúng đoạn chứa nó**:
 - Tài liệu có nhiều section: chọn section ở đầu hộp thoại; section chưa đặt riêng dùng đầu/chân trang của section trước (như Word).
 - Đầu/chân trang có **ảnh, bảng, hình, liên kết, tab vị trí**, trường khác số trang, hoặc **một đoạn có nhiều kiểu chữ khác nhau** được **giữ nguyên** và hiện chỉ đọc kèm lý do.
 - Đầu/chân trang dùng chung giữa nhiều section: sửa ở một section sẽ tạo bản riêng cho section đó, các section khác giữ nguyên.
-- Khung trang hiển thị đầu/chân trang với số trang thật (mờ ở chỗ chuyển trang). **Xuất PDF** và **In** (Ctrl+P) dựng từng section riêng: mỗi section giữ khổ và hướng giấy của nó (ví dụ phụ lục trang ngang), đầu/chân trang của chính section đó (kể cả trang đầu riêng, trang chẵn/lẻ), đánh số lại và kiểu số (1, i, I, a, A) nếu section đặt như vậy; section bắt đầu ở trang chẵn/lẻ được chèn trang trắng như Word. Bản **In** của tài liệu có đầu/chân trang hoặc nhiều section được gửi tới máy in dưới dạng ảnh từng trang (200 dpi; tài liệu dài hơn 40 trang 150 dpi, dài hơn 150 trang 110 dpi) để giống hệt bản PDF trên mọi hệ điều hành — cần chữ sắc nét tuyệt đối thì *Xuất PDF* rồi in tệp PDF. Trong lúc chuẩn bị bản in có thể bấm **Hủy**. Đầu/chân trang có ảnh (logo) hoặc bảng: bản PDF/in hiện chỉ in phần chữ của chúng (ứng dụng nhắc khi xuất; tệp DOCX vẫn giữ nguyên).
-- Bản PDF/In của tệp mở từ Word: **danh sách số** in theo định dạng từng cấp của tệp (1. / a) / i. …, đếm liên tục như Word); **chú thích cuối trang** in ở cuối section có tham chiếu, **chú thích cuối tài liệu** in sau nội dung cuối (số i, ii… theo thiết lập của tệp). Đầu/chân trang cao hơn lề trên/dưới thì thân bài được đẩy xuống/lên như Word, không đè chữ. Xóa vắt qua ngắt section thì bản PDF tách section y như tệp DOCX lưu ra. Tài liệu trộn thư nhiều section giống nhau (hàng trăm thư) được gộp lại khi dựng PDF, giữ ngắt trang giữa các thư.
+- Khung trang hiển thị đầu/chân trang với số trang thật (mờ ở chỗ chuyển trang). **Xuất PDF** và **In** (Ctrl+P) dựng từng section riêng: mỗi section giữ khổ và hướng giấy của nó (ví dụ phụ lục trang ngang), đầu/chân trang của chính section đó (kể cả trang đầu riêng, trang chẵn/lẻ), đánh số lại và kiểu số (1, i, I, a, A) nếu section đặt như vậy; section bắt đầu ở trang chẵn/lẻ được chèn trang trắng như Word. Bản **In** của tài liệu có đầu/chân trang hoặc nhiều section được gửi tới máy in dưới dạng ảnh từng trang (200 dpi; tài liệu dài hơn 40 trang 150 dpi, dài hơn 150 trang 110 dpi) để giống hệt bản PDF trên mọi hệ điều hành — cần chữ sắc nét tuyệt đối thì *Xuất PDF* rồi in tệp PDF. Trong lúc chuẩn bị bản in có thể bấm **Hủy**. Đầu/chân trang có **ảnh (logo) hoặc bảng** (ví dụ đầu trang 2 cột: logo bên trái, tên công ty bên phải) được hiện trong khung trang và in đầy đủ trong bản PDF/In; phần này chỉ đọc trong trình soạn và giữ nguyên trong tệp DOCX. Ảnh neo (logo đặt “trước chữ”, hình nền/hình mờ “sau chữ”) được đặt đúng vị trí theo trang; ảnh nằm sau chữ được vẽ **dưới** nội dung và không đẩy thân bài xuống; tab căn giữa/phải trong đầu trang (ví dụ “Tên công ty — giữa — Trang x”) và số trang của section (SECTIONPAGES) được hiện đúng. Chiều cao đầu/chân trang được đo thật khi dựng PDF (chữ xuống dòng, bảng cao) nên thân bài không bị đè. Riêng ảnh dạng EMF/WMF và ảnh có kích thước điểm ảnh quá lớn (trên 40 triệu điểm) không vẽ — ứng dụng nhắc khi xuất.
+- Bản PDF/In của tệp mở từ Word: **danh sách số** in theo định dạng từng cấp của tệp (1. / a) / i. …, đếm liên tục như Word); **chú thích cuối trang** in ở **chân đúng trang có tham chiếu** (có đường kẻ phân cách; nội dung chú thích giữ đậm/nghiêng, xuống dòng, bảng, ảnh và danh sách số; chỉ trang có chú thích mới dành chỗ ở chân trang — các trang khác giữ nguyên lề; chú thích không đủ chỗ thì nối sang trang sau, hết tài liệu thì thêm trang nối tiếp có đủ đầu/chân trang; đánh số lại mỗi trang/mỗi section nếu tệp đặt như vậy, kể cả section liền mạch; dấu tùy chỉnh như “*” giữ nguyên; tham chiếu nằm trong liên kết không làm đứt liên kết; khi xuất bản cuối, tham chiếu trong đoạn đã xóa theo dõi không được in), **chú thích cuối tài liệu** in sau nội dung cuối (số i, ii… theo thiết lập của tệp). Đầu/chân trang cao hơn lề trên/dưới thì thân bài được đẩy xuống/lên như Word, không đè chữ. Xóa vắt qua ngắt section thì bản PDF tách section y như tệp DOCX lưu ra. Tài liệu trộn thư nhiều section giống nhau (hàng trăm thư) được gộp lại khi dựng PDF, giữ ngắt trang giữa các thư.
 
 ### Tìm và thay thế (có/không dấu)
 
@@ -306,7 +307,10 @@ Chèn/xóa hàng cột, sắp xếp, đổi tên sheet đều tự cập nhật 
 - Ô trong PivotTable không sửa trực tiếp được. Chọn một ô của PivotTable rồi **Chèn → PivotTable** (hoặc chuột phải → *Sửa PivotTable…*) để đổi cấu hình; **Dữ liệu → Làm mới PivotTable** tính lại sau khi sửa nguồn. Thanh trạng thái hiện tên PivotTable khi ô đang chọn nằm trong nó. Mọi thao tác hoàn tác được.
 - Như Excel: mục chữ không phân biệt hoa/thường (“Hà Nội” và “hà nội” là một), ô trống thành mục **(trống)**, ô chữ trông như số (“1.250.000”) **không được cộng** — ứng dụng cảnh báo số ô này; dùng **Dữ liệu → “→ Số”** để chuyển.
 - Khi lưu, PivotTable được ghi thành **PivotTable Excel thật** (Excel và LibreOffice nhận ra, làm mới được), đồng thời các số đã tính được ghi vào ô để trình đọc không làm mới vẫn thấy kết quả.
-- Mở tệp có PivotTable: PivotTable thuộc phạm vi hỗ trợ sửa được như trên; PivotTable dùng trường tính toán, nguồn ngoài, % tổng, bộ lọc nhãn/giá trị/top 10… được **giữ nguyên khi lưu** và chỉ xem. PivotTable từ Excel ở dạng gọn hoặc có định dạng riêng được giữ nguyên văn khi Làm mới (Excel/LibreOffice tính lại khi mở); chỉ khi bạn Sửa PivotTable thì nó mới được dựng lại theo bố cục dạng bảng của TAKI.
+- Mở tệp có PivotTable: PivotTable thuộc phạm vi hỗ trợ sửa được như trên; PivotTable dùng nguồn ngoài, bộ lọc nhãn/giá trị/top 10… được **giữ nguyên khi lưu** và chỉ xem.
+- **Định dạng có điều kiện dạng hình:** *Trang đầu → Định dạng có điều kiện* → quy tắc *Thanh dữ liệu* (màu, tô đặc/chuyển màu, viền, màu số âm, trục, mốc nhỏ/lớn nhất) hoặc *Bộ biểu tượng* (20 bộ, mốc ≥/>, đảo thứ tự, chỉ hiện biểu tượng); nút *Sửa* nạp lại quy tắc có sẵn.
+- **Trường tính toán:** trong hộp thoại PivotTable, mục *Trường tính toán* — đặt tên và công thức trên tên trường nguồn (vd. `='Doanh thu'/SL`; tên có dấu cách đặt trong nháy đơn). Công thức áp lên **tổng** của từng nhóm như Excel; lỗi công thức báo ngay. Lưu thành trường tính toán thật của Excel (LibreOffice hiện chưa tính trường tính toán, ô hiển thị trống).
+- **Hiển thị giá trị dạng:** mỗi trường Giá trị chọn % tổng chung, % tổng hàng, % tổng cột, chênh lệch so với, % chênh lệch so với (chọn trường gốc và mục gốc / mục trước / mục sau), lũy kế theo trường. Excel và LibreOffice tính lại giống TAKI. PivotTable từ Excel ở dạng gọn hoặc có định dạng riêng được giữ nguyên văn khi Làm mới (Excel/LibreOffice tính lại khi mở); chỉ khi bạn Sửa PivotTable thì nó mới được dựng lại theo bố cục dạng bảng của TAKI.
 - Khi lưu, tệp chứa đúng PivotTable như lần vẽ gần nhất trên trang tính; nếu đã sửa nguồn sau đó, hãy Làm mới trước khi lưu.
 
 ### Nhập CSV (ba bước)
@@ -353,6 +357,9 @@ Tệp CSV khi lưu sẽ được lưu thành **XLSX** (ứng dụng hỏi tên t
   - **Căn trong ô:** căn trái/giữa/phải và căn dọc *Trên/Giữa/Dưới*.
 - **Đổi độ rộng cột / chiều cao hàng:** rê chuột lên đường chia giữa hai cột (hoặc dưới mỗi hàng) đến khi con trỏ đổi hình, rồi kéo. Kéo tay nắm của khung bảng thì mọi cột/hàng co giãn theo. Di chuyển bảng bằng nút **✥** ở góc trên bên trái khung chọn.
 - **Lưu không mất dữ liệu:** khi lưu đè tệp có sẵn, chỉ những ô bạn sửa được ghi lại; ô, hàng, cột không đụng tới giữ nguyên từng chi tiết trong tệp gốc (kể cả thuộc tính lạ do phần mềm khác thêm vào), kiểu bảng gốc (*Table Style*) được giữ.
+- **Kiểu bảng:** tab *Bảng* → nhóm *Kiểu bảng* (hàng nhanh hoặc *Tất cả kiểu ▾*: 70 kiểu dựng sẵn của Office và kiểu riêng trong tệp); *Tùy chọn kiểu bảng*: Hàng tiêu đề, Hàng tổng, Hàng xen kẽ, Cột đầu, Cột cuối, Cột xen kẽ. Áp kiểu bỏ nền/viền đặt tay trên ô (giữ định dạng chữ), như PowerPoint.
+- **Dán bảng sang bản trình chiếu khác** (Ctrl+C ở tệp này, Ctrl+V ở tab tệp kia): giữ nguyên diện mạo — nếu theme khác hoặc tệp đích không có kiểu bảng đó, màu kiểu được ghi thành nền/chữ/viền trực tiếp.
+- **Hoạt ảnh:** chọn đối tượng → tab *Hoạt ảnh* → bấm hiệu ứng Vào/Nhấn mạnh/Thoát (Xuất hiện, Mờ dần, Bay vào, Quét, Thu phóng, Nhịp đập). *Ngăn hoạt ảnh* liệt kê theo thứ tự với số lần bấm: đổi thứ tự (↑/↓), xóa, chọn Bắt đầu (Khi bấm / Cùng hiệu ứng trước / Sau hiệu ứng trước), hướng, thời lượng, độ trễ. Khi trình chiếu (và chế độ người thuyết trình), mỗi lần bấm/→ chạy bước kế; ← lùi một bước. Hiệu ứng khác từ PowerPoint (đường chuyển động…) giữ nguyên trong tệp, hiện “chỉ xem”.
 
 ### Trình chiếu
 
@@ -371,7 +378,17 @@ Thẻ **Trình chiếu** → *Từ đầu* (`F5`) hoặc *Từ slide hiện tạ
 - **Đọc:** thanh bên có *Hình thu nhỏ*, *Dấu trang (mục lục)* và *Chú thích*; ô số trang, thu phóng (vừa chiều rộng, vừa trang). Trang chỉ được dựng khi cuộn tới, nên PDF hàng trăm trang vẫn mở nhanh.
 - **Tìm** có/không dấu trên toàn bộ tài liệu. Trang **không có lớp chữ** (bản scan) được báo rõ — dùng **OCR** (mục 15) để nhận dạng chữ.
 - **Chú thích** (thanh công cụ): *Chọn*, *Di chuyển*, **Bút đánh dấu ▾** (tô sáng hoặc gạch chân đoạn chữ đã chọn, 5 màu), **Ghi chú** (bấm vào trang để đặt), **Hình** (khung chữ nhật), **Bút** (vẽ tay), **Xóa**. Chú thích được ghi thành **chú thích PDF thật**, mở bằng Adobe Reader, Foxit hay trình duyệt vẫn thấy.
-- Sửa trực tiếp chữ/ảnh trong PDF chưa hỗ trợ — ứng dụng **không dùng lớp phủ để giả là đã sửa**.
+- **Sửa nội dung** (thanh công cụ): sửa chữ và ảnh **có sẵn** trong trang — xem mục dưới.
+
+### Sửa chữ và ảnh có sẵn trong PDF
+
+Bấm **Sửa nội dung**: các đoạn chữ và ảnh của trang hiện tại hiện khung viền đứt.
+
+- **Sửa chữ:** bấm một đoạn chữ → ô sửa hiện sẵn nội dung → gõ (bộ gõ Telex/VNI dùng bình thường) → `Enter` hoặc **Áp dụng**. Nếu phông gốc có đủ ký tự, chữ được viết lại bằng chính phông đó; nếu không (thường gặp: phông Helvetica/Times không dấu, phông nhúng một phần) đoạn đó được viết lại bằng **phông thay thế Liberation Sans** (có đủ tiếng Việt), **cùng vị trí và cỡ chữ** — ứng dụng báo rõ khi việc này xảy ra. Xóa hết chữ trong ô hoặc bấm **Xóa chữ** để xóa đoạn.
+- **Ảnh:** bấm ảnh → **Thay ảnh…** (PNG/JPEG, đặt vừa khung cũ, giữ tỉ lệ), **Xóa ảnh**, kéo ảnh để **di chuyển**, kéo ô vuông ở góc dưới phải để **đổi kích thước**.
+- Thay đổi được ghi **thật** vào nội dung trang (chữ cũ bị xóa khỏi tệp, không bị che bằng lớp phủ); phần còn lại của trang giữ nguyên. Mỗi lần sửa là một bước **Hoàn tác**. Nên dùng **Lưu bản sao** để giữ tệp gốc.
+- PDF có **chữ ký số** được cảnh báo trước (chữ ký sẽ mất hiệu lực); PDF **mã hóa** hoặc cấm sửa thì nút bị tắt kèm lý do.
+- Giới hạn: chữ/ảnh nằm trong **nhóm đối tượng (Form XObject)** chưa sửa được (ứng dụng báo số nhóm trên trang); phông Type3 không sửa được; khi sửa tại chỗ, khoảng chỉnh chữ (kerning) trong đoạn bị bỏ và chữ phía sau trên **cùng dòng** có thể xê dịch nếu đoạn mới dài/ngắn hơn; ảnh nội tuyến chỉ xóa/di chuyển được; chưa thêm đoạn chữ hoặc ảnh mới (dùng *Chữ ký ảnh* để đặt ảnh).
 
 ### Tổ chức trang
 
@@ -386,13 +403,13 @@ Bấm **Tổ chức trang** để chuyển sang lưới trang:
 
 ### Mở ảnh chụp, ảnh scan thành PDF
 
-Mở trực tiếp tệp ảnh **PNG, JPG/JPEG, WebP, GIF, BMP** (Mở…, kéo thả, hoặc “Mở bằng”). Ảnh được ghép thành **một PDF mới chưa đặt tên**, mỗi ảnh một trang, để OCR, chú thích, che dữ liệu như PDF thường. Tệp ảnh gốc chỉ được đọc, không bị sửa.
+Mở trực tiếp tệp ảnh **PNG, JPG/JPEG, WebP, GIF, BMP, TIFF** (Mở…, kéo thả, hoặc “Mở bằng”). Ảnh được ghép thành **một PDF mới chưa đặt tên**, mỗi ảnh một trang, để OCR, chú thích, che dữ liệu như PDF thường. Tệp ảnh gốc chỉ được đọc, không bị sửa.
 
 - **Chọn nhiều ảnh cùng lúc** → một PDF nhiều trang, theo thứ tự đã chọn (hộp *Mở nhiều tệp* ghi “Cần chuyển đổi” cho ảnh).
 - **Đúng hướng và kích thước:** ảnh chụp điện thoại được xoay theo thông tin hướng (EXIF); khổ trang lấy theo độ phân giải (DPI) ghi trong ảnh — ảnh scan 300 dpi khổ A4 ra đúng trang A4. Ảnh không ghi DPI, hoặc ảnh lớn ghi 72/96 dpi mặc định (ảnh điện thoại, máy ảnh), được thu vừa khổ A4.
 - PNG và JPEG thường được đặt nguyên vào PDF (không nén lại). WebP, GIF, BMP, **ảnh động** (chỉ lấy khung đầu) và JPEG kiểu hiếm được chuyển sang PNG trong một cửa sổ ẩn cô lập, không có mạng; ảnh rất lớn được thu còn khoảng 40 triệu điểm ảnh, giữ nguyên khổ trang.
 - Việc đọc và ghép ảnh chạy ngoài luồng chính của ứng dụng — ảnh lớn hoặc hỏng không làm treo cửa sổ.
-- Ảnh **TIFF chưa hỗ trợ** — hãy xuất sang PNG/JPEG. Ảnh lớn hơn 100 triệu điểm ảnh (kể cả khung ảnh GIF lớn hơn khung khai báo) bị từ chối trước khi giải mã; một lần mở tối đa 200 ảnh, tổng 600 triệu điểm ảnh và 1 GB.
+- **TIFF** (kể cả fax **nhiều trang**, nén CCITT G3/G4, LZW, PackBits, Deflate; ảnh 1 bit, xám, màu, bảng màu, CMYK): mỗi trang TIFF thành một trang PDF; ảnh đen trắng được giữ 1 bit nên tệp nhỏ. Chưa hỗ trợ BigTIFF, TIFF nén JPEG và TIFF lưu từng kênh màu riêng (planar) — ứng dụng báo rõ. Ảnh lớn hơn 100 triệu điểm ảnh (kể cả khung ảnh GIF lớn hơn khung khai báo) bị từ chối trước khi giải mã; một lần mở tối đa 200 ảnh, tổng 600 triệu điểm ảnh và 1 GB.
 - Sau khi mở, bấm **OCR** → chọn *PDF tìm kiếm được (bản sao)* để có PDF tìm và sao chép chữ được.
 
 ---
@@ -682,6 +699,8 @@ Các tính năng dưới đây thuộc nhóm nâng cao (P1). Trạng thái từn
 - Hình ảnh trang giữ nguyên. Ứng dụng thêm một **lớp chữ vô hình** đặt đúng vị trí từng từ, nên bạn tìm (Ctrl+F), bôi đen và sao chép được chữ tiếng Việt có dấu trong mọi trình đọc PDF.
 - Trang xoay và trang có vùng cắt (CropBox) đều được đặt chữ đúng chỗ.
 - **Tự nhận hướng trang** (bật sẵn): trang scan **nằm ngang hoặc lộn ngược** mà tệp không ghi thông tin xoay vẫn đọc được — khi kết quả ở hướng thường kém, ứng dụng thử nhận dạng ảnh thu nhỏ ở 90°/180°/270°, chọn hướng có nhiều chữ và số đọc tin cậy nhất rồi nhận dạng lại. Lớp chữ vẫn khớp trang đúng như đang hiển thị. Trang ít chữ, toàn hình hoặc bảng số đứng thẳng được giữ hướng cũ. Trang khổ rất lớn được nhận dạng ở độ phân giải thấp hơn (tối đa khoảng 40 triệu điểm ảnh).
+- **Chỉnh nghiêng** (bật sẵn): trang scan bị **nghiêng nhẹ** (đến ±15°) được dò góc và xoay thẳng trước khi nhận dạng — đọc chính xác hơn. Lớp chữ vẫn đặt đúng chỗ trên trang như đang hiển thị (từng từ đặt ngang theo tâm của từ trên ảnh nghiêng). Trang ít chữ, toàn hình được giữ nguyên.
+- **Làm thẳng trang trong bản sao** (khi lưu PDF tìm kiếm được): thay ảnh của trang scan nghiêng bằng ảnh đã làm thẳng trên bản sao. Chỉ áp cho trang chỉ gồm một ảnh scan; trang có chữ/hình khác được bỏ qua và báo lại. Ảnh thay được lưu dạng JPEG ở độ phân giải nhận dạng.
 - **Tự xoay trang theo chữ** (khi lưu PDF tìm kiếm được): đặt lại hướng hiển thị của các trang vừa được nhận ra là nằm ngang/ngược trên **bản sao**, để mở ra là đọc được ngay.
 - Nếu bạn đã sửa văn bản nhận dạng của một trang mà số từ không đổi, chữ đã sửa được dùng cho lớp chữ. Nếu số từ thay đổi, ứng dụng dùng chữ nhận dạng gốc và báo lại.
 - Trang đã có sẵn lớp chữ được giữ nguyên, trừ khi bạn đánh dấu **OCR lại cả trang đã có lớp chữ**. Chạy lại trên một bản đã có lớp OCR của TAKI thì không bị thêm lần hai.
@@ -708,15 +727,23 @@ Các tính năng dưới đây thuộc nhóm nâng cao (P1). Trạng thái từn
 
 **Trợ lý AI (tùy chọn, mặc định tắt).** Bật trong *Cài đặt → Trợ lý AI*: chọn **Ollama** chạy trên máy, máy chủ tương thích OpenAI, hoặc **Anthropic** (cần khóa API, lưu mã hóa bằng kho bảo mật của hệ điều hành). Với nhà cung cấp đám mây, ứng dụng nêu rõ máy chủ nhận dữ liệu và yêu cầu bạn đồng ý trước. Trong Văn bản, Markdown, HTML: chọn đoạn → **Trợ lý AI** → xem *phạm vi sẽ gửi* → nhận đề xuất dạng so sánh xóa/thêm → **Áp dụng thay đổi** (một bước hoàn tác) hoặc **Bỏ qua**. Nếu bạn sửa đoạn đó trong lúc chờ, đề xuất bị chặn để tránh ghi đè.
 
+**AI hàng loạt (AG-07).** Chạy một lệnh AI cho **nhiều mục** rồi duyệt từng mục:
+
+- **Văn bản:** *Trang đầu → AI hàng loạt* — mỗi đoạn trong vùng chọn (không chọn gì: cả tài liệu) là một mục. Đoạn có chữ đang *xóa theo dõi* (Theo dõi thay đổi) không được gửi — Chấp nhận/Từ chối thay đổi trước. Sửa tài liệu trong lúc chờ AI không làm hỏng các đoạn khác; chỉ đoạn bị sửa mới bị bỏ qua khi áp dụng.
+- **Markdown / HTML:** nút **AI hàng loạt** — mỗi khối ngăn bằng dòng trống là một mục. Markdown bỏ qua khối mã (```` ``` ```` hoặc `~~~`, kể cả rào dài hơn); HTML bỏ qua `<script>`, `<style>` và chú thích `<!-- -->`.
+- **Bảng tính:** chọn vùng (ví dụ B2:B200) → *Dữ liệu → AI hàng loạt* — mỗi **dòng** là một mục; chọn **cột đích** để ghi kết quả, tích *Dòng đầu là tiêu đề* nếu cần; nhập yêu cầu như “Phân loại thành Thu/Chi”, “Chuẩn hóa địa chỉ”. Dòng đang ẩn do lọc không được gửi và không bị ghi (như “chỉ ô hiển thị” của Excel); chọn cả cột thì chỉ lấy tới dòng có dữ liệu cuối cùng.
+
+Trước khi gửi, bảng hiện **số mục, số ký tự và máy chủ nhận**; mục trống hoặc dài quá 20.000 ký tự bị bỏ (không gửi). Mỗi lượt tối đa **300 mục / 300.000 ký tự**. Với nhà cung cấp đám mây, bạn phải tích ô **đồng ý gửi cho lượt này** (ngoài đồng ý chung trong Cài đặt) — mỗi lần bấm Bắt đầu hoặc Chạy tiếp, và mỗi khi phạm vi đổi, phải tích lại. Ứng dụng gửi tối đa 2 yêu cầu cùng lúc, tự chờ và thử lại khi nhà cung cấp báo giới hạn tốc độ (chờ đúng thời gian máy chủ yêu cầu, tối đa 2 phút); **Dừng** giữ nguyên kết quả đã có, **Chạy tiếp** chỉ gửi các mục còn lại với **đúng lệnh của lượt** (đổi lệnh thì bấm *Chạy lại từ đầu*), và không chọn lại các mục bạn đã bỏ chọn. Kết quả hiện so sánh từng mục — tích/bỏ từng mục, **Chọn tất cả**, rồi **Áp dụng N mục**: toàn bộ là **một bước hoàn tác** (Ctrl+Z khôi phục cả lượt). Mục đã bị sửa trong lúc chờ AI được bỏ qua và báo lại. Định dạng chữ của đoạn Word được giữ (chỉ sửa phần chữ khác).
+
 **Lịch sử phiên bản và Bảng lệnh.** *Tệp → Lịch sử phiên bản…* mở lại các bản trước lần Lưu đè (thành bản sao). `Alt+Q` / `Ctrl+Shift+P` mở **Bảng lệnh**: gõ có hoặc không dấu để tìm lệnh.
 
 ### Giới hạn còn lại
 
-- **Word:** lưu đè giữ định dạng gốc, nhưng sửa đúng đoạn có trường tự động/công thức thì các đối tượng đó mất; chữ trong hộp văn bản chỉ đọc; section “liền mạch” cùng khổ giấy được gộp vào section trước khi xuất PDF/in; đầu/chân trang có ảnh/bảng chỉ in phần chữ; thêm hàng/ô bảng thì hàng/ô mới dùng định dạng mặc định; trình soạn hiển thị phông/cỡ/màu gốc giản lược; bản In có đầu/chân trang là ảnh từng trang (không phải chữ vector); đầu/chân trang chỉ sửa được chữ, số trang (ảnh/bảng giữ nguyên, chỉ đọc); khi đang theo dõi thay đổi, không nối được hai đoạn bằng Backspace/Delete (hãy tắt theo dõi hoặc dùng Chấp nhận); chính tả kiểm theo cấu trúc âm tiết, chưa có từ điển đầy đủ; bản PDF/In in chú thích cuối trang ở cuối section (chưa ở chân từng trang); dấu danh sách chấm (•) và kiểu chữ của đánh số lấy theo trình duyệt; chiều cao đầu/chân trang khi in là ước tính (cỡ chữ × số dòng).
-- **Excel:** PivotTable chưa có trường tính toán, % tổng, lọc nhãn trên Hàng/Cột hay nhóm theo ngày/giờ (PivotTable có các tính năng này trong tệp được giữ nguyên, chỉ xem); nhân bản trang tính không chép PivotTable (ô kết quả thành giá trị); thanh dữ liệu và bộ biểu tượng chưa hiển thị; dán/kéo điền chưa kiểm xác thực dữ liệu.
-- **PowerPoint:** hoạt ảnh giữ nguyên nhưng chưa sửa/phát; bảng: chưa đổi kiểu bảng (*Table Style*), chưa có đường chéo trong ô, chưa sao chép/dán nhiều ô, màu kiểu bảng gốc chỉ hiển thị gần đúng (Medium Style 2), bảng nằm trong khối tương thích nhiều phiên bản (`mc:AlternateContent`) chỉ xem và di chuyển được; chế độ người thuyết trình nằm trong cùng cửa sổ (chưa xuất màn hình thứ hai).
-- **PDF:** chưa sửa chữ/ảnh gốc trong PDF; tự nhận hướng trang dựa vào độ tin cậy nhận dạng (không có dữ liệu OSD) nên trang rất ít chữ có thể không được xoay, và trang bị nghiêng vài độ chưa được nắn thẳng; ảnh TIFF chưa mở được; biểu mẫu chữ tiếng Việt chưa làm phẳng được; PDF có mật khẩu chỉ xem, chưa lưu lại kèm mật khẩu.
-- **Định dạng cũ:** DOC/PPT chỉ chuyển được chữ khi không có LibreOffice; biểu đồ, hình vẽ, định dạng có điều kiện trong XLS/ODS chưa chuyển; RTF, Excel 95 cần LibreOffice; tệp Office có mật khẩu chưa mở được.
+- **Word:** lưu đè giữ định dạng gốc; trường tự động (ngày, tham chiếu, trộn thư, liên kết…) và công thức trong đoạn hiện thành ô tô nền nhạt chỉ đọc — sửa chữ quanh chúng vẫn giữ nguyên trường/công thức khi lưu (muốn sửa nội dung trường thì sửa trong Word); chữ trong hộp văn bản chỉ đọc; section “liền mạch” cùng khổ giấy được gộp vào section trước khi xuất PDF/in; thêm hàng/ô bảng thì hàng/ô mới dùng định dạng mặc định; trình soạn hiển thị phông/cỡ/màu gốc giản lược; bản In có đầu/chân trang là ảnh từng trang (không phải chữ vector); đầu/chân trang chỉ sửa được chữ, số trang (ảnh/bảng giữ nguyên, chỉ đọc); khi đang theo dõi thay đổi, không nối được hai đoạn bằng Backspace/Delete (hãy tắt theo dõi hoặc dùng Chấp nhận); chính tả kiểm theo cấu trúc âm tiết, chưa có từ điển đầy đủ; khi có chú thích cuối trang, bản PDF/In dành cùng một khoảng chân trang cho mọi trang của section (đủ cho trang nhiều chú thích nhất), khung trang trên màn hình chưa hiện chú thích ở chân trang; dấu danh sách chấm (•) và kiểu chữ của đánh số lấy theo trình duyệt; chiều cao đầu/chân trang khi in là ước tính (cỡ chữ × số dòng).
+- **Excel:** PivotTable chưa có lọc nhãn trên Hàng/Cột hay nhóm theo ngày/giờ; trường tính toán không được LibreOffice tính (Excel tính); “chênh lệch/lũy kế” với trường gốc là nhóm ngày chưa hỗ trợ; nhân bản trang tính không chép PivotTable (ô kết quả thành giá trị); dán/kéo điền chưa kiểm xác thực dữ liệu.
+- **PowerPoint:** hoạt ảnh: sửa/phát được 6 mẫu (xuất hiện, mờ dần, bay vào, quét, thu phóng, nhịp đập); đường chuyển động, hiệu ứng theo đoạn văn, có âm thanh/lặp… giữ nguyên và chỉ xem (không phát); chưa có xem trước hoạt ảnh ngay trên trang soạn; bảng: chưa có đường chéo trong ô, chưa sao chép/dán nhiều ô, màu của “Kiểu tối 1” và vài kiểu dựng sẵn khi tệp không kèm định nghĩa chỉ gần đúng, bảng nằm trong khối tương thích nhiều phiên bản (`mc:AlternateContent`) chỉ xem và di chuyển được; chế độ người thuyết trình nằm trong cùng cửa sổ (chưa xuất màn hình thứ hai).
+- **PDF:** sửa nội dung có giới hạn (mục 8: nhóm đối tượng, phông Type3, kerning, chưa thêm chữ/ảnh mới); tự nhận hướng trang dựa vào độ tin cậy nhận dạng (không có dữ liệu OSD) nên trang rất ít chữ có thể không được xoay; chỉnh nghiêng chỉ đến ±15° và bản làm thẳng chỉ cho trang ảnh scan thuần; BigTIFF/TIFF nén JPEG chưa mở được; biểu mẫu chữ tiếng Việt chưa làm phẳng được; PDF có mật khẩu chỉ xem, chưa lưu lại kèm mật khẩu.
+- **Định dạng cũ:** khi không có LibreOffice, DOC chưa giữ đầu/chân trang, hình nổi, ảnh EMF/WMF; PPT chưa giữ hiệu ứng, biểu đồ, hình trên slide master, ảnh EMF/WMF; biểu đồ, hình vẽ, định dạng có điều kiện trong XLS/ODS chưa chuyển; RTF, Excel 95 cần LibreOffice; mật khẩu kiểu “XOR” (Excel/Word rất cũ) và mật khẩu OOXML/ODF chưa mở được; ảnh trong PPT có mật khẩu bị bỏ.
 - Bản cài Windows/macOS chưa ký số; tự cập nhật đang tắt.
 
 ---
@@ -761,7 +788,7 @@ Lưu ý:
 
 - Chưa thử với OneDrive, Google Drive, Dropbox thật, và chưa thử trên Windows/macOS.
 - Chưa sửa cùng lúc theo thời gian thực. Khóa sửa là khóa mềm.
-- Tải danh mục mẫu chưa đi qua proxy của công ty.
+- Kho mẫu và Trợ lý AI đi qua proxy HTTP của công ty (cài đặt hệ thống/PAC hoặc `HTTPS_PROXY`); proxy cần đăng nhập và proxy SOCKS chưa hỗ trợ — xem `docs/QUAN_TRI_TO_CHUC.md` mục 6.
 - Từ điển chính tả riêng chưa được đồng bộ. Máy offline quá 90 ngày có thể làm một mục đã xóa xuất hiện lại.
 
 ---

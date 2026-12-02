@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { THEME_PRESETS, type ChartType, type ThemeModel, type Transition, type TransitionType } from "@taki/pptx-engine";
+import { ANIM_CLASS_LABEL, ANIM_PRESET_LABEL, presetsFor, type AnimClass, BUILTIN_TABLE_STYLES, builtinTableStyle, resolveTableCell, THEME_PRESETS, type TableStyleDef, type ChartType, type ThemeModel, type Transition, type TransitionType } from "@taki/pptx-engine";
 import { Icon, ToolButton } from "@taki/ui";
-import type { DesignState, FormatState, SlideActions } from "./actions";
+import type { DesignState, FormatState, SlideActions, TableStyleOptions } from "./actions";
 
 export const FONTS = ["Arial", "Calibri", "Calibri Light", "Cambria", "Georgia", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", "Roboto", "Noto Sans", "Montserrat"];
 export const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 72, 96];
@@ -63,6 +63,38 @@ function ThemeCard({ t, active, onClick, disabled }: { t: ThemeModel & { name?: 
   );
 }
 
+/** Ảnh thu nhỏ kiểu bảng (5 hàng × 5 cột) theo cờ tùy chọn và màu theme hiện tại. */
+function TableStyleThumb({ def, flags, colors, active, onClick, disabled }: { def: TableStyleDef; flags: TableStyleOptions; colors: Record<string, string>; active: boolean; onClick: () => void; disabled?: boolean }) {
+  const R = 5;
+  const C = 5;
+  return (
+    <button type="button" className={`ps-tstyle ${active ? "is-active" : ""}`} onClick={onClick} disabled={disabled} aria-pressed={active} title={def.name} aria-label={`Kiểu bảng: ${def.name}`}>
+      <span className="ps-tstyle-grid">
+        {Array.from({ length: R }, (_, r) =>
+          Array.from({ length: C }, (_, c) => {
+            const st = resolveTableCell(def, flags, r, c, R, C, colors);
+            const bd = (k: "l" | "r" | "t" | "b") => (st.borders[k] ? `1px solid #${st.borders[k]!.color}` : "1px solid transparent");
+            return (
+              <i key={`${r}-${c}`} style={{ background: st.fill ? "#" + st.fill : "transparent", borderLeft: bd("l"), borderRight: bd("r"), borderTop: bd("t"), borderBottom: bd("b") }}>
+                <b style={{ background: "#" + (st.color ?? "000000"), height: st.bold ? 2 : 1 }} />
+              </i>
+            );
+          }),
+        )}
+      </span>
+    </button>
+  );
+}
+
+const TABLE_FLAGS: [keyof TableStyleOptions, string, string][] = [
+  ["firstRow", "Hàng tiêu đề", "Định dạng đặc biệt cho hàng đầu"],
+  ["lastRow", "Hàng tổng", "Định dạng đặc biệt cho hàng cuối"],
+  ["bandRow", "Hàng xen kẽ", "Tô xen kẽ các hàng"],
+  ["firstCol", "Cột đầu", "Định dạng đặc biệt cho cột đầu"],
+  ["lastCol", "Cột cuối", "Định dạng đặc biệt cho cột cuối"],
+  ["bandCol", "Cột xen kẽ", "Tô xen kẽ các cột"],
+];
+
 function sameTheme(a?: ThemeModel, b?: ThemeModel) {
   return !!a && !!b && a.major === b.major && a.minor === b.minor && ["accent1", "accent2", "dk1", "lt1"].every((k) => a.colors[k]?.toUpperCase() === b.colors[k]?.toUpperCase());
 }
@@ -81,6 +113,7 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
   const [shapeMenu, setShapeMenu] = useState(false);
   const [chartMenu, setChartMenu] = useState(false);
   const [tableMenu, setTableMenu] = useState(false);
+  const [tstyleMenu, setTstyleMenu] = useState(false);
   const [pick, setPick] = useState<[number, number]>([0, 0]);
   const [borderColor, setBorderColor] = useState("000000");
   const tabs: [Tab, string][] = f.table ? [...TABS.slice(0, 2), ["table", "Bảng"], ...TABS.slice(2)] : TABS;
@@ -250,6 +283,62 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
         )}
         {curTab === "table" && f.table && (
           <>
+            <Group label="Tùy chọn kiểu bảng">
+              <div className="ps-tflags">
+                {TABLE_FLAGS.map(([k, label, title]) => (
+                  <label key={k} className="ps-flag" title={title}>
+                    <input type="checkbox" checked={f.table!.style[k]} disabled={readOnly} onChange={(e) => a.tableStyle({ [k]: e.target.checked })} /> {label}
+                  </label>
+                ))}
+              </div>
+            </Group>
+            <Group label="Kiểu bảng">
+              {(() => {
+                const colors = d.theme?.colors ?? {};
+                const st = f.table!.style;
+                const cur = st.styleId?.toUpperCase();
+                const curDef = f.table!.fileStyles.find((x) => x.id === cur) ?? builtinTableStyle(cur);
+                const accent = BUILTIN_TABLE_STYLES.find((x) => x.id === cur)?.accent ?? 1;
+                // Hàng nhanh: các họ kiểu cùng màu nhấn với kiểu hiện tại (như hàng đầu thư viện PowerPoint).
+                const quick = BUILTIN_TABLE_STYLES.filter((x) => x.accent === accent && x.family !== "Không kiểu").slice(0, 6);
+                const pick = (def: TableStyleDef) => {
+                  a.tableStyle({ styleId: def.id, ...(f.table!.fileStyles.some((x) => x.id === def.id) ? { def } : {}) });
+                  setTstyleMenu(false);
+                };
+                return (
+                  <div className="ps-menuwrap ps-tstyles" role="list" aria-label="Kiểu bảng nhanh">
+                    {curDef && !quick.some((q) => q.id === cur) && <TableStyleThumb def={curDef} flags={st} colors={colors} active onClick={() => {}} disabled={readOnly} />}
+                    {quick.map((q) => (
+                      <TableStyleThumb key={q.id} def={builtinTableStyle(q.id)!} flags={st} colors={colors} active={q.id === cur} onClick={() => pick(builtinTableStyle(q.id)!)} disabled={readOnly} />
+                    ))}
+                    <button type="button" className="ps-small" onClick={() => setTstyleMenu((v) => !v)} disabled={readOnly} aria-expanded={tstyleMenu}>Tất cả kiểu ▾</button>
+                    {tstyleMenu && (
+                      <div className="ps-menu ps-tstyle-menu" role="dialog" aria-label="Thư viện kiểu bảng">
+                        {f.table!.fileStyles.length > 0 && (
+                          <section>
+                            <h4>Trong tệp</h4>
+                            <div className="ps-tstyle-row">
+                              {f.table!.fileStyles.map((def) => <TableStyleThumb key={def.id} def={def} flags={st} colors={colors} active={def.id === cur} onClick={() => pick(def)} />)}
+                            </div>
+                          </section>
+                        )}
+                        {[...new Set(BUILTIN_TABLE_STYLES.map((x) => x.family))].map((fam) => (
+                          <section key={fam}>
+                            <h4>{fam}</h4>
+                            <div className="ps-tstyle-row">
+                              {BUILTIN_TABLE_STYLES.filter((x) => x.family === fam).map((x) => (
+                                <TableStyleThumb key={x.id} def={builtinTableStyle(x.id)!} flags={st} colors={colors} active={x.id === cur} onClick={() => pick(builtinTableStyle(x.id)!)} />
+                              ))}
+                            </div>
+                          </section>
+                        ))}
+                        <button type="button" className="ps-small" onClick={() => setTstyleMenu(false)}>Đóng</button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </Group>
             <Group label="Hàng và cột">
               <div className="ps-stack">
                 <div className="ps-row">
@@ -404,19 +493,22 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
         )}
         {curTab === "anim" && (
           <>
-            <Group label="Hoạt ảnh có sẵn (giữ nguyên khi lưu)">
-              <div className="ps-anim-list" role="list" aria-label="Hoạt ảnh có sẵn trên slide">
-                {d.animations.length ? (
-                  d.animations.map((x, i) => (
-                    <div key={i} role="listitem" className="ps-anim-item"><span className="ps-anim-n">{i + 1}</span> {x.kind} · {x.target}</div>
-                  ))
-                ) : (
-                  <div className="ps-muted">Slide này không có hoạt ảnh.</div>
-                )}
+            <Group label="Thêm hiệu ứng cho đối tượng đang chọn">
+              <div className="ps-stack">
+                {(["entr", "emph", "exit"] as AnimClass[]).map((cls) => (
+                  <div key={cls} className="ps-row" role="group" aria-label={`Hiệu ứng ${ANIM_CLASS_LABEL[cls].toLowerCase()}`}>
+                    <span className={`ps-anim-cls ps-anim-${cls}`}>{ANIM_CLASS_LABEL[cls]}</span>
+                    {presetsFor(cls).map((p) => (
+                      <button key={p} type="button" className="ps-small" disabled={!d.canAddAnim} title={d.canAddAnim ? `Thêm hiệu ứng ${ANIM_CLASS_LABEL[cls].toLowerCase()}: ${ANIM_PRESET_LABEL[p]}` : "Chọn đối tượng trên slide trước"}
+                        aria-label={`${ANIM_CLASS_LABEL[cls]}: ${ANIM_PRESET_LABEL[p]}`} onClick={() => a.addAnim(cls, p)}>{ANIM_PRESET_LABEL[p]}</button>
+                    ))}
+                  </div>
+                ))}
               </div>
             </Group>
-            <Group label="Phạm vi">
-              <div className="ps-info">Hoạt ảnh từ PowerPoint được giữ nguyên trong tệp khi lưu.<br /><span className="ps-muted">Thêm/sửa hoạt ảnh và chạy hoạt ảnh khi trình chiếu chưa có trong bản này.</span></div>
+            <Group label="Ngăn hoạt ảnh">
+              <Big icon="listNumber" label={d.animPane ? "Ẩn ngăn" : "Ngăn hoạt ảnh"} onClick={a.toggleAnimPane} title="Danh sách hiệu ứng của slide: thứ tự, kích hoạt, thời lượng, độ trễ" />
+              <div className="ps-info">{d.anims.length ? `${d.anims.length} hiệu ứng trên slide này` : "Slide này chưa có hoạt ảnh."}{d.anims.some((x) => !x.preset) && <><br /><span className="ps-muted">Có hiệu ứng chỉ xem (giữ nguyên khi lưu).</span></>}</div>
             </Group>
           </>
         )}

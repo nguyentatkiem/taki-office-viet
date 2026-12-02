@@ -12,6 +12,7 @@ import {
   checkRef,
   compareVersions,
   installedTemplateId,
+  isPrivateHost,
   keyFingerprint,
   normalizeCatalogUrl,
   parseCatalog,
@@ -25,6 +26,7 @@ import {
   type CatalogEntry,
   type TemplateKind,
 } from "./catalog-core";
+import { makeSecureFetch, type ResolveProxyFn } from "./netfetch";
 
 /**
  * Danh sách danh mục người dùng thêm (chỉ tên + URL) — đồng bộ qua SYNC-01, nên coi là đầu vào KHÔNG tin cậy:
@@ -35,7 +37,7 @@ export const KV_CATALOGS = "template-catalogs";
 export const KV_TRUST = "template-trust";
 export const MAX_USER_CATALOGS = 50;
 
-export type FetchFn = (url: string, init: { redirect: "manual"; signal: AbortSignal; headers: Record<string, string> }) => Promise<Response>;
+export type FetchFn = (url: string, init: { redirect: "manual"; signal: AbortSignal; headers: Record<string, string>; allowPrivate?: boolean }) => Promise<Response>;
 
 interface KvLike {
   get(ns: string): Promise<unknown>;
@@ -164,8 +166,10 @@ export async function fetchCapped(input: string, cap: number, fetchImpl: FetchFn
     for (let hop = 0; ; hop++) {
       let res: Response;
       try {
-        res = await fetchImpl(url.toString(), { redirect: "manual", signal: ctrl.signal, headers: { accept: "*/*" } });
+        // Ghim DNS ở tầng tải: danh mục ở máy công cộng không được tới địa chỉ nội bộ (kể cả qua DNS rebinding).
+        res = await fetchImpl(url.toString(), { redirect: "manual", signal: ctrl.signal, headers: { accept: "*/*" }, allowPrivate: isPrivateHost(first.hostname) });
       } catch (e) {
+        if (e instanceof TakiError && e.detail === "netPrivateAddress") throw err("PERMISSION_DENIED", hop ? "catalogRedirectPrivate" : "catalogPrivateAddress");
         if (ctrl.signal.aborted) throw err("PROCESS_FAILED", "catalogTimeout", true);
         throw err("PROCESS_FAILED", "catalogNetwork", true);
       }
@@ -264,11 +268,12 @@ export class CatalogService {
   /** Danh mục đã xác thực gần đây theo URL (khóa đi kèm để bỏ khi tập khóa tin cậy đổi). */
   private verified = new Map<string, { at: number; keys: string; value: Loaded }>();
 
-  constructor(private o: { dir: string; kv: KvLike; policy: () => PolicyState; fetch?: FetchFn; timeoutMs?: number; now?: () => number }) {
+  constructor(private o: { dir: string; kv: KvLike; policy: () => PolicyState; fetch?: FetchFn; timeoutMs?: number; now?: () => number; resolveProxy?: ResolveProxyFn }) {
     this.installedDir = path.join(o.dir, "installed");
     this.cacheDir = path.join(o.dir, "cache");
     this.manifestFile = path.join(this.installedDir, "manifest.json");
-    this.fetchImpl = o.fetch ?? ((u, init) => fetch(u, { ...init, credentials: "omit", cache: "no-store" }));
+    // Mặc định: tải có ghim DNS + proxy công ty (netfetch.ts). Test truyền `fetch` riêng.
+    this.fetchImpl = o.fetch ?? (makeSecureFetch({ resolveProxy: o.resolveProxy }) as FetchFn);
     this.timeoutMs = o.timeoutMs ?? CATALOG_LIMITS.timeoutMs;
   }
 

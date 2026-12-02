@@ -1,4 +1,5 @@
-import type { AnimationInfo, ChartType, Para, Run, Shape, ThemeModel, Transition } from "@taki/pptx-engine";
+import type { AnimClass, AnimPreset, SlideAnimation, TableStyleDef } from "@taki/pptx-engine";
+import type { ChartType, Para, Run, Shape, ThemeModel, Transition } from "@taki/pptx-engine";
 import type { AlignMode, LayerMove, SlideRatio } from "./ops";
 
 /** Giá trị định dạng hiện tại của vùng chọn (undefined/"mixed" = không đồng nhất). */
@@ -26,7 +27,18 @@ export interface FormatState {
   geo?: { x: number; y: number; w: number; h: number; rot: number };
   canEditGeo: boolean;
   /** Bảng đang chọn (tab Bảng). */
-  table?: { rows: number; cols: number; hasCells: boolean; canMerge: boolean; canSplit: boolean; fill?: string | null };
+  table?: {
+    rows: number;
+    cols: number;
+    hasCells: boolean;
+    canMerge: boolean;
+    canSplit: boolean;
+    fill?: string | null;
+    /** Kiểu bảng hiện tại và cờ tùy chọn kiểu. */
+    style: TableStyleOptions & { styleId?: string };
+    /** Kiểu tùy biến có trong bản trình chiếu (đọc từ tableStyles.xml). */
+    fileStyles: TableStyleDef[];
+  };
 }
 
 export interface SlideActions {
@@ -68,6 +80,14 @@ export interface SlideActions {
   tableMerge(): void;
   tableSplit(): void;
   tableBorders(mode: "all" | "none", color?: string, width?: number): void;
+  /** Đổi kiểu bảng (bỏ nền/viền đặt trực tiếp như PowerPoint) hoặc chỉ đổi cờ tùy chọn kiểu. */
+  addAnim(cls: AnimClass, preset: AnimPreset): void;
+  updateAnim(id: string, patch: Partial<Pick<SlideAnimation, "cls" | "preset" | "dir" | "trigger" | "duration" | "delay">>): void;
+  removeAnim(id: string): void;
+  moveAnim(id: string, delta: number): void;
+  selectAnim(id: string | undefined): void;
+  toggleAnimPane(): void;
+  tableStyle(patch: Partial<TableStyleOptions> & { styleId?: string; def?: TableStyleDef }): void;
   togglePanel(): void;
   undo(): void;
   redo(): void;
@@ -80,7 +100,23 @@ export interface DesignState {
   background?: string;
   hasBgImage: boolean;
   transition?: Transition;
-  animations: AnimationInfo[];
+  anims: SlideAnimation[];
+  /** Hiệu ứng đang chọn trong ngăn hoạt ảnh. */
+  animSel?: string;
+  animPane: boolean;
+  /** Tên hiển thị của đối tượng theo Shape.id (cho ngăn hoạt ảnh). */
+  shapeNames: Record<string, string>;
+  /** Có đối tượng sửa được đang chọn (để thêm hiệu ứng). */
+  canAddAnim: boolean;
   /** Đối tượng biểu đồ đang chọn: undefined = không chọn; chuỗi = lý do chỉ đọc; "" = sửa được. */
   chartSel?: string;
+}
+
+export interface TableStyleOptions {
+  firstRow: boolean;
+  lastRow: boolean;
+  bandRow: boolean;
+  firstCol: boolean;
+  lastCol: boolean;
+  bandCol: boolean;
 }

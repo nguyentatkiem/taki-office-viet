@@ -100,7 +100,7 @@ function borderCss(b: CellBorder | null | undefined): string | undefined {
 
 /** Hình "giả" để vẽ đoạn trong ô theo mặc định của ô (chữ trắng đậm ở hàng tiêu đề có kiểu bảng). */
 export function cellShape(c: TableCell): Shape {
-  return { id: "tbl", kind: "text", name: "", x: 0, y: 0, w: 0, h: 0, rot: 0, editable: false, defaultSz: 18, defaultColor: c.styleColor ?? "000000", paragraphs: c.styleBold ? c.paras.map((p) => ({ ...p, runs: p.runs.map((r) => (r.b === undefined ? { ...r, b: true } : r)) })) : c.paras };
+  return { id: "tbl", kind: "text", name: "", x: 0, y: 0, w: 0, h: 0, rot: 0, editable: false, defaultSz: 18, defaultColor: c.styleColor ?? "000000", paragraphs: c.styleBold || c.styleItalic ? c.paras.map((p) => ({ ...p, runs: p.runs.map((r) => ({ ...r, ...(r.b === undefined && c.styleBold ? { b: true } : {}), ...(r.i === undefined && c.styleItalic ? { i: true } : {}) })) })) : c.paras };
 }
 
 export function TableView({ table, width, height, selected, renderCell }: {
@@ -138,10 +138,10 @@ export function TableView({ table, width, height, selected, renderCell }: {
                   style={{
                     background: cellBackground(c),
                     verticalAlign: c.anchor === "ctr" ? "middle" : c.anchor === "b" ? "bottom" : "top",
-                    borderLeft: borderCss(c.borders?.l),
-                    borderRight: borderCss(c.borders?.r),
-                    borderTop: borderCss(c.borders?.t),
-                    borderBottom: borderCss(c.borders?.b),
+                    borderLeft: borderCss(c.borders?.l !== undefined ? c.borders.l : c.styleBorders?.l),
+                    borderRight: borderCss(c.borders?.r !== undefined ? c.borders.r : c.styleBorders?.r),
+                    borderTop: borderCss(c.borders?.t !== undefined ? c.borders.t : c.styleBorders?.t),
+                    borderBottom: borderCss(c.borders?.b !== undefined ? c.borders.b : c.styleBorders?.b),
                   }}
                 >
                   {custom ?? <ParagraphsView shape={cellShape(c)} />}

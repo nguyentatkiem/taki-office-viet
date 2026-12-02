@@ -5,7 +5,8 @@ import vieUrl from "@tesseract.js-data/vie/4.0.0_best_int/vie.traineddata.gz?url
 import engUrl from "@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url";
 import ocrFontUrl from "../../../packages/pdf-ops/assets/JetBrainsMono-Regular.ttf?url";
 import { TakiError } from "@taki/core";
-import { normalizeOcr, orientationScore, pickOrientation, type OcrPage, type Orientation } from "@taki/pdf-ops";
+import { estimateSkew, normalizeOcr, orientationScore, pickOrientation, rotatedSize, type OcrPage, type Orientation, type SkewEstimate } from "@taki/pdf-ops";
+import DeskewWorker from "./deskew.worker?worker";
 
 /**
  * OCR offline (PDF-05) bằng tesseract.js: worker, lõi wasm và dữ liệu ngôn ngữ đều là tài sản đóng gói cục bộ — không CDN.
@@ -165,4 +166,93 @@ export async function detectOrientation(session: OcrSession, page: number, canva
     if (scores[d]! >= 80 && scores[d]! >= 4 * Math.max(...others, 1)) break;
   }
   return { deg: pickOrientation(scores), scores };
+}
+
+/** Cạnh dài tối đa của ảnh dùng để ước lượng góc nghiêng (đủ thấy dòng chữ, nhanh). */
+const SKEW_PROBE = 1400;
+let skewWorker: Worker | null = null;
+let skewSeq = 0;
+
+/** Ảnh xám thu nhỏ của canvas (Uint8Array độ sáng 0–255). */
+function grayProbe(src: HTMLCanvasElement): { gray: Uint8Array; w: number; h: number } {
+  const k = Math.min(1, SKEW_PROBE / Math.max(src.width, src.height));
+  const w = Math.max(1, Math.round(src.width * k));
+  const h = Math.max(1, Math.round(src.height * k));
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const g = c.getContext("2d", { willReadFrequently: true })!;
+  g.drawImage(src, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data;
+  const gray = new Uint8Array(w * h);
+  for (let i = 0; i < gray.length; i++) gray[i] = (d[4 * i] * 299 + d[4 * i + 1] * 587 + d[4 * i + 2] * 114) / 1000;
+  return { gray, w, h };
+}
+
+/**
+ * Ước lượng góc nghiêng của trang (chạy trong Web Worker; nếu worker không dùng được thì tính tại chỗ trên ảnh nhỏ).
+ * Không ném lỗi: thất bại → góc 0, độ tin cậy 0 (không xoay).
+ */
+export async function estimateSkewOf(src: HTMLCanvasElement): Promise<SkewEstimate> {
+  const { gray, w, h } = grayProbe(src);
+  try {
+    skewWorker ??= new DeskewWorker();
+    const id = ++skewSeq;
+    const w0 = skewWorker;
+    return await new Promise<SkewEstimate>((resolve, reject) => {
+      const done = () => {
+        clearTimeout(timer);
+        w0.removeEventListener("message", onMsg);
+        w0.removeEventListener("error", onErr);
+        w0.removeEventListener("messageerror", onErr);
+      };
+      const timer = setTimeout(() => {
+        done();
+        reject(new Error("timeout"));
+      }, 15_000);
+      const onMsg = (e: MessageEvent<{ id: number; ok: boolean; result?: SkewEstimate; error?: string }>) => {
+        if (e.data?.id !== id) return;
+        done();
+        if (e.data.ok && e.data.result) resolve(e.data.result);
+        else reject(new Error(e.data.error ?? "deskew"));
+      };
+      // Worker lỗi khi nạp/chạy hoặc thông điệp không giải tuần tự được: thôi chờ, chạy tại chỗ.
+      const onErr = (e: Event) => {
+        e.preventDefault?.();
+        done();
+        reject(new Error("deskew worker"));
+      };
+      w0.addEventListener("message", onMsg);
+      w0.addEventListener("error", onErr);
+      w0.addEventListener("messageerror", onErr);
+      w0.postMessage({ id, gray, w, h }, [gray.buffer]);
+    });
+  } catch {
+    skewWorker?.terminate();
+    skewWorker = null;
+    try {
+      return estimateSkew(grayProbe(src).gray, w, h);
+    } catch {
+      return { angle: 0, confidence: 0, samples: 0 };
+    }
+  }
+}
+
+/**
+ * Xoay ảnh một góc bất kỳ (chiều kim đồng hồ, độ) quanh tâm. `expand`: mở rộng khung để không cắt góc (dùng cho OCR);
+ * không mở rộng: giữ nguyên kích thước (dùng để thay ảnh trang trong bản sao làm thẳng).
+ */
+export function rotateArbitrary(src: HTMLCanvasElement, angle: number, expand = true): HTMLCanvasElement {
+  const { w, h } = expand ? rotatedSize(angle, src.width, src.height) : { w: src.width, h: src.height };
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#fff";
+  g.fillRect(0, 0, w, h);
+  g.imageSmoothingQuality = "high";
+  g.translate(w / 2, h / 2);
+  g.rotate((angle * Math.PI) / 180);
+  g.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
 }

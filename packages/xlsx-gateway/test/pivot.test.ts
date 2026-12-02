@@ -224,10 +224,13 @@ describe("PivotTable — đọc lại và thao tác cấu trúc", () => {
     expect(await z2.file("xl/pivotTables/pivotTable1.xml")!.async("string")).toBe(await z1.file("xl/pivotTables/pivotTable1.xml")!.async("string"));
   });
 
-  it("trường tính toán → chỉ xem, có lý do; vẫn ghi nguyên văn", () => {
+  it("trường tính toán từ tệp → sửa được (cacheField formula, databaseField=0)", () => {
     const table = `<pivotTableDefinition name="P" cacheId="1"><location ref="A3:B5" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/><pivotFields count="2"><pivotField axis="axisRow"/><pivotField dataField="1"/></pivotFields><rowFields count="1"><field x="0"/></rowFields><dataFields count="1"><dataField name="Tổng" fld="1"/></dataFields></pivotTableDefinition>`;
-    const cache = `<pivotCacheDefinition><cacheSource type="worksheet"><worksheetSource ref="A1:B9" sheet="S"/></cacheSource><cacheFields count="2"><cacheField name="A"/><cacheField name="B" formula="A*2"/></cacheFields></pivotCacheDefinition>`;
-    expect(parsePivotDefinition(table, cache, "S").reason).toBe("có trường tính toán");
+    const cache = `<pivotCacheDefinition><cacheSource type="worksheet"><worksheetSource ref="A1:B9" sheet="S"/></cacheSource><cacheFields count="2"><cacheField name="A"/><cacheField name="B" formula="A*2" databaseField="0"/></cacheFields></pivotCacheDefinition>`;
+    const r = parsePivotDefinition(table, cache, "S");
+    expect(r.reason).toBeUndefined();
+    expect(r.model.calcFields).toEqual([{ name: "B", formula: "A*2" }]);
+    expect(r.model.values[0]).toMatchObject({ calc: 0, agg: "sum" });
   });
 
   it("chèn/xóa hàng dời vị trí và vùng nguồn; đổi tên sheet cập nhật nguồn; bản lưu vẫn hợp lệ", async () => {

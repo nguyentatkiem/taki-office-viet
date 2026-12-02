@@ -127,7 +127,20 @@ function remapPivotFields(p: PivotModel, c1: number, c2: number, at: number, del
   });
   p.rows = keep(p.rows, (f) => f, (_, f) => f);
   p.cols = keep(p.cols, (f) => f, (_, f) => f);
-  p.values = keep(p.values, (v) => v.field, (v, f) => ({ ...v, field: f }));
+  // Trường tính toán tham chiếu theo tên → không đổi; trường gốc của "hiển thị dạng" đi theo cột.
+  p.values = p.values.flatMap((v) => {
+    let out = v;
+    if (v.calc === undefined) {
+      const n = map(v.field);
+      if (n === null) return [];
+      out = { ...out, field: n };
+    }
+    if (v.showAs?.baseField !== undefined) {
+      const b = map(v.showAs.baseField);
+      out = { ...out, showAs: b === null ? undefined : { ...v.showAs, baseField: b } };
+    }
+    return [out];
+  });
   p.filters = keep(p.filters, (x) => x.field, (x, f) => ({ ...x, field: f }));
   if (p.dateGroups) {
     const dg: NonNullable<PivotModel["dateGroups"]> = {};

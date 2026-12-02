@@ -8,6 +8,8 @@ export { parseChartXml, buildChartXml, buildChartWorkbook, sampleChart } from ".
 export { THEME_PRESETS, THEME_COLOR_KEYS, themed, themedShape, themedSlide, schemeKey } from "./theme";
 export { parseTransition, buildTransition } from "./transitions";
 export * from "./table";
+export * from "./tablestyles";
+export * from "./animations";
 
 import type { PptxHandle } from "./load";
 

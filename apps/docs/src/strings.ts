@@ -13,9 +13,9 @@ export const WARNING_TEXT: Record<string, string> = {
   footnotes: "Tệp có chú thích cuối trang; chúng được đưa về cuối văn bản và có thể không giữ dạng chú thích khi lưu.",
   fields: "Tệp có trường tự động (số trang, mục lục…). Kết quả hiện tại được giữ như văn bản thường.",
   macro: "Tệp có macro VBA. Macro không bao giờ được chạy và sẽ không được giữ khi lưu.",
-  fieldsKept: "Tệp có trường tự động (số trang, tham chiếu…). Trường được giữ nguyên khi lưu nếu bạn không sửa đoạn chứa nó; sửa đoạn đó thì trường thành chữ thường.",
+  fieldsKept: "Tệp có trường tự động (ngày, tham chiếu, trộn thư…). Trường hiện thành ô chỉ đọc và được giữ nguyên khi lưu, kể cả khi bạn sửa chữ quanh nó; trường liên kết (HYPERLINK), trường có hình hoặc có nhận xét bên trong, và trường trải qua nhiều đoạn (như mục lục) chỉ giữ nguyên nếu bạn không sửa đoạn chứa chúng.",
   objectsKept:
-    "Tệp có đối tượng chưa sửa được (biểu đồ, SmartArt, hộp văn bản, công thức…). Đối tượng được giữ nguyên khi lưu nếu bạn không sửa đoạn chứa nó.",
+    "Tệp có đối tượng chưa sửa được trong TAKI (biểu đồ, SmartArt, hộp văn bản, công thức…). Đối tượng hiện chỉ đọc và được giữ nguyên khi lưu, kể cả khi bạn sửa chữ quanh nó.",
 };
 
 export const SAVE_HINT = "Để giữ nguyên tệp gốc, hãy dùng “Lưu bản sao”.";

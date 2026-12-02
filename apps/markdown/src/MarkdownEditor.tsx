@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { markdown as mdLang } from "@codemirror/lang-markdown";
-import { AiPanel, orgOff, Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
+import { AiBatchPanel, AiPanel, orgOff, Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
 import { markdownOutline, renderMarkdown, wordCount, type OutlineItem } from "@taki/markup";
 import { exportDocx } from "@taki/docx-engine";
 import { formatBytes } from "@taki/i18n";
@@ -9,7 +9,7 @@ import { decodeSource, encodeSource, textSaveWarnings } from "../../html/src/tex
 import { LabeledTool } from "../../html/src/HtmlEditor";
 import { buildPreview } from "./preview";
 import { richPreview, richPrintHtml, richStandaloneHtml } from "./rich";
-import { applyRange, captureRange, rangeIsStale, type AiRange } from "../../html/src/ai-range";
+import { applyBlocks, applyRange, captureBlocks, captureRange, rangeIsStale, type AiBlock, type AiRange } from "../../html/src/ai-range";
 import { currentHeading, insertBlock, setHeading, TABLE_TEMPLATE, toggleLinePrefix, wrap } from "./commands";
 
 export const NEW_MARKDOWN = "# Ghi chú mới\n\nNội dung ghi chú. Dùng **đậm**, *nghiêng*, `mã` và [liên kết](https://example.com).\n\n## Việc cần làm\n\n- [ ] Việc thứ nhất\n- [x] Việc đã xong\n";
@@ -79,6 +79,7 @@ export const MarkdownEditor = forwardRef<EditorHandle, EditorProps>(function Mar
   const pendingScroll = useRef<number | null>(null);
   const gen = useRef(0);
   const [aiRange, setAiRange] = useState<AiRange | null>(null);
+  const [aiBatch, setAiBatch] = useState<{ blocks: AiBlock[]; scope: string } | null>(null);
 
   /** Xem trước có công thức (KaTeX) và sơ đồ (Mermaid) — dựng bất đồng bộ, chỉ nhận kết quả mới nhất. */
   const renderPreview = useCallback((text: string) => {
@@ -226,7 +227,24 @@ export const MarkdownEditor = forwardRef<EditorHandle, EditorProps>(function Mar
               const view = v();
               const r = view && captureRange(view);
               if (!r) return host.notify("Hãy chọn đoạn văn hoặc đặt con trỏ trong một đoạn có nội dung.", "info");
+              setAiBatch(null);
               setAiRange(r);
+            }}
+          />
+          <LabeledTool
+            icon="spark"
+            label="AI hàng loạt"
+            active={!!aiBatch}
+            disabled={ro || !host.ai || !!orgOff("AG-07")}
+            title={orgOff("AG-07") ?? (!host.ai ? "Trợ lý AI chưa được bật (Cài đặt → Trợ lý AI)" : "Chạy một lệnh AI cho từng đoạn trong vùng chọn hoặc cả tài liệu (bỏ qua khối mã) — duyệt từng đoạn")}
+            onClick={() => {
+              if (aiBatch) return setAiBatch(null);
+              const view = v();
+              if (!view) return;
+              const { blocks, whole } = captureBlocks(view, { skipFences: true });
+              if (!blocks.length) return host.notify("Không có đoạn nào để gửi.", "info");
+              setAiRange(null);
+              setAiBatch({ blocks, scope: `${whole ? "Toàn bộ tài liệu" : "Vùng chọn"} · ${blocks.length} đoạn` });
             }}
           />
         </ToolGroup>
@@ -292,6 +310,20 @@ export const MarkdownEditor = forwardRef<EditorHandle, EditorProps>(function Mar
           {/* allow-same-origin để cuộn đồng bộ; KHÔNG có allow-scripts nên nội dung không thể chạy script. CSP chặn mạng. */}
           <iframe ref={frame} className="mx-frame" title="Xem trước Markdown" sandbox="allow-same-origin" srcDoc={preview} onLoad={onFrameLoad} />
         </section>
+        {aiBatch && host.ai && (
+          <AiBatchPanel
+            ai={host.ai}
+            kind="markdown"
+            mode="lines"
+            scopeLabel={aiBatch.scope}
+            items={aiBatch.blocks}
+            onApply={(acc) => {
+              const view = v();
+              return view ? applyBlocks(view, aiBatch.blocks, acc) : { skipped: acc.length };
+            }}
+            onClose={() => setAiBatch(null)}
+          />
+        )}
         {aiRange && host.ai && (
           <AiPanel
             key={`${aiRange.from}-${aiRange.to}`}

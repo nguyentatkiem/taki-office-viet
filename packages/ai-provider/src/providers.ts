@@ -16,6 +16,7 @@ export type FetchLike = (url: string, init: { method: string; headers: Record<st
   ok: boolean;
   status: number;
   type?: string;
+  headers?: { get(name: string): string | null };
   json(): Promise<unknown>;
   text(): Promise<string>;
 }>;
@@ -95,12 +96,32 @@ export function timeoutMsFor(local: boolean, timeoutSec?: number): number {
 }
 
 /** Ánh xạ lỗi HTTP sang mã nghiệp vụ; chi tiết không chứa nội dung tài liệu hay khóa. */
-export function mapHttpError(status: number): TakiError {
+/** Trần chờ theo Retry-After: máy chủ đòi lâu hơn thì vẫn chỉ chờ chừng này rồi người dùng quyết định. */
+export const RETRY_AFTER_CAP_MS = 120_000;
+/** Đọc Retry-After (giây hoặc ngày HTTP) → mili giây, đã chặn trần; không hợp lệ → undefined. */
+export function parseRetryAfter(v: string | null | undefined, now = Date.now()): number | undefined {
+  if (!v) return undefined;
+  const t = v.trim();
+  let ms: number;
+  if (/^\d+(\.\d+)?$/.test(t)) ms = Number(t) * 1000;
+  else {
+    const d = Date.parse(t);
+    if (!Number.isFinite(d)) return undefined;
+    ms = d - now;
+  }
+  if (!Number.isFinite(ms)) return undefined;
+  return Math.min(RETRY_AFTER_CAP_MS, Math.max(0, Math.round(ms)));
+}
+
+/** Trần kích thước phản hồi AI (byte) khi máy chủ khai Content-Length. */
+export const AI_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
+
+export function mapHttpError(status: number, retryAfterMs?: number): TakiError {
   if (status === 401 || status === 403) return new TakiError("PERMISSION_DENIED", "aiAuth");
   if (status === 404) return new TakiError("FEATURE_UNAVAILABLE", "aiModelNotFound");
   if (status === 413) return new TakiError("FEATURE_UNAVAILABLE", "aiTooLong");
-  if (status === 429) return new TakiError("PROCESS_FAILED", "aiRateLimited", { retryable: true });
-  return new TakiError("PROCESS_FAILED", `aiHttp${status}`, { retryable: status >= 500 });
+  if (status === 429) return new TakiError("PROCESS_FAILED", "aiRateLimited", { retryable: true, retryAfterMs });
+  return new TakiError("PROCESS_FAILED", `aiHttp${status}`, { retryable: status >= 500, ...(status === 503 ? { retryAfterMs } : {}) });
 }
 
 function withTimeout(signal: AbortSignal | undefined, ms: number): { signal: AbortSignal; done: () => void; timedOut: () => boolean } {
@@ -143,7 +164,9 @@ async function call(fetchFn: FetchLike, url: string, init: { method: string; hea
       throw new TakiError("PROCESS_FAILED", "aiConnect", { retryable: true, cause: e });
     }
     if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) throw new TakiError("PROCESS_FAILED", "aiRedirect");
-    if (!res.ok) throw mapHttpError(res.status);
+    if (!res.ok) throw mapHttpError(res.status, parseRetryAfter(res.headers?.get("retry-after")));
+    const len = Number(res.headers?.get("content-length") ?? NaN);
+    if (Number.isFinite(len) && len > AI_RESPONSE_MAX_BYTES) throw new TakiError("PROCESS_FAILED", "aiBadResponse");
     try {
       return await res.json();
     } catch (e) {

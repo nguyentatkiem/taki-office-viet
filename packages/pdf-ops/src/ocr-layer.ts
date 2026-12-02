@@ -7,8 +7,11 @@ import {
   PDFNull,
   PDFNumber,
   PDFRef,
+  PDFStream,
   TextRenderingMode,
   beginText,
+  concatTransformationMatrix,
+  drawObject,
   degrees,
   endText,
   popGraphicsState,
@@ -24,6 +27,44 @@ import {
 import { TakiError } from "@taki/core";
 import type { PdfOpResult, PdfWarning } from "./index";
 import type { OcrPage } from "./ocr-result";
+import { parseContent } from "./content";
+import { ownPageResources, pageContentBytes, resourcesOf } from "./edit";
+import { embedImageSafely } from "./images";
+
+/** m1 ∘ m2 (áp m2 trước) theo quy ước Affine của tệp này. */
+function composeAffineL(m1: Affine, m2: Affine): Affine {
+  const [a1, b1, c1, d1, e1, f1] = m1;
+  const [a2, b2, c2, d2, e2, f2] = m2;
+  return [a1 * a2 + c1 * b2, b1 * a2 + d1 * b2, a1 * c2 + c1 * d2, b1 * c2 + d1 * d2, a1 * e2 + c1 * f2 + e1, b1 * e2 + d1 * f2 + f1];
+}
+
+/**
+ * Trang là ảnh scan thuần: luồng nội dung chỉ có q/Q/cm/gs và ĐÚNG MỘT lệnh vẽ ảnh XObject (không chữ, không vẽ vector,
+ * không ảnh nội tuyến, không Form XObject). Chỉ khi đó mới được thay ảnh trang bằng ảnh làm thẳng.
+ */
+export function isScanOnlyPage(page: ReturnType<PDFDocument["getPages"]>[number]): boolean {
+  try {
+    return scanOnly(page);
+  } catch {
+    return false; // luồng không đọc được / tài nguyên hỏng: không thay ảnh
+  }
+}
+
+function scanOnly(page: ReturnType<PDFDocument["getPages"]>[number]): boolean {
+  const ops = parseContent(pageContentBytes(page));
+  const xobjs = resourcesOf(page)?.lookupMaybe(PDFName.of("XObject"), PDFDict);
+  let images = 0;
+  for (const op of ops) {
+    if (op.op === "q" || op.op === "Q" || op.op === "cm" || op.op === "gs") continue;
+    if (op.op !== "Do") return false;
+    const nm = op.operands[0]?.t === "name" ? op.operands[0].v : null;
+    const x = nm && xobjs ? xobjs.lookup(PDFName.of(nm)) : undefined;
+    const sub = x instanceof PDFStream ? (x.dict.get(PDFName.of("Subtype")) as PDFName | undefined)?.asString() : undefined;
+    if (sub !== "/Image") return false;
+    images++;
+  }
+  return images === 1;
+}
 
 /**
  * PDF tìm kiếm được sau OCR (PDF-05): thêm lớp chữ VÔ HÌNH (Tr 3) đặt theo từng từ lên trang gốc —
@@ -53,6 +94,12 @@ export interface OcrLayerPage {
   imageToPdf: Affine;
   /** “Tự xoay trang theo chữ”: cộng thêm góc này (chiều kim đồng hồ) vào /Rotate của trang trên bản sao. */
   rotateBy?: 0 | 90 | 180 | 270;
+  /**
+   * “Làm thẳng trang trong bản sao”: thay ảnh trang bằng ảnh đã chỉnh nghiêng (JPEG/PNG), đặt theo `pixelToPdf`
+   * (điểm ảnh, gốc trên-trái → không gian PDF). CHỈ áp dụng khi trang là ảnh scan thuần (một ảnh, không chữ/vector);
+   * trang khác giữ nguyên ảnh và báo trong `straightenSkipped`.
+   */
+  replaceImage?: { bytes: Uint8Array; pixelToPdf: Affine };
 }
 
 export interface OcrLayerResult extends PdfOpResult {
@@ -66,6 +113,25 @@ export interface OcrLayerResult extends PdfOpResult {
   alreadyLayered: number[];
   /** Trang được đặt lại /Rotate theo `rotateBy` ("Tự xoay trang theo chữ"). */
   rotatedPages: number[];
+  /** Trang đã thay ảnh scan bằng ảnh làm thẳng. */
+  straightenedPages: number[];
+  /** Trang yêu cầu làm thẳng nhưng không phải ảnh scan thuần (giữ nguyên ảnh). */
+  straightenSkipped: number[];
+}
+
+/**
+ * Hướng chữ (u) và hướng lên (v) đơn vị: nếu lệch trục gần nhất (0/90/180/270°) một góc nhỏ (≤ 20°, do chỉnh nghiêng),
+ * xoay cả hai về đúng trục; giữ nguyên chiều (lật gương) của ma trận.
+ */
+export function snapAxes(ux: number, uy: number, vx: number, vy: number): [number, number, number, number] {
+  const ang = Math.atan2(uy, ux);
+  const q = Math.round(ang / (Math.PI / 2)) * (Math.PI / 2);
+  const d = ang - q;
+  if (Math.abs(d) < 1e-6 || Math.abs(d) > (20 * Math.PI) / 180) return [ux, uy, vx, vy];
+  const c = Math.cos(-d);
+  const s = Math.sin(-d);
+  const r = (x: number, y: number): [number, number] => [Math.round((x * c - y * s) * 1e9) / 1e9, Math.round((x * s + y * c) * 1e9) / 1e9];
+  return [...r(ux, uy), ...r(vx, vy)];
 }
 
 export function invertAffine([a, b, c, d, e, f]: Affine): Affine {
@@ -232,6 +298,8 @@ async function addOcrTextLayerInner(bytes: Uint8Array, pages: OcrLayerPage[], fo
   const truncatedPages: number[] = [];
   const alreadyLayered: number[] = [];
   const rotatedPages: number[] = [];
+  const straightenedPages: number[] = [];
+  const straightenSkipped: number[] = [];
   let pagesWritten = 0;
   let wordsWritten = 0;
   const seen = new Set<number>();
@@ -245,6 +313,19 @@ async function addOcrTextLayerInner(bytes: Uint8Array, pages: OcrLayerPage[], fo
       continue;
     }
     const m = p.imageToPdf;
+    if (p.replaceImage) {
+      if (isScanOnlyPage(page)) {
+        const emb = await embedImageSafely(doc, p.replaceImage.bytes);
+        ownPageResources(page);
+        const name = page.node.newXObject("TkScan", emb.ref);
+        // Điểm ảnh (gốc trên-trái) → PDF; ảnh XObject dùng ô vuông đơn vị gốc dưới-trái: (u,v) ↦ (u·W, (1−v)·H).
+        const cm = composeAffineL(p.replaceImage.pixelToPdf, [emb.width, 0, 0, -emb.height, 0, emb.height]);
+        // Mảng (không phải tham chiếu luồng đơn): bước bọc q…Q phía sau cần Contents dạng mảng.
+        const ref = doc.context.register(doc.context.contentStream([pushGraphicsState(), concatTransformationMatrix(...cm), drawObject(name), popGraphicsState()]));
+        page.node.set(PDFName.of("Contents"), doc.context.obj([ref]));
+        straightenedPages.push(p.page);
+      } else straightenSkipped.push(p.page);
+    }
     if (p.words.length > MAX_WORDS_PER_PAGE) truncatedPages.push(p.page);
     const ops: PDFOperator[] = [pushGraphicsState(), beginText(), setTextRenderingMode(TextRenderingMode.Invisible)];
     const head = ops.length;
@@ -256,20 +337,24 @@ async function addOcrTextLayerInner(bytes: Uint8Array, pages: OcrLayerPage[], fo
       const text = encodable(charset, w.text.trim(), dropped);
       if (!text) continue;
       // Hướng chữ (trục x của ảnh) và hướng "lên" (ngược trục y của ảnh) trong không gian PDF.
-      const ux = m[0], uy = m[1];
-      const vx = -m[2], vy = -m[3];
-      const sx = len(ux, uy); // point / pixel theo chiều ngang của ảnh
-      const sy = len(vx, vy);
+      const sx = len(m[0], m[1]); // point / pixel theo chiều ngang của ảnh
+      const sy = len(m[2], m[3]);
+      // Ảnh đã chỉnh nghiêng: hướng chữ lệch trục trang một góc nhỏ. Đặt chữ THẲNG theo trục gần nhất, tâm trùng tâm
+      // hộp từ — chữ nghiêng bị nhiều trình trích chữ (poppler…) bỏ qua khi tìm/sao chép.
+      const [ux, uy, vx, vy] = snapAxes(m[0] / sx, m[1] / sx, -m[2] / sy, -m[3] / sy);
       const widthPt = (x1 - x0) * sx;
       const heightPt = (y1 - y0) * sy;
       const size = heightPt / emBox;
       if (!(size > 0.5) || !(widthPt > 0.1)) continue;
-      // Gốc dòng chữ: mép trái, đường cơ sở cách đáy hộp một khoảng bằng phần chân chữ.
-      const [ox, oy] = applyAffine(m, x0, y1 - (descent * size) / sy);
+      // Gốc dòng chữ: tính từ tâm hộp — lùi nửa bề rộng theo hướng chữ, xuống tới đường cơ sở (đáy hộp + phần chân chữ).
+      const [cx, cy] = applyAffine(m, (x0 + x1) / 2, (y0 + y1) / 2);
+      const down = heightPt / 2 - descent * size;
+      const ox = cx - (ux * widthPt) / 2 - vx * down;
+      const oy = cy - (uy * widthPt) / 2 - vy * down;
       const natural = font.widthOfTextAtSize(text, size);
       const squeeze = natural > 0 ? (widthPt / natural) * 100 : 100;
       ops.push(
-        setTextMatrix(fmt(ux / sx), fmt(uy / sx), fmt(vx / sy), fmt(vy / sy), fmt(ox), fmt(oy)),
+        setTextMatrix(fmt(ux), fmt(uy), fmt(vx), fmt(vy), fmt(ox), fmt(oy)),
         setFontAndSize(fontKey(page, font), fmt(size)),
         setCharacterSqueeze(fmt(Math.max(1, Math.min(1000, squeeze)))),
         showText(font.encodeText(text)),
@@ -279,6 +364,7 @@ async function addOcrTextLayerInner(bytes: Uint8Array, pages: OcrLayerPage[], fo
     if (ops.length === head) continue;
     ops.push(endText(), popGraphicsState());
     // Bọc nội dung cũ trong q…Q để trạng thái đồ họa còn sót (cm, Tr…) không ảnh hưởng lớp chữ.
+    ownPageResources(page);
     page.node.normalize();
     const start = doc.context.register(doc.context.contentStream([pushGraphicsState()]));
     const end = doc.context.register(doc.context.contentStream([popGraphicsState()]));
@@ -293,7 +379,7 @@ async function addOcrTextLayerInner(bytes: Uint8Array, pages: OcrLayerPage[], fo
     pagesWritten++;
   }
   const out = await doc.save({ useObjectStreams: false });
-  return { bytes: out, warnings, pagesWritten, wordsWritten, droppedChars: [...dropped], truncatedPages, alreadyLayered, rotatedPages };
+  return { bytes: out, warnings, pagesWritten, wordsWritten, droppedChars: [...dropped], truncatedPages, alreadyLayered, rotatedPages, straightenedPages, straightenSkipped };
 }
 
 const fontKeys = new WeakMap<object, Map<string, PDFName>>();

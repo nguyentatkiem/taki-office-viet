@@ -533,3 +533,7 @@ export * from "./ocr-result";
 export * from "./ocr-layer";
 export * from "./images";
 export * from "./ocr-orient";
+export * from "./content";
+export * from "./edit";
+export * from "./deskew";
+export * from "./tiff";

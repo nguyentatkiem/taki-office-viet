@@ -4,6 +4,7 @@ import mammoth from "mammoth";
 import type { PageSetup } from "./html-to-docx";
 import { applyReviewMarkers, parseComments, preprocessReviewXml, type CommentInfo } from "./review";
 import { annotateHtml, directAlignments, markDocumentXml, newPrefix, type DocxSource } from "./fidelity";
+import { placeholderInlineObjects } from "./inlineobj";
 import { readHeaderFooter, type HeaderFooterModel } from "./headerfooter";
 import { readPrintInfo, type PrintInfo } from "./printinfo";
 
@@ -112,7 +113,9 @@ export async function importDocx(bytes: Uint8Array, opts: ImportOptions = {}): P
   const zip = await JSZip.loadAsync(bytes);
   const original = (await zip.file("word/document.xml")?.async("string")) ?? "";
   const prefix = opts.fidelity ? newPrefix() : "";
-  const marked = prefix ? markDocumentXml(original, prefix) : null;
+  // Trường/công thức nằm trong đoạn → chỗ giữ chỉ đọc (giữ XML gốc khi lưu, kể cả khi sửa chữ quanh nó).
+  const markedRaw = prefix ? markDocumentXml(original, prefix) : null;
+  const marked = markedRaw ? placeholderInlineObjects(markedRaw) : null;
   let docXml = marked ?? original;
   const hasReview = /<w:(ins|del|moveFrom|moveTo)\b[^/>]*>|<w:commentRangeStart\b/.test(docXml);
   let revisions: ReturnType<typeof preprocessReviewXml>["revisions"] = [];

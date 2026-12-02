@@ -16,6 +16,8 @@ export interface AiRequest {
   context?: string;
   /** Loại nội dung để chọn prompt phù hợp. */
   kind: "prose" | "markdown" | "html" | "formula" | "table";
+  /** AG-07: yêu cầu thuộc một lượt hàng loạt — Main đếm số mục/ký tự theo `id` và áp chính sách AG-07. */
+  batch?: { id: string; index: number; total: number; token?: string };
 }
 
 export interface AiResult {
@@ -34,10 +36,19 @@ export interface AiStatus {
   local: boolean;
   /** Lý do khi chưa dùng được (chưa cấu hình, không kết nối được…). */
   reason?: string;
+  /** Máy chủ nhận dữ liệu (host:port) — hiển thị khi xin đồng ý gửi hàng loạt. */
+  host?: string;
+  /** AG-07: tổ chức tắt chạy hàng loạt (vẫn dùng được AI từng đoạn). */
+  batchDisabled?: string;
 }
 
 export interface AiService {
   status(): Promise<AiStatus>;
   /** Gửi yêu cầu; hủy bằng AbortSignal ("Dừng" không sửa tài liệu). */
   run(req: AiRequest, signal?: AbortSignal): Promise<AiResult>;
+  /**
+   * AG-07: mở một lượt hàng loạt ở Main (khai số mục, số ký tự, máy chủ đã xem trước và đồng ý). Main trả mã lượt;
+   * mọi yêu cầu của lượt phải mang mã này. Không có (bản thử) → chạy không mã.
+   */
+  beginBatch?(b: { id: string; total: number; chars: number; host: string }): Promise<{ token: string }>;
 }

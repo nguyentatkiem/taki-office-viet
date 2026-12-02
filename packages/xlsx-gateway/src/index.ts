@@ -9,3 +9,4 @@ export * from "./condfmt";
 export * from "./validation";
 export * from "./datatools";
 export * from "./pivot";
+export { parseCalcFormula, calcToString, type CalcParse } from "./pivot-calc";

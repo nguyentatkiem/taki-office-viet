@@ -1,3 +1,4 @@
+import { barBackground, iconSvg } from "./cfIcons";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { Banner, Button, Field, FindBar, Modal, ToolButton, escapeHtml, isComposing, mod, printDocument, type EditorHandle, type EditorProps } from "@taki/ui";
 import { parseNumber, vnFindAll, vnIncludes } from "@taki/vn-tools";
@@ -80,6 +81,7 @@ import {
 } from "@taki/xlsx-gateway";
 import { PivotDialog, type PivotPlace } from "./PivotDialog";
 import { AnalysisPanel, type AnalysisTab } from "./AnalysisPanel";
+import { AiBatchSheet, sheetBatchRows } from "./AiBatchSheet";
 import { CondFormatDialog, ErrorRowsDialog, JoinColumnsDialog, NamesDialog, RemoveDupsDialog, TableStyleDialog, TextToColumnsDialog, TraceDialog, ValidationDialog } from "./P1Dialogs";
 import { CsvImportDialog, ImportSummary, type CsvImportDone } from "./CsvImport";
 import { FilterMenu } from "./FilterMenu";
@@ -205,6 +207,9 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
   const [nameBox, setNameBox] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<{ open: boolean; tab: AnalysisTab }>({ open: false, tab: "chart" });
   const [selChart, setSelChart] = useState<string | null>(null);
+  /** AG-07: vùng nguồn của lượt AI hàng loạt đang mở (cố định lúc mở). */
+  // Trang giữ theo TÊN (không theo chỉ số: chèn/xóa/đổi thứ tự trang không làm ghi nhầm trang; đổi tên → đóng bảng).
+  const [aiBatch, setAiBatch] = useState<{ sheet: string; range: Range; hidden: Set<number> } | null>(null);
   const [dvMenu, setDvMenu] = useState<{ rect: DOMRect; options: string[] } | null>(null);
   /** Bộ lọc đã đồng bộ vào model (để chỉ ghi AutoFilter khi người dùng thật sự đổi). */
   const syncedFilters = useRef<Record<number, FilterState | undefined>>({});
@@ -222,6 +227,8 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
   const readOnly = doc.readOnly || sheet.protected;
   const filter = filters[si];
   const layout = useMemo(() => computeLayout(sheet, zoom, filter), [sheet, zoom, filter, ver]); // eslint-disable-line react-hooks/exhaustive-deps
+  const aiBatchSheet = aiBatch ? model.sheets.find((s) => s.name === aiBatch.sheet) : undefined;
+  const aiBatchSkip = useCallback((r: number) => !!aiBatch?.hidden.has(r), [aiBatch]);
   const activeCell = sheet.cells.get(key(sel.r, sel.c));
 
   /* ---------- Tải tài liệu ---------- */
@@ -1010,7 +1017,17 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
         if (st?.fontSize) css.push(`font-size:${st.fontSize}pt`);
         if (st?.wrap) css.push("white-space:pre-wrap");
         const span = m ? ` colspan="${m.c2 - m.c1 + 1}" rowspan="${m.r2 - m.r1 + 1}"` : "";
-        tds.push(`<td${span} style="${css.join(";")}">${escapeHtml(formatValue(cell))}</td>`);
+        // Thanh dữ liệu / biểu tượng (màu và SVG sinh từ hằng số → an toàn).
+        let vis = "";
+        if (cfs?.bar) {
+          css.push("position:relative");
+          const b = cfs.bar;
+          vis += `<span style="position:absolute;top:1px;bottom:1px;left:${(b.start * 100).toFixed(2)}%;width:${(b.width * 100).toFixed(2)}%;background:${barBackground(b)}${b.border ? `;box-shadow:inset 0 0 0 0.75pt ${b.border}` : ""}"></span>`;
+          if (b.axis !== undefined) vis += `<span style="position:absolute;top:0;bottom:0;left:${(b.axis * 100).toFixed(2)}%;border-left:0.75pt dashed #000"></span>`;
+        }
+        if (cfs?.icon) vis += `<span style="float:left;line-height:0;margin-top:1px">${iconSvg(cfs.icon.set, cfs.icon.index, 12)}</span>`;
+        const txt = cfs?.hideValue ? "" : escapeHtml(formatValue(cell));
+        tds.push(`<td${span} style="${css.join(";")}">${vis}${vis ? `<span style="position:relative">${txt}</span>` : txt}</td>`);
       }
       rows.push(`<tr>${tds.join("")}</tr>`);
     }
@@ -1314,6 +1331,17 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
 
   const act = (x: Act) => {
     switch (x.a) {
+      case "aiBatch": {
+        if (!guard()) return;
+        if (!host.ai) return void host.notify("Trợ lý AI chưa được bật (Cài đặt → Trợ lý AI).", "info");
+        const rg = sel.range.r1 === sel.range.r2 && sel.range.c1 === sel.range.c2 ? dataRange(single(sel.r, sel.c).range) : sel.range;
+        setAnalysis((a) => ({ ...a, open: false }));
+        // Dòng đang ẩn (lọc/ẩn tay) lúc mở: không gửi, không ghi — như "chỉ ô hiển thị" của Excel.
+        const hidden = new Set<number>(sheet.filterHidden ?? []);
+        for (let r = rg.r1; r <= Math.min(rg.r2, layout.rowVis.length - 1); r++) if (layout.rowVis[r] === -1) hidden.add(r);
+        setAiBatch({ sheet: sheet.name, range: { ...rg }, hidden });
+        return;
+      }
       case "undo": return doUndo();
       case "redo": return doRedo();
       case "copy": sinkRef.current?.focus(); document.execCommand("copy"); return;
@@ -1940,6 +1968,46 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
           />
         )}
       </div>
+      {aiBatch && host.ai && !loading && aiBatchSheet && (
+        <AiBatchSheet
+          ai={host.ai}
+          sheet={aiBatchSheet}
+          range={aiBatch.range}
+          skipRow={aiBatchSkip}
+          onClose={() => {
+            setAiBatch(null);
+            sinkRef.current?.focus();
+          }}
+          onApply={(tc, acc) => {
+            const shIdx = modelRef.current.sheets.findIndex((s) => s.name === aiBatch.sheet);
+            const sh = modelRef.current.sheets[shIdx];
+            if (!sh || readOnly) return { skipped: acc.length };
+            const hiddenNow = new Set(sh.filterHidden ?? []);
+            if (sh === modelRef.current.sheets[si]) for (let r = aiBatch.range.r1; r <= Math.min(aiBatch.range.r2, layout.rowVis.length - 1); r++) if (layout.rowVis[r] === -1) hiddenNow.add(r);
+            const changes: CellChange[] = [];
+            let skipped = 0;
+            for (const a of acc) {
+              // Nguồn đã đổi trong lúc chờ AI → không ghi dòng đó.
+              const now = sheetBatchRows(sh, { ...aiBatch.range, r1: a.r, r2: a.r }, false, { skipRow: () => false })[0]?.text ?? "";
+              // Dòng bị ẩn (lọc) sau khi chạy → không ghi vào dòng người dùng không nhìn thấy.
+              if (now !== a.source || pivotAt(sh, a.r, tc) || aiBatch.hidden.has(a.r) || hiddenNow.has(a.r)) {
+                skipped++;
+                continue;
+              }
+              const k = key(a.r, tc);
+              const before = sh.cells.get(k);
+              const after: CellModel = { ...(before ?? {}), v: a.text, t: "s" } as CellModel;
+              delete after.f;
+              delete after.cached;
+              delete after.stale;
+              changes.push({ sheet: shIdx, k, before: before ? { ...before } : undefined, after });
+            }
+            if (changes.length) commitCells("AI hàng loạt", changes);
+            if (!skipped) host.notify(`Đã ghi ${changes.length} ô vào cột ${colName(tc)}. Nhấn Hoàn tác (Ctrl+Z) để khôi phục cả lượt.`, "success");
+            return { skipped };
+          }}
+        />
+      )}
       {analysis.open && !loading && (
         <AnalysisPanel
           tab={analysis.tab}

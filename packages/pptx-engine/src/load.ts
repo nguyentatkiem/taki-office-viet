@@ -3,7 +3,10 @@ import { openZipSafely } from "@taki/zip-gate";
 import { parseChartXml } from "./charts";
 import { type Deck, type Para, type PptxWarning, type Run, type Shape, type ShapeKind, type Slide, type TableCell, type TableModel, type ThemeModel, type CellBorder } from "./model";
 import { IMAGE_MIME, readRels, readXml, REL_LAYOUT, REL_MASTER, REL_NOTES, REL_SLIDE, REL_THEME, toBase64, type Rel } from "./opc";
-import { parseTransition, readAnimations } from "./transitions";
+import { restyle } from "./table";
+import { parseTableStyles, type TableStyleDef } from "./tablestyles";
+import { parseTransition } from "./transitions";
+import { readSlideAnimations, type SlideAnimation } from "./animations";
 import { attr, child, childrenNamed, els, find, findAll, path, textOf, type XDoc, type XEl } from "./xml";
 
 export interface Theme {
@@ -11,6 +14,8 @@ export interface Theme {
   colors: Record<string, string>;
   major: string;
   minor: string;
+  /** Kiểu bảng định nghĩa trong ppt/tableStyles.xml (khóa GUID viết hoa). */
+  tableStyles?: Map<string, TableStyleDef>;
 }
 
 interface PartCtx {
@@ -35,8 +40,13 @@ export interface LoadedSlidePart {
 }
 
 /** Thuộc tính cấp slide dùng để phát hiện thay đổi. */
+/** Khóa so sánh hoạt ảnh (bỏ mã phiên). */
+export function animKey(a: SlideAnimation[] | undefined): string {
+  return JSON.stringify((a ?? []).map(({ id: _id, ...rest }) => rest));
+}
+
 export function slideSnapshot(s: Slide): string {
-  return JSON.stringify({ t: s.transition ?? null, bg: s.background ?? null, bgRef: s.backgroundRef ?? null, bgImg: s.backgroundImage?.dataUri.length ?? null, notes: s.notesText ?? "" });
+  return JSON.stringify({ t: s.transition ?? null, bg: s.background ?? null, bgRef: s.backgroundRef ?? null, bgImg: s.backgroundImage?.dataUri.length ?? null, notes: s.notesText ?? "", an: animKey(s.anims) });
 }
 
 /** Giữ zip và XML đã parse để lưu không mất dữ liệu. */
@@ -562,10 +572,9 @@ function readBorder(ln: XEl | undefined, theme: Theme): CellBorder | null | unde
 export function readTable(tbl: XEl | undefined, theme: Theme): TableModel {
   const cols = childrenNamed(child(tbl, "a:tblGrid"), "a:gridCol").map((c) => Number(attr(c, "w") ?? 0));
   const tblPr = child(tbl, "a:tblPr");
-  const firstRow = attr(tblPr, "firstRow") === "1";
-  const bandRow = attr(tblPr, "bandRow") === "1";
+  const firstRow = ["1", "true"].includes(attr(tblPr, "firstRow") ?? "");
+  const bandRow = ["1", "true"].includes(attr(tblPr, "bandRow") ?? "");
   const hasStyle = !!child(tblPr, "a:tableStyleId");
-  const accent = theme.colors.accent1 ?? "4472C4";
   const rows = childrenNamed(tbl, "a:tr").map((tr, ri) => ({
     key: `r${ri}`,
     h: Number(attr(tr, "h") ?? 0),
@@ -573,8 +582,6 @@ export function readTable(tbl: XEl | undefined, theme: Theme): TableModel {
       const tcPr = child(tc, "a:tcPr");
       const noFill = !!child(tcPr, "a:noFill");
       const explicit = noFill ? null : readColor(child(tcPr, "a:solidFill"), theme);
-      // Kiểu bảng mặc định (Medium Style 2): hàng tiêu đề màu accent1, hàng xen kẽ nhạt. Chỉ để hiển thị.
-      const styled = hasStyle && !noFill ? (firstRow && ri === 0 ? accent : bandRow ? (ri % 2 ? "CFD5EA" : "E9EBF5") : undefined) : undefined;
       const paras = readParagraphs(child(tc, "a:txBody"), theme);
       const anchor = attr(tcPr, "anchor");
       const cell: TableCell = {
@@ -586,11 +593,6 @@ export function readTable(tbl: XEl | undefined, theme: Theme): TableModel {
         anchor: anchor === "ctr" || anchor === "b" || anchor === "t" ? (anchor as "t" | "ctr" | "b") : undefined,
       };
       if (explicit !== undefined) cell.fill = explicit;
-      if (styled) cell.styleFill = styled;
-      if (hasStyle && firstRow && ri === 0 && explicit === undefined) {
-        cell.styleColor = "FFFFFF";
-        cell.styleBold = true;
-      }
       const borders: NonNullable<TableCell["borders"]> = {};
       for (const [k, n] of [["l", "a:lnL"], ["r", "a:lnR"], ["t", "a:lnT"], ["b", "a:lnB"]] as const) {
         const b = readBorder(child(tcPr, n), theme);
@@ -602,8 +604,23 @@ export function readTable(tbl: XEl | undefined, theme: Theme): TableModel {
   }));
   const out: TableModel = { cols, rows, colKeys: cols.map((_, i) => `c${i}`) };
   if (hasStyle) {
-    const styleId = textOf(child(tblPr, "a:tableStyleId")).trim();
-    out.styleInfo = { firstRow, bandRow, accent, ...(/^\{[0-9A-Fa-f-]{36}\}$/.test(styleId) ? { styleId } : {}) };
+    const styleId = textOf(child(tblPr, "a:tableStyleId")).trim().toUpperCase();
+    const flag = (n: string) => ["1", "true"].includes(attr(tblPr, n) ?? "");
+    // Định nghĩa trong tableStyles.xml của tệp ưu tiên (PowerPoint ghi đủ định nghĩa kiểu đang dùng); không có thì dùng danh mục dựng sẵn.
+    const def = /^\{[0-9A-F-]{36}\}$/.test(styleId) ? theme.tableStyles?.get(styleId) : undefined;
+    out.styleInfo = {
+      firstRow,
+      bandRow,
+      ...(flag("firstCol") ? { firstCol: true } : {}),
+      ...(flag("lastRow") ? { lastRow: true } : {}),
+      ...(flag("lastCol") ? { lastCol: true } : {}),
+      ...(flag("bandCol") ? { bandCol: true } : {}),
+      accent: theme.colors.accent1 ?? "4472C4",
+      colors: { ...theme.colors },
+      ...(/^\{[0-9A-F-]{36}\}$/.test(styleId) ? { styleId } : {}),
+      ...(def ? { def } : {}),
+    };
+    restyle(out);
   }
   return out;
 }
@@ -690,12 +707,12 @@ export async function readSlidePart(zip: JSZip, slidePath: string, theme: Theme,
   const layoutName = layout ? attr(path(layout.doc.root, "p:cSld"), "name") : undefined;
   const original = new Map<string, string>();
   for (const s of shapes) original.set(s.id, snapshotOf(s));
-  const animations = readAnimations(doc.root, shapes);
+  const anims = readSlideAnimations(doc.root, shapes);
   const slide: Slide = { key: slidePath, path: slidePath, hidden, layoutName, layoutPath: layout?.path, background, shapes, underlay, notesText };
   if (backgroundRef) slide.backgroundRef = backgroundRef;
   if (backgroundImage) slide.backgroundImage = backgroundImage;
   if (transition) slide.transition = transition;
-  if (animations.length) slide.animations = animations;
+  if (anims.length) slide.anims = anims;
   const part: LoadedSlidePart = { path: slidePath, doc, nodes, original, hidden, rels, slideOrig: slideSnapshot(slide), notesPath };
   return { slide, part };
 }
@@ -723,6 +740,11 @@ export async function loadPptx(bytes: Uint8Array): Promise<LoadResult> {
       theme = parseTheme(await readXml(zip, t.resolved));
       themePath = t.resolved;
     }
+  }
+  {
+    const tsRel = presRels.find((r) => r.type.endsWith("/tableStyles"));
+    const tsDoc = await readXml(zip, tsRel?.resolved ?? "ppt/tableStyles.xml");
+    theme = { ...theme, tableStyles: parseTableStyles(tsDoc?.root) };
   }
   // Mọi theme của các master: đổi chủ đề áp cho cả bản trình bày (mọi master), khớp với cách trình biên tập hiển thị.
   const themePaths = themePath ? [themePath] : [];

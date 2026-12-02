@@ -4,7 +4,9 @@ import {
   PIVOT_AGG_LABEL,
   PIVOT_ERROR_TEXT,
   PIVOT_GROUP_LABEL,
+  PIVOT_SHOWAS_LABEL,
   computePivot,
+  parseCalcFormula,
   effectiveFilter,
   fieldIsAllDates,
   fieldItems,
@@ -12,6 +14,8 @@ import {
   type PivotAgg,
   type PivotDateGroup,
   type PivotModel,
+  type PivotShowAsType,
+  type PivotValueField,
   type WorkbookModel,
 } from "@taki/xlsx-gateway";
 
@@ -81,11 +85,45 @@ export function PivotDialog({
   const preview = useMemo(() => (src ? computePivot(model, JSON.parse(previewKey) as PivotModel, sheetName) : null), [model, sheetName, previewKey, src]);
   const settled = previewKey === draftKey;
 
-  const used = new Set([...p.rows, ...p.cols, ...p.filters.map((f) => f.field), ...p.values.map((v) => v.field)]);
+  const used = new Set([...p.rows, ...p.cols, ...p.filters.map((f) => f.field), ...p.values.filter((v) => v.calc === undefined).map((v) => v.field)]);
+  const calcs = p.calcFields ?? [];
+  const [calcName, setCalcName] = useState("");
+  const [calcFormula, setCalcFormula] = useState("");
+  const [calcEdit, setCalcEdit] = useState<number | null>(null);
+  const calcCheck = calcFormula.trim() ? parseCalcFormula(calcFormula, headers) : null;
+  const calcNameTaken = !!calcName.trim() && [...headers, ...calcs.filter((_, i) => i !== calcEdit).map((c) => c.name)].some((h) => h.trim().toLocaleLowerCase("vi") === calcName.trim().toLocaleLowerCase("vi"));
+  const saveCalc = () => {
+    const c = { name: calcName.trim(), formula: calcFormula.trim().replace(/^=/, "") };
+    setP((q) => {
+      const list = [...(q.calcFields ?? [])];
+      if (calcEdit !== null) {
+        list[calcEdit] = c;
+        return { ...q, calcFields: list };
+      }
+      list.push(c);
+      // Trường mới vào Giá trị ngay (như Excel).
+      return { ...q, calcFields: list, values: [...q.values, { field: 0, calc: list.length - 1, agg: "sum" }] };
+    });
+    setCalcName("");
+    setCalcFormula("");
+    setCalcEdit(null);
+  };
+  const removeCalc = (i: number) =>
+    setP((q) => ({
+      ...q,
+      calcFields: (q.calcFields ?? []).filter((_, j) => j !== i),
+      values: q.values.filter((v) => v.calc !== i).map((v) => (v.calc !== undefined && v.calc > i ? { ...v, calc: v.calc - 1 } : v)),
+    }));
+  const toggleCalc = (i: number) =>
+    setP((q) => (q.values.some((v) => v.calc === i) ? { ...q, values: q.values.filter((v) => v.calc !== i) } : { ...q, values: [...q.values, { field: 0, calc: i, agg: "sum" }] }));
+  const vfName = (vf: PivotValueField) => (vf.calc !== undefined ? calcs[vf.calc]?.name ?? "?" : headers[vf.field] ?? `Cột ${vf.field + 1}`);
+  const setValue = (i: number, patch: Partial<PivotValueField>) => setP((q) => ({ ...q, values: q.values.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
 
   const removeAxis = (q: PivotModel, f: number): PivotModel => ({ ...q, rows: q.rows.filter((x) => x !== f), cols: q.cols.filter((x) => x !== f), filters: q.filters.filter((x) => x.field !== f) });
   /** Đưa trường vào vùng; trường trục chỉ ở một vùng (như Excel). Giá trị có thể lặp (vd. Tổng và Đếm). */
   const moveTo = (d: DragData, zone: Zone, at?: number) => {
+    // Trường tính toán chỉ ở vùng Giá trị.
+    if (d.field < 0 && zone !== "values") return;
     setP((q0) => {
       let q = q0;
       if (d.from === "values" && d.index !== undefined) q = { ...q, values: q.values.filter((_, i) => i !== d.index) };
@@ -125,7 +163,7 @@ export function PivotDialog({
       return { ...q, [zone]: list } as PivotModel;
     });
   const toggleField = (f: number) => {
-    if (used.has(f)) setP((q) => ({ ...removeAxis(q, f), values: q.values.filter((v) => v.field !== f) }));
+    if (used.has(f)) setP((q) => ({ ...removeAxis(q, f), values: q.values.filter((v) => v.calc !== undefined || v.field !== f) }));
     else moveTo({ field: f, from: "list" }, numericField[f] ? "values" : "rows");
   };
 
@@ -146,7 +184,7 @@ export function PivotDialog({
   };
 
   const zoneItems = (zone: Zone) => {
-    if (zone === "values") return p.values.map((v, i) => ({ field: v.field, i }));
+    if (zone === "values") return p.values.map((v, i) => ({ field: v.calc !== undefined ? -1 - v.calc : v.field, i }));
     if (zone === "filters") return p.filters.map((f, i) => ({ field: f.field, i }));
     return p[zone].map((f, i) => ({ field: f, i }));
   };
@@ -217,6 +255,28 @@ export function PivotDialog({
               </div>
             ))}
             {!headers.length && <div className="xs-muted">Chưa đọc được vùng nguồn.</div>}
+            {calcs.map((c, i) => (
+              <div key={`calc-${i}`} className={`xs-pv-field ${p.values.some((v) => v.calc === i) ? "is-used" : ""}`}>
+                <label title={`= ${c.formula}`}>
+                  <input type="checkbox" checked={p.values.some((v) => v.calc === i)} onChange={() => toggleCalc(i)} /> {c.name}
+                </label>
+                <span className="xs-muted">tính toán</span>
+                <button type="button" className="xs-pv-mini" aria-label={`Sửa trường tính toán ${c.name}`} onClick={() => { setCalcEdit(i); setCalcName(c.name); setCalcFormula(c.formula); }}>✎</button>
+                <button type="button" className="xs-pv-mini" aria-label={`Xóa trường tính toán ${c.name}`} onClick={() => removeCalc(i)}>✕</button>
+              </div>
+            ))}
+            {!!headers.length && (
+              <div className="xs-pv-calc" role="group" aria-label="Trường tính toán">
+                <div className="xs-pv-h">{calcEdit !== null ? "Sửa trường tính toán" : "Thêm trường tính toán"}</div>
+                <input className="tk-input" placeholder="Tên (vd. Giá bình quân)" aria-label="Tên trường tính toán" value={calcName} onChange={(e) => setCalcName(e.target.value)} />
+                <input className="tk-input" placeholder="Công thức (vd. 'Doanh thu'/'Số lượng')" aria-label="Công thức trường tính toán" spellCheck={false} value={calcFormula} onChange={(e) => setCalcFormula(e.target.value)} />
+                {calcCheck && !calcCheck.ok && <div className="xs-err">{calcCheck.error}</div>}
+                {calcNameTaken && <div className="xs-err">Tên đã dùng cho trường khác</div>}
+                <div className="xs-muted">Công thức áp lên tổng của các trường trong từng nhóm, như Excel. Tên có dấu cách đặt trong nháy đơn.</div>
+                <Button disabled={!calcName.trim() || !calcCheck?.ok || calcNameTaken} onClick={saveCalc}>{calcEdit !== null ? "Lưu trường" : "Thêm trường"}</Button>
+                {calcEdit !== null && <Button onClick={() => { setCalcEdit(null); setCalcName(""); setCalcFormula(""); }}>Bỏ sửa</Button>}
+              </div>
+            )}
           </div>
           <div className="xs-pv-zones">
             {ZONES.map((z) => (
@@ -244,8 +304,9 @@ export function PivotDialog({
                   return (
                     <div key={`${z.id}-${i}-${field}`} role="listitem" className="xs-pv-item" draggable onDragStart={(e) => onDragStart(e, { field, from: z.id, index: z.id === "values" ? i : undefined })}>
                       <div className="xs-pv-row">
-                        <strong>{headers[field] ?? `Cột ${field + 1}`}</strong>
-                        {vf && (
+                        <strong>{vf ? vfName(vf) : headers[field] ?? `Cột ${field + 1}`}</strong>
+                        {vf && vf.calc !== undefined && <span className="xs-muted">Tổng</span>}
+                        {vf && vf.calc === undefined && (
                           <select className="tk-select" aria-label={`Hàm tổng hợp cho ${headers[field]}`} value={vf.agg} onChange={(e) => setP((q) => ({ ...q, values: q.values.map((x, j) => (j === i ? { ...x, agg: e.target.value as PivotAgg, name: undefined } : x)) }))}>
                             {(Object.keys(PIVOT_AGG_LABEL) as PivotAgg[]).map((a) => (
                               <option key={a} value={a}>
@@ -291,6 +352,7 @@ export function PivotDialog({
                           ✕
                         </button>
                       </div>
+                      {vf && <ShowAsRow vf={vf} name={vfName(vf)} axis={[...p.rows, ...p.cols]} headers={headers} itemsOf={(f) => (src ? fieldItems(src, f, p.dateGroups?.[f]) : [])} onChange={(showAs) => setValue(i, { showAs, name: undefined })} />}
                       {ff && openFilter === i && (
                         <div className="xs-pv-filter" role="group" aria-label={`Mục của ${headers[field]}`}>
                           {(() => {
@@ -391,6 +453,58 @@ export function PivotDialog({
         </div>
       </div>
     </Modal>
+  );
+}
+
+/** Chọn "Hiển thị giá trị dạng" (% tổng / hàng / cột, chênh lệch, % chênh lệch, cộng dồn) cho một trường giá trị. */
+function ShowAsRow({ vf, name, axis, headers, itemsOf, onChange }: { vf: PivotValueField; name: string; axis: number[]; headers: string[]; itemsOf(f: number): { key: string; label: string }[]; onChange(s: PivotValueField["showAs"]): void }) {
+  const sa = vf.showAs;
+  const needsBase = sa && (sa.type === "difference" || sa.type === "percentDiff" || sa.type === "runTotal");
+  const needsItem = sa && (sa.type === "difference" || sa.type === "percentDiff");
+  const base = sa?.baseField ?? axis[0];
+  return (
+    <div className="xs-pv-row xs-pv-showas">
+      <span className="xs-muted">Hiển thị</span>
+      <select
+        className="tk-select"
+        aria-label={`Hiển thị giá trị dạng cho ${name}`}
+        value={sa?.type ?? ""}
+        onChange={(e) => {
+          const t = e.target.value as PivotShowAsType | "";
+          if (!t) return onChange(undefined);
+          const next: NonNullable<PivotValueField["showAs"]> = { type: t };
+          if (t === "difference" || t === "percentDiff" || t === "runTotal") {
+            if (base === undefined) return;
+            next.baseField = base;
+            if (t !== "runTotal") next.baseItem = sa?.baseItem ?? "prev";
+          }
+          onChange(next);
+        }}
+      >
+        <option value="">Bình thường</option>
+        {(Object.keys(PIVOT_SHOWAS_LABEL) as PivotShowAsType[]).map((t) => (
+          <option key={t} value={t} disabled={(t === "difference" || t === "percentDiff" || t === "runTotal") && !axis.length}>
+            {PIVOT_SHOWAS_LABEL[t]}
+          </option>
+        ))}
+      </select>
+      {needsBase && (
+        <select className="tk-select" aria-label={`Trường gốc cho ${name}`} value={sa!.baseField} onChange={(e) => onChange({ ...sa!, baseField: Number(e.target.value), ...(needsItem ? { baseItem: "prev" } : {}) })}>
+          {axis.map((f) => (
+            <option key={f} value={f}>{headers[f]}</option>
+          ))}
+        </select>
+      )}
+      {needsItem && sa!.baseField !== undefined && (
+        <select className="tk-select" aria-label={`Mục gốc cho ${name}`} value={sa!.baseItem ?? "prev"} onChange={(e) => onChange({ ...sa!, baseItem: e.target.value })}>
+          <option value="prev">(mục trước)</option>
+          <option value="next">(mục sau)</option>
+          {itemsOf(sa!.baseField).slice(0, 500).map((it) => (
+            <option key={it.key} value={it.key}>{it.label}</option>
+          ))}
+        </select>
+      )}
+    </div>
   );
 }
 

@@ -22,7 +22,7 @@ const chunk = (type: string, data: Buffer) => {
 };
 
 describe("worker ảnh → PDF (ImageJob)", () => {
-  it("đặt PNG/JPEG từng tệp một; ảnh động/WebP trả về để giải mã bằng trình duyệt; TIFF bị từ chối; kết thúc ra PDF", async () => {
+  it("đặt PNG/JPEG từng tệp một; ảnh động/WebP trả về để giải mã bằng trình duyệt; TIFF hỏng bị từ chối, TIFF 2 trang thành 2 trang PDF; kết thúc ra PDF", async () => {
     const c = createCanvas(60, 40);
     c.getContext("2d").fillRect(0, 0, 30, 20);
     const png = path.join(dir, "a.png");
@@ -34,6 +34,27 @@ describe("worker ảnh → PDF (ImageJob)", () => {
     writeFileSync(jpg, await c.encode("jpeg"));
     writeFileSync(webp, await c.encode("webp"));
     writeFileSync(tif, Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0]));
+    // TIFF hai trang 8×6 xám không nén (tự dựng, little-endian).
+    const tif2 = path.join(dir, "f.tif");
+    {
+      const ifd = (w: number, h: number, dataOff: number, next: number) => {
+        const tags: [number, number, number][] = [[256, 4, w], [257, 4, h], [258, 3, 8], [259, 3, 1], [262, 3, 1], [273, 4, dataOff], [277, 3, 1], [278, 4, h], [279, 4, w * h]];
+        const b = Buffer.alloc(2 + tags.length * 12 + 4);
+        b.writeUInt16LE(tags.length, 0);
+        tags.forEach(([t, ty, v], i) => {
+          b.writeUInt16LE(t, 2 + i * 12);
+          b.writeUInt16LE(ty, 4 + i * 12);
+          b.writeUInt32LE(1, 6 + i * 12);
+          if (ty === 3) b.writeUInt16LE(v, 10 + i * 12);
+          else b.writeUInt32LE(v, 10 + i * 12);
+        });
+        b.writeUInt32LE(next, 2 + tags.length * 12);
+        return b;
+      };
+      const ifdLen = 2 + 9 * 12 + 4;
+      const d1 = 8 + ifdLen, i2 = d1 + 48, d2 = i2 + ifdLen;
+      writeFileSync(tif2, Buffer.concat([Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0]), ifd(8, 6, d1, i2), Buffer.alloc(48, 90), ifd(8, 6, d2, 0), Buffer.alloc(48, 200)]));
+    }
     const ih = Buffer.alloc(13);
     ih.writeUInt32BE(20);
     ih.writeUInt32BE(20, 4);
@@ -51,12 +72,13 @@ describe("worker ảnh → PDF (ImageJob)", () => {
     expect(w).toMatchObject({ ok: true, kind: "needsDecode", mime: "image/webp" });
     const a = await job.handle({ op: "add", path: apng });
     expect(a).toMatchObject({ ok: true, kind: "needsDecode", mime: "image/png", info: { animated: true } });
-    expect(await job.handle({ op: "add", path: tif })).toMatchObject({ ok: false, code: "FORMAT_UNSUPPORTED", detail: "image.tiff" });
+    expect(await job.handle({ op: "add", path: tif })).toMatchObject({ ok: false, code: "INVALID_FILE" });
+    expect(await job.handle({ op: "add", path: tif2 })).toMatchObject({ ok: true, kind: "added", pages: 2 });
     // Ảnh đã giải mã (giả lập trình duyệt trả PNG) giữ DPI gốc truyền vào.
     expect(await job.handle({ op: "addDecoded", png: new Uint8Array(await c.encode("png")), dpiX: 144, dpiY: 144 })).toMatchObject({ ok: true, kind: "added", width: 30, height: 20 });
     const done = await job.handle({ op: "finish" });
     expect(done.ok && done.kind === "done").toBe(true);
-    if (done.ok && done.kind === "done") expect((await PDFDocument.load(done.bytes)).getPageCount()).toBe(3);
+    if (done.ok && done.kind === "done") expect((await PDFDocument.load(done.bytes)).getPageCount()).toBe(5);
   });
 
   it("phân loại JPEG có đoạn siêu dữ liệu lớn (5 × 64 KB XMP) trước SOF: vẫn đọc đúng kích thước và hướng EXIF", async () => {

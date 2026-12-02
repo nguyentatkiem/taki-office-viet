@@ -218,6 +218,74 @@ try {
   }
   if (existsSync(out) && SOFFICE) check("LibreOffice đọc bảng mới", libreText(out).includes("Số lượng"));
   await page.screenshot({ path: path.join(shots, "bang-moi.png") });
+
+  // ---- Kiểu bảng: thư viện kiểu dựng sẵn + tùy chọn kiểu ----
+  const bg = (r, c) => cell(r, c).evaluate((el) => getComputedStyle(el).backgroundColor);
+  await cell(0, 0).click();
+  await view().locator(".ps-tab", { hasText: "Bảng" }).click();
+  const head0 = await bg(0, 0);
+  await view().locator(".ps-ribbon button", { hasText: "Tất cả kiểu" }).click();
+  const gallery = view().locator('[role="dialog"][aria-label="Thư viện kiểu bảng"]');
+  await gallery.waitFor({ timeout: 5000 });
+  check("Thư viện có 70 kiểu dựng sẵn", (await gallery.locator(".ps-tstyle").count()) >= 70);
+  await page.screenshot({ path: path.join(shots, "thu-vien-kieu.png") });
+  await gallery.locator('button[aria-label="Kiểu bảng: Kiểu vừa 2 – Nhấn 2"]').click();
+  await page.waitForTimeout(200);
+  const head2 = await bg(0, 0);
+  check("Đổi kiểu: màu hàng tiêu đề đổi theo màu nhấn 2", head2 !== head0 && head2 !== "rgba(0, 0, 0, 0)", `${head0} → ${head2}`);
+  await view().getByLabel("Cột đầu", { exact: true }).check();
+  await page.waitForTimeout(200);
+  check("Bật 'Cột đầu': ô cột đầu tô như tiêu đề", (await bg(1, 0)) === head2 && (await bg(1, 1)) !== head2);
+  await view().getByLabel("Hàng xen kẽ", { exact: true }).uncheck();
+  await page.waitForTimeout(200);
+  check("Tắt 'Hàng xen kẽ' vẫn giữ nền thân bảng", (await bg(1, 1)) !== "rgba(0, 0, 0, 0)");
+  await menu("save");
+  await page.waitForTimeout(400);
+  if (await goOn.count()) await goOn.click();
+  await page.waitForTimeout(1500);
+  {
+    const xml = await (await JSZip.loadAsync(readFileSync(out))).file("ppt/slides/slide1.xml").async("string");
+    check("Lưu tableStyleId Kiểu vừa 2 – Nhấn 2", xml.includes("<a:tableStyleId>{21E4AEA4-8DFA-4A89-87EB-49C32662AFE0}</a:tableStyleId>"));
+    const tblPr = (xml.match(/<a:tblPr[^>]*>/) ?? [""])[0];
+    check("tblPr: firstCol=1, không bandRow", tblPr.includes('firstCol="1"') && !tblPr.includes('bandRow="1"'), tblPr);
+    if (PYPPTX) {
+      const flags = JSON.parse(execFileSync("python3", ["-c", "import sys, json\nfrom pptx import Presentation\nt=[s for s in Presentation(sys.argv[1]).slides[0].shapes if s.has_table][0].table\nprint(json.dumps([t.first_row, t.first_col, t.horz_banding]))", out]).toString());
+      check("python-pptx đọc cờ kiểu bảng", JSON.stringify(flags) === "[true,true,false]", JSON.stringify(flags));
+    }
+  }
+
+  // ---- Dán bảng sang bản trình chiếu khác: giữ diện mạo ----
+  await cell(0, 1).click();
+  await page.keyboard.press("Control+c");
+  await page.waitForTimeout(200);
+  await page.locator(".sh-tab", { hasText: "Báo cáo bảng" }).click();
+  await view().locator(".ps-stage td").first().waitFor({ timeout: 10000 });
+  const tablesBefore = await view().locator(".ps-stage .ps-table").count();
+  await view().locator(".ps-stage .ps-slide").first().click({ position: { x: 20, y: 20 } });
+  await page.keyboard.press("Control+v");
+  await page.waitForTimeout(400);
+  const tables = view().locator(".ps-stage .ps-table");
+  check("Dán bảng sang bản trình chiếu khác", (await tables.count()) === tablesBefore + 1);
+  const pastedHead = await tables.last().locator('td[data-r="0"][data-c="1"]').evaluate((el) => getComputedStyle(el).backgroundColor);
+  check("Bảng dán giữ màu tiêu đề của bản nguồn", pastedHead === head2, `${pastedHead} vs ${head2}`);
+  await page.screenshot({ path: path.join(shots, "dan-bang.png") });
+  await menu("save");
+  await page.waitForTimeout(400);
+  if (await goOn.count()) await goOn.click();
+  await page.waitForTimeout(1500);
+  if (PYPPTX) {
+    const fills = JSON.parse(execFileSync("python3", ["-c", `
+import sys, json
+from pptx import Presentation
+ts = [s for s in Presentation(sys.argv[1]).slides[0].shapes if s.has_table]
+c = ts[-1].table.cell(0, 1)
+sid = ts[-1].table._tbl.tblPr.find('{http://schemas.openxmlformats.org/drawingml/2006/main}tableStyleId')
+print(json.dumps([len(ts), str(c.fill.fore_color.rgb) if c.fill.type == 1 else None, sid.text if sid is not None else None]))
+`, file]).toString());
+    const hex = head2.match(/\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, "0")).join("").toUpperCase();
+    // Theme hai tệp khác nhau → kiểu được "nướng" thành nền trực tiếp; cùng theme → giữ tableStyleId dựng sẵn.
+    check("python-pptx: bảng dán giữ diện mạo (nền tiêu đề trực tiếp đúng màu hoặc cùng kiểu dựng sẵn)", fills[0] === 2 && (fills[1] === hex || (fills[1] === null && fills[2] === "{21E4AEA4-8DFA-4A89-87EB-49C32662AFE0}")), JSON.stringify(fills) + " " + hex);
+  }
 } catch (e) {
   check("Kịch bản chạy hết", false, String(e.message).split("\n")[0]);
   await page.screenshot({ path: path.join(shots, "loi.png") }).catch(() => undefined);

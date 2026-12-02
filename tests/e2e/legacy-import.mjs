@@ -123,6 +123,40 @@ check("Tệp gốc không bị đổi, không có tệp lạ trong thư mục g�
 const classified = await page.evaluate((p) => window.taki.classify(p), [path.join(src, "thu-chi.ods"), path.join(src, "bao-gia-cu.doc")]);
 check("Phân loại: ODS/DOC là “Cần chuyển đổi”", classified.every((c) => c.sniff.status === "needsConversion"), JSON.stringify(classified.map((c) => c.sniff.status)));
 
+// Tệp có mật khẩu (CORE-13): hộp thoại mật khẩu → sai → đúng → mở bản sao; tệp chỉ chống sửa mở thẳng.
+{
+  const encDir = path.join(work, "Có mật khẩu");
+  mkdirSync(encDir, { recursive: true });
+  for (const f of ["xls-pw.xls", "xls-velvet.xls", "doc-pw.doc"]) copyFileSync(path.join(FX, "encrypted", f), path.join(encDir, f));
+  const encBefore = Object.fromEntries(readdirSync(encDir).map((f) => [f, sha(path.join(encDir, f))]));
+  const tabCount = () => page.evaluate(() => document.querySelectorAll(".sh-tab").length);
+  const n0 = await tabCount();
+  await open(path.join(encDir, "xls-velvet.xls"));
+  await page.waitForFunction((n) => document.querySelectorAll(".sh-tab").length > n, n0, { timeout: 30000 }).catch(() => undefined);
+  check("XLS chỉ chống sửa (VelvetSweatshop): mở thẳng, không hỏi mật khẩu", (await tabCount()) === n0 + 1 && (await page.getByRole("dialog").count()) === 0);
+  await open(path.join(encDir, "xls-pw.xls"));
+  const dlg = page.getByRole("dialog", { name: /Mật khẩu cho/ });
+  await dlg.waitFor({ timeout: 30000 });
+  check("XLS có mật khẩu: hiện hộp thoại mật khẩu", true);
+  await dlg.getByLabel("Mật khẩu mở tệp").fill("sai rồi");
+  await dlg.getByRole("button", { name: "Mở", exact: true }).click();
+  await dlg.getByRole("alert").waitFor({ timeout: 30000 });
+  check("Mật khẩu sai: báo lỗi trong hộp thoại, không đóng", (await dlg.count()) === 1);
+  await dlg.getByLabel("Mật khẩu mở tệp").fill("mật khẩu 1");
+  await dlg.getByRole("button", { name: "Mở", exact: true }).click();
+  await page.waitForFunction((n) => document.querySelectorAll(".sh-tab").length > n, n0 + 1, { timeout: 30000 }).catch(() => undefined);
+  check("Mật khẩu đúng: mở bản sao XLSX", (await tabCount()) === n0 + 2);
+  const banner = (await page.locator("section.sh-view:not([hidden])").first().innerText()).replace(/\s+/g, " ");
+  check("Dải thông báo nói bản sao KHÔNG có mật khẩu", banner.includes("KHÔNG có mật khẩu"), banner.slice(0, 200));
+  await open(path.join(encDir, "doc-pw.doc"));
+  await dlg.waitFor({ timeout: 30000 });
+  await dlg.getByRole("button", { name: /Hủy/ }).click();
+  await page.waitForTimeout(800);
+  check("Hủy hộp thoại mật khẩu: không mở, không báo lỗi", (await tabCount()) === n0 + 2 && (await page.locator(".sh-toast", { hasText: "không mở được" }).count()) === 0);
+  const encAfter = Object.fromEntries(readdirSync(encDir).map((f) => [f, sha(path.join(encDir, f))]));
+  check("Tệp có mật khẩu gốc không bị đổi", JSON.stringify(encAfter) === JSON.stringify(encBefore));
+}
+
 check("Không có lỗi JavaScript", errors.length === 0, errors.join(" | "));
 await app.close();
 console.log(failed ? `\n${failed} kiểm tra THẤT BẠI` : "\nNhập định dạng cũ E2E đạt · ảnh: tests/e2e/.tmp/legacy");

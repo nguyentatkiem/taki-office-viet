@@ -45,7 +45,8 @@ describe("nhận diện tệp cũ/ODF", () => {
     const doc = fx("bao-gia.doc").slice();
     doc[streamOffset(doc, "WordDocument") + 0x0b] |= 0x01;
     expect(await inspectLegacy(doc, "x.doc")).toMatchObject({ encrypted: true, problem: "legacy.encrypted" });
-    expect(await errOf(convertLegacy(doc, "x.doc"))).toMatchObject({ code: "PASSWORD_REQUIRED", detail: "legacy.encrypted" });
+    // Cờ fEncrypted bật nhưng không có tiêu đề mã hóa thật trong luồng bảng → tệp hỏng (không treo, không hỏi mật khẩu vô ích).
+    expect(await errOf(convertLegacy(doc, "x.doc"))).toMatchObject({ code: "INVALID_FILE", detail: "legacy.corrupt" });
 
     const xls = fx("thu-chi.xls").slice();
     const off = streamOffset(xls, "Workbook");
@@ -86,8 +87,19 @@ describe("chuyển đổi", () => {
     expect(xml).toContain("Điều kiện thanh toán: chuyển khoản trong 07 ngày");
     expect((xml.match(/<w:tr[ >]/g) ?? []).length).toBe(7);
     expect(xml).toContain("Tổng thanh toán");
-    expect(r.notes.join(" ")).toContain("ảnh/đối tượng nhúng");
     expect(r.fonts).toContain("Times New Roman");
+    // Định dạng không cần LibreOffice: ảnh nội dòng (PICF), đậm, căn lề, cỡ chữ, màu, độ rộng cột, ô gộp ngang.
+    const z = await JSZip.loadAsync(r.bytes);
+    expect(Object.keys(z.files).some((n) => /^word\/media\/.+\.png$/.test(n))).toBe(true);
+    expect(r.notes.join(" ")).not.toContain("ảnh/đối tượng nhúng");
+    expect(xml).toMatch(/<w:b\/>/);
+    expect(xml).toMatch(/<w:jc w:val="center"\/>/);
+    expect(xml).toMatch(/<w:jc w:val="(right|end)"\/>/);
+    expect(xml).toMatch(/<w:sz w:val="36"\/>/);
+    expect(xml).toMatch(/w:ascii="Times New Roman"/);
+    expect(xml).toMatch(/<w:color w:val="1F5FD1"\/>/);
+    expect(xml).toMatch(/<w:gridCol w:w="1512"\/>/);
+    expect(xml).toMatch(/<w:gridSpan w:val="\d"\/>/);
   });
   it("ODT → DOCX: đậm, căn giữa, bảng có ô gộp, ảnh", async () => {
     const r = await convertLegacy(fx("bao-gia.odt"), "bao-gia.odt");
@@ -142,6 +154,31 @@ describe("chuyển đổi", () => {
     const notes = Object.keys(z.files).filter((n) => /^ppt\/notesSlides\/notesSlide\d+\.xml$/.test(n));
     const all = (await Promise.all(notes.map((n) => z.file(n)!.async("string")))).join("");
     expect(all).toContain("nhấn mạnh mục tiêu doanh thu");
+  });
+  it("PPT → PPTX: vị trí khung, định dạng chữ, hình tô màu, ảnh, màu nền (không cần LibreOffice)", async () => {
+    const r = await convertLegacy(fx("dinh-dang.ppt.gz"), "dinh-dang.ppt");
+    expect(r.engine).toBe("builtin");
+    const z = await JSZip.loadAsync(r.bytes);
+    const s1 = await z.file("ppt/slides/slide1.xml")!.async("string");
+    const s2 = await z.file("ppt/slides/slide2.xml")!.async("string");
+    // Màu nền slide 1, tiêu đề đỏ đậm 40 pt căn giữa.
+    expect(s1).toMatch(/<p:bg>.*FFF4D6/s);
+    expect(s1).toMatch(/<a:rPr[^>]*sz="4000"[^>]*b="1"[^>]*>.*?C00000.*?Kế hoạch quý Một/s);
+    expect(s1).toMatch(/algn="ctr"/);
+    // Run nghiêng màu xanh, gạch chân, gạch đầu dòng, phông Times New Roman.
+    expect(s1).toMatch(/i="1"[^>]*>.*?1F5FD1.*?tăng trưởng 15%/s);
+    expect(s1).toMatch(/u="sng"/);
+    expect(s1).toMatch(/<a:buChar/);
+    expect(s1).toContain('typeface="Times New Roman"');
+    // Hình chữ nhật xanh lá; ảnh PNG đúng vị trí (0,6 in; 4,2 in).
+    expect(s1).toMatch(/2E7D32/);
+    expect(Object.keys(z.files).some((n) => /^ppt\/media\/.+\.png$/.test(n))).toBe(true);
+    expect(s1).toMatch(/<a:off x="549275" y="3840163"\/>|<a:off x="5492\d\d" y="38\d{5}"\/>/);
+    // Slide 2: khung chữ tô 333399, chữ trắng; khung căn phải.
+    expect(s2).toMatch(/333399/);
+    expect(s2).toMatch(/FFFFFF.*Trang hai/s);
+    expect(s2).toMatch(/algn="r"/);
+    expect(r.notes.join(" ")).not.toMatch(/không đọc được bố cục/);
   });
   it("DOCM → DOCX: gỡ macro, giữ nguyên nội dung", async () => {
     const z = await JSZip.loadAsync(readFileSync(path.join(__dirname, "../../../taki/templates/bao-gia.docx")));

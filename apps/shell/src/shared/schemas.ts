@@ -16,7 +16,9 @@ export const SaveRequestSchema = z.object({
 
 /** Mẫu đầu/chân trang cho printToPDF (HTML do trình soạn dựng; cửa sổ in không chạy script, chặn mạng). */
 const hfPair = z.object({ header: z.string().max(50000), footer: z.string().max(50000) }).strict();
-const hfVariants = z.object({ default: z.string().max(50000).optional(), first: z.string().max(50000).optional(), even: z.string().max(50000).optional() }).strict();
+// Mẫu có thể chứa logo dạng data URI (giới hạn ảnh 3 MB/phần ở engine → ~4 MB base64).
+const HF_MAX = 5 * 1024 * 1024;
+const hfVariants = z.object({ default: z.string().max(HF_MAX).optional(), first: z.string().max(HF_MAX).optional(), even: z.string().max(HF_MAX).optional() }).strict();
 const pt = (max: number) => z.number().finite().min(0).max(max);
 /** DOC-05: một section của PDF Word (nội dung + khổ trang + đầu/chân trang theo loại trang). */
 const pdfSection = z
@@ -26,6 +28,8 @@ const pdfSection = z
     heightPt: pt(2000).min(72),
     marginLeftPt: pt(1000),
     marginRightPt: pt(1000),
+    marginTopPt: pt(1000).optional(),
+    marginBottomPt: pt(1000).optional(),
     headerPt: pt(1000),
     footerPt: pt(1000),
     titlePg: z.boolean(),
@@ -34,6 +38,12 @@ const pdfSection = z
     start: z.enum(["nextPage", "evenPage", "oddPage"]).optional(),
     header: hfVariants,
     footer: hfVariants,
+    footnotes: z
+      .array(z.object({ id: z.string().regex(/^\d{1,9}$/), label: z.string().max(40), paras: z.array(z.string().max(100000)).max(500), html: z.string().max(4 * 1024 * 1024).optional(), custom: z.boolean().optional() }).strict())
+      .max(20000)
+      .optional(),
+    footnoteRestartPage: z.boolean().optional(),
+    footnoteFmt: z.string().max(40).optional(),
   })
   .strict();
 
@@ -66,6 +76,8 @@ export const ExportRequestSchema = z.object({
 export const RenderPdfSchema = ExportRequestSchema.pick({ printHtml: true, pdfOptions: true }).strict();
 
 export const PathsSchema = z.array(z.string().min(1).max(4096)).max(200);
+/** Mật khẩu mở tệp Office 97–2003 (Office giới hạn 255 ký tự). */
+export const LegacyPasswordSchema = z.string().min(1).max(255);
 /** COLLAB-01: cách mở theo đường dẫn. */
 export const OpenModesSchema = z.record(z.string().min(1).max(4096), z.enum(["edit", "readOnly", "copy"])).optional();
 export const DocIdSchema = z.string().min(1).max(100);
@@ -94,6 +106,10 @@ export const AiKeyBaseUrlSchema = aiBaseUrl.optional();
 export const AiProviderIdSchema = aiProvider;
 export const AiKeySchema = z.string().min(8).max(500).regex(/^[\x21-\x7e]+$/).nullable();
 export const AiRunIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+/** AG-07: mở lượt hàng loạt (khai số mục/ký tự/máy chủ người dùng vừa đồng ý). */
+export const AiBatchBeginSchema = z
+  .object({ id: z.string().regex(/^[a-z0-9]{1,40}$/i), total: z.number().int().min(1).max(10000), chars: z.number().int().min(0).max(100_000_000), host: z.string().max(300) })
+  .strict();
 export const AiRequestSchema = z
   .object({
     task: z.enum(["rewrite", "shorten", "expand", "formal", "fix", "summarize", "translate-en", "translate-vi", "explain", "formula", "outline", "custom"]),
@@ -102,6 +118,10 @@ export const AiRequestSchema = z
     content: z.string().max(200000),
     context: z.string().max(4000).optional(),
     kind: z.enum(["prose", "markdown", "html", "formula", "table"]),
+    batch: z
+      .object({ id: z.string().regex(/^[a-z0-9]{1,40}$/i), index: z.number().int().min(0).max(10000), total: z.number().int().min(1).max(10000), token: z.string().regex(/^[a-f0-9]{32}$/).optional() })
+      .strict()
+      .optional(),
   })
   .strict();
 

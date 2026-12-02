@@ -42,6 +42,9 @@ TAKI Office Việt (MIT) đóng gói các thư viện mã nguồn mở sau. Gi�
 | @fontsource/jetbrains-mono (JetBrains Mono) | 5.1.1 | OFL-1.1 |
 | JetBrains Mono Regular TTF (`packages/pdf-ops/assets`, phông lớp chữ PDF sau OCR) | 2.304 | OFL-1.1 |
 | @pdf-lib/fontkit | 1.1.1 | MIT |
+| Liberation Sans Regular TTF (`packages/pdf-ops/assets`, phông thay thế khi sửa chữ PDF) | 2.1.5 | OFL-1.1 |
+| utif2 (giải mã TIFF: CCITT G3/G4, predictor, đổi màu; LZW/PackBits/Deflate do mã riêng có giới hạn) | 4.1.0 | MIT |
+| pako (giải nén Deflate theo khúc có trần đầu ra: TIFF, luồng nội dung PDF khi sửa) | 1.0.11 | MIT AND Zlib |
 
 | tesseract.js / tesseract.js-core | 5.1.1 | Apache-2.0 |
 | @tesseract.js-data/vie, @tesseract.js-data/eng (dữ liệu Tesseract) | 1.0.0 | Apache-2.0 |

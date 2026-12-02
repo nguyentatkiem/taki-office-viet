@@ -16,14 +16,6 @@ export interface Capability {
   label: string;
 }
 
-const P1 = (id: string, editor: Capability["editor"], label: string): Capability => ({
-  id,
-  editor,
-  priority: "P1",
-  state: "unavailable",
-  reasonKey: "capability.p1",
-  label,
-});
 const P0 = (id: string, editor: Capability["editor"], label: string, state: CapabilityState = "needsTesting"): Capability => ({
   id,
   editor,
@@ -46,7 +38,7 @@ export const CAPABILITIES: Capability[] = [
   P0("CORE-11", "shell", "Cài đặt và trợ năng"),
   { id: "CORE-12", editor: "shell", priority: "P1", state: "needsTesting", label: "Lịch sử phiên bản và bảng lệnh" },
   // §2: DOC/DOT/XLS/PPT, ODF → bản sao OOXML (tệp gốc giữ nguyên). ODT/ODS/ODP, XLS: giữ cấu trúc; DOC/PPT: chỉ chữ; DOCM/XLSM/PPTM: gỡ macro; RTF/Excel 95: cần LibreOffice.
-  P0("CORE-13", "shell", "Nhập DOC/XLS/PPT, ODF, tệp có macro → bản sao DOCX/XLSX/PPTX"),
+  P0("CORE-13", "shell", "Nhập DOC/XLS/PPT (cả tệp có mật khẩu RC4), ODF, tệp có macro → bản sao DOCX/XLSX/PPTX"),
   P0("DOC-01", "docs", "Trang A4, lề, chiều giấy"),
   P0("DOC-02", "docs", "Soạn rich text"),
   P0("DOC-03", "docs", "Style và dàn ý"),
@@ -61,21 +53,21 @@ export const CAPABILITIES: Capability[] = [
   P0("XLS-04", "sheets", "Sheet và vùng"),
   P0("XLS-05", "sheets", "Lọc, sắp xếp"),
   P0("XLS-06", "sheets", "Nhập/xuất CSV và in"),
-  { id: "XLS-07", editor: "sheets", priority: "P1", state: "needsTesting", label: "Bảng, biểu đồ, xác thực dữ liệu" },
+  { id: "XLS-07", editor: "sheets", priority: "P1", state: "needsTesting", label: "Bảng, biểu đồ, xác thực dữ liệu, định dạng có điều kiện (thanh dữ liệu, bộ biểu tượng, thang màu)" },
   { id: "XLS-08", editor: "sheets", priority: "P1", state: "needsTesting", label: "Named range, liên kết ngoài, truy vết" },
   { id: "XLS-09", editor: "sheets", priority: "P1", state: "needsTesting", label: "Công cụ dữ liệu" },
-  { id: "XLS-10", editor: "sheets", priority: "P1", state: "needsTesting", label: "PivotTable (lưu thành PivotTable Excel thật)" },
+  { id: "XLS-10", editor: "sheets", priority: "P1", state: "needsTesting", label: "PivotTable (lưu thành PivotTable Excel thật; trường tính toán, hiển thị giá trị dạng %/chênh lệch/lũy kế)" },
   P0("PPT-01", "slides", "Slide và thumbnail"),
   P0("PPT-02", "slides", "Canvas và đối tượng"),
   P0("PPT-03", "slides", "Bố cục và chữ"),
   P0("PPT-04", "slides", "Trình chiếu và xuất PDF"),
   { id: "PPT-05", editor: "slides", priority: "P1", state: "needsTesting", label: "Theme, nền, ghi chú, người thuyết trình" },
-  { id: "PPT-06", editor: "slides", priority: "P1", state: "needsTesting", label: "Chuyển tiếp, biểu đồ, bảng (sửa ô, gộp/tách, hàng/cột), media" },
+  { id: "PPT-06", editor: "slides", priority: "P1", state: "needsTesting", label: "Chuyển tiếp, hoạt ảnh (vào/nhấn mạnh/thoát, phát khi trình chiếu), biểu đồ, bảng (sửa ô, gộp/tách, hàng/cột, kiểu bảng, dán sang tệp khác), media" },
   P0("PDF-01", "pdf", "Đọc, tìm, điều hướng"),
   P0("PDF-02", "pdf", "Chú thích"),
   P0("PDF-03", "pdf", "Quản lý trang"),
-  { ...P0("PDF-04", "pdf", "Sửa đối tượng PDF"), state: "unavailable", reasonKey: "capability.pdfObjectEdit" },
-  { id: "PDF-05", editor: "pdf", priority: "P1", state: "needsTesting", label: "OCR (tự nhận hướng trang), ảnh → PDF, PDF tìm kiếm được và chuyển đổi" },
+  { ...P0("PDF-04", "pdf", "Sửa đối tượng PDF (chữ, ảnh có sẵn trong trang; không lớp phủ)") },
+  { id: "PDF-05", editor: "pdf", priority: "P1", state: "needsTesting", label: "OCR (tự nhận hướng trang, chỉnh nghiêng), ảnh/TIFF → PDF, PDF tìm kiếm được và chuyển đổi" },
   { id: "PDF-06", editor: "pdf", priority: "P1", state: "needsTesting", label: "Form, ký ảnh, che dữ liệu" },
   { id: "PDF-07", editor: "pdf", priority: "P1", state: "needsTesting", label: "Mật khẩu và quyền" },
   P0("HTML-01", "html", "Mã nguồn và preview"),
@@ -100,7 +92,7 @@ export const CAPABILITIES: Capability[] = [
   { id: "AG-04", editor: "agent", priority: "P1", state: "needsTesting", label: "Provider AI (Ollama, OpenAI-compatible, Anthropic)" },
   { id: "AG-05", editor: "agent", priority: "P1", state: "needsTesting", label: "AI theo vùng chọn" },
   { id: "AG-06", editor: "agent", priority: "P1", state: "needsTesting", label: "Duyệt và hoàn tác đề xuất AI" },
-  P1("AG-07", "agent", "Luồng batch"),
+  { id: "AG-07", editor: "agent", priority: "P1", state: "needsTesting", label: "AI hàng loạt (Word/Markdown/HTML theo đoạn, Excel theo dòng) có duyệt từng mục" },
   // P2 · Bản mở rộng, không cần máy chủ (docs/P2_DAC_TA.md). Nhánh nào chạy xong thì đổi state.
   { id: "ORG-01", editor: "shell", priority: "P2", state: "needsTesting", label: "Chính sách tổ chức (tệp do IT cài)" },
   { id: "TPL-01", editor: "shell", priority: "P2", state: "needsTesting", label: "Kho mẫu trực tuyến (danh mục có chữ ký)" },

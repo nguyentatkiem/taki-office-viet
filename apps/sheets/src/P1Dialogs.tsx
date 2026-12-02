@@ -1,8 +1,16 @@
 import { useMemo, useState } from "react";
 import { Button, Field, Modal } from "@taki/ui";
 import { formatDateVN, parseDate, parseNumber } from "@taki/vn-tools";
+import { iconSvg } from "./cfIcons";
 import {
   CF_LABEL,
+  DEFAULT_BAR,
+  ICON_SETS,
+  ICON_SET_LABEL,
+  defaultIconCfvo,
+  type CfDataBar,
+  type CfIconSet,
+  type CfValue,
   DV_LABEL,
   TABLE_STYLES,
   cfRefLabel,
@@ -35,6 +43,15 @@ const FILL_PRESETS: { label: string; fill: string; color: string }[] = [
 
 /* ---------- Định dạng có điều kiện ---------- */
 
+/** Số trong hộp thoại định dạng có điều kiện: kiểu Việt (1.234,5) trước, kiểu Anh (1234.5) sau; null nếu không phải số. */
+export function cfNumber(s: string): number | null {
+  if (!s.trim()) return null;
+  const v = parseNumber(s, "vi");
+  if (v.ok) return v.value;
+  const e = parseNumber(s, "en");
+  return e.ok ? e.value : null;
+}
+
 export function CondFormatDialog({ sheet, range, onClose, onApply }: { sheet: SheetModel; range: Range; onClose(): void; onApply(rules: CfRule[]): void }) {
   const [rules, setRules] = useState<CfRule[]>(() => (sheet.condFormats ?? []).map((r) => ({ ...r })));
   const [kind, setKind] = useState<CfKind>("gt");
@@ -43,22 +60,56 @@ export function CondFormatDialog({ sheet, range, onClose, onApply }: { sheet: Sh
   const [v2, setV2] = useState("");
   const [preset, setPreset] = useState(0);
   const [percent, setPercent] = useState(false);
+  const [bar, setBar] = useState<CfDataBar>({ ...DEFAULT_BAR });
+  const [icons, setIcons] = useState<CfIconSet>({ set: "3TrafficLights1", cfvo: defaultIconCfvo(3) });
+  /** Đang sửa quy tắc thứ i (null = thêm mới). */
+  const [editing, setEditing] = useState<number | null>(null);
   const needs2 = kind === "between";
   const needs1 = ["gt", "lt", "ge", "le", "eq", "ne", "between", "top", "bottom", "text"].includes(kind);
   const refOk = ref.split(/\s+/).every((p) => !!parseRangeA1(p.replace(/\$/g, "")));
-  const num = (s: string) => {
-    const n = Number(s.replace(/\./g, "").replace(",", "."));
-    return s.trim() !== "" && Number.isFinite(n) ? n : s;
-  };
+  const num = (s: string) => cfNumber(s) ?? s;
   const canAdd = refOk && (!needs1 || v1.trim() !== "") && (!needs2 || v2.trim() !== "");
+  const visual = kind === "dataBar" || kind === "iconSet" || kind.startsWith("scale");
   const add = () => {
     const p = FILL_PRESETS[preset];
-    const values = kind === "top" || kind === "bottom" ? [Number(v1) || 10] : kind === "text" ? [v1] : needs2 ? [num(v1), num(v2)] : needs1 ? [num(v1)] : [];
-    const rule: CfRule = { ref, kind, values, percent: percent || undefined, ...(kind.startsWith("scale") ? {} : { fill: p.fill || undefined, color: p.color || undefined }) };
-    setRules([...rules, rule]);
+    const values = kind === "top" || kind === "bottom" ? [Math.max(1, Math.round(cfNumber(v1) ?? 10))] : kind === "text" ? [v1] : needs2 ? [num(v1), num(v2)] : needs1 ? [num(v1)] : [];
+    const prev = editing !== null ? rules[editing] : undefined;
+    const rule: CfRule =
+      kind === "dataBar"
+        ? { ref, kind, values: [], bar: { ...bar }, ...(prev?.kind === "dataBar" && prev.raw ? { raw: prev.raw } : {}) }
+        : kind === "iconSet"
+          ? { ref, kind, values: [], icons: { ...icons, cfvo: icons.cfvo.map((c) => ({ ...c })) } }
+          : {
+              ref,
+              kind,
+              values,
+              percent: percent || undefined,
+              // Sửa thang màu: giữ màu và mốc gốc (hộp thoại chưa có ô sửa riêng cho chúng).
+              ...(kind.startsWith("scale") ? (prev?.kind === kind ? { ...(prev.colors ? { colors: [...prev.colors] } : {}), ...(prev.scaleCfvo ? { scaleCfvo: prev.scaleCfvo.map((c) => ({ ...c })) } : {}) } : {}) : { fill: p.fill || undefined, color: p.color || undefined }),
+            };
+    // Giữ ưu tiên gốc và "dừng nếu đúng" của quy tắc đang sửa.
+    if (prev?.priority !== undefined) rule.priority = prev.priority;
+    if (prev?.stopIfTrue) rule.stopIfTrue = true;
+    if (editing !== null) setRules(rules.map((r, i) => (i === editing ? rule : r)));
+    else setRules([...rules, rule]);
+    setEditing(null);
     setV1("");
     setV2("");
   };
+  const startEdit = (i: number) => {
+    const r = rules[i];
+    setEditing(i);
+    setKind(r.kind);
+    setRef(r.ref);
+    if (r.kind === "dataBar") setBar({ ...DEFAULT_BAR, ...r.bar });
+    else if (r.kind === "iconSet" && r.icons) setIcons({ ...r.icons, cfvo: r.icons.cfvo.length === (ICON_SETS[r.icons.set]?.length ?? 3) ? r.icons.cfvo.map((c) => ({ ...c })) : defaultIconCfvo(ICON_SETS[r.icons.set]?.length ?? 3) });
+    else {
+      setV1(r.values[0] !== undefined ? String(r.values[0]) : "");
+      setV2(r.values[1] !== undefined ? String(r.values[1]) : "");
+      setPercent(!!r.percent);
+    }
+  };
+  const iconCount = ICON_SETS[icons.set]?.length ?? 3;
   return (
     <Modal
       title="Định dạng có điều kiện"
@@ -76,7 +127,7 @@ export function CondFormatDialog({ sheet, range, onClose, onApply }: { sheet: Sh
           <input className="tk-input" value={ref} onChange={(e) => setRef(e.target.value)} aria-invalid={!refOk} />
         </Field>
         <Field label="Quy tắc">
-          <select className="tk-select" value={kind} onChange={(e) => setKind(e.target.value as CfKind)}>
+          <select className="tk-select" aria-label="Quy tắc" value={kind} onChange={(e) => setKind(e.target.value as CfKind)}>
             {(Object.keys(CF_LABEL) as CfKind[]).filter((k) => k !== "raw").map((k) => (
               <option key={k} value={k}>{CF_LABEL[k]}</option>
             ))}
@@ -95,7 +146,9 @@ export function CondFormatDialog({ sheet, range, onClose, onApply }: { sheet: Sh
         {(kind === "top" || kind === "bottom") && (
           <label className="xs-check"><input type="checkbox" checked={percent} onChange={(e) => setPercent(e.target.checked)} /> Theo %</label>
         )}
-        {!kind.startsWith("scale") && (
+        {kind === "dataBar" && <DataBarFields bar={bar} onChange={setBar} />}
+        {kind === "iconSet" && <IconSetFields icons={icons} count={iconCount} onChange={setIcons} />}
+        {!visual && (
           <Field label="Định dạng">
             <select className="tk-select" value={preset} onChange={(e) => setPreset(Number(e.target.value))}>
               {FILL_PRESETS.map((p, i) => (
@@ -104,21 +157,146 @@ export function CondFormatDialog({ sheet, range, onClose, onApply }: { sheet: Sh
             </select>
           </Field>
         )}
-        <Button variant="primary" disabled={!canAdd} onClick={add}>Thêm quy tắc</Button>
+        <Button variant="primary" disabled={!canAdd} onClick={add}>{editing !== null ? "Cập nhật quy tắc" : "Thêm quy tắc"}</Button>
+        {editing !== null && <Button onClick={() => setEditing(null)}>Bỏ sửa</Button>}
       </div>
       <h3 className="xs-subhead">Quy tắc của trang tính ({rules.length})</h3>
       {!rules.length && <p className="xs-muted">Chưa có quy tắc nào.</p>}
       <ul className="xs-rulelist">
         {rules.map((r, i) => (
           <li key={i}>
+            {r.kind === "iconSet" && r.icons ? (
+              <span className="xs-swatchmini xs-iconrow" dangerouslySetInnerHTML={{ __html: (ICON_SETS[r.icons.set] ?? []).map((_, k) => iconSvg(r.icons!.set, k, 13)).join("") }} />
+            ) : r.kind === "dataBar" ? (
+              <span className="xs-swatchmini" style={{ background: r.bar?.gradient === false ? r.bar.color : `linear-gradient(90deg, ${r.bar?.color ?? "#638EC6"}, #fff)` }} />
+            ) : (
             <span className="xs-swatchmini" style={{ background: r.fill ?? (r.colors ? `linear-gradient(90deg, ${(r.colors.length ? r.colors : ["#F8696B", "#FFEB84", "#63BE7B"]).join(",")})` : r.kind.startsWith("scale") ? "linear-gradient(90deg,#F8696B,#FFEB84,#63BE7B)" : "transparent"), color: r.color }}>Aa</span>
+            )}
             <span>{cfRefLabel(r)}</span>
             {r.kind === "raw" && <span className="xs-muted"> — giữ nguyên, chưa hiển thị</span>}
-            <button type="button" className="tk-btn tk-btn-ghost" onClick={() => setRules(rules.filter((_, j) => j !== i))}>Xóa</button>
+            {r.kind !== "raw" && <button type="button" className="tk-btn tk-btn-ghost" onClick={() => startEdit(i)}>Sửa</button>}
+            <button type="button" className="tk-btn tk-btn-ghost" onClick={() => { setRules(rules.filter((_, j) => j !== i)); if (editing === i) setEditing(null); }}>Xóa</button>
           </li>
         ))}
       </ul>
     </Modal>
+  );
+}
+
+const CFVO_LABEL: Record<CfValue["type"], string> = {
+  autoMin: "Tự động",
+  autoMax: "Tự động",
+  min: "Giá trị nhỏ nhất",
+  max: "Giá trị lớn nhất",
+  num: "Số",
+  percent: "Phần trăm",
+  percentile: "Phân vị",
+  formula: "Công thức",
+};
+function CfvoField({ label, value, types, onChange }: { label: string; value: CfValue; types: CfValue["type"][]; onChange(v: CfValue): void }) {
+  const needsVal = ["num", "percent", "percentile", "formula"].includes(value.type);
+  return (
+    <Field label={label}>
+      <span className="xs-inline">
+        <select className="tk-select" aria-label={`${label}: kiểu`} value={value.type} onChange={(e) => onChange({ ...value, type: e.target.value as CfValue["type"], value: ["percent", "percentile"].includes(e.target.value) ? (value.value ?? 50) : value.value })}>
+          {types.map((t) => (
+            <option key={t} value={t}>{CFVO_LABEL[t]}</option>
+          ))}
+        </select>
+        {needsVal && (
+          <input
+            className="tk-input xs-num"
+            aria-label={`${label}: giá trị`}
+            value={value.value ?? ""}
+            onChange={(e) => {
+              const t = e.target.value;
+              const n = cfNumber(t);
+              onChange({ ...value, value: value.type === "formula" || n === null ? t : n });
+            }}
+          />
+        )}
+      </span>
+    </Field>
+  );
+}
+
+function DataBarFields({ bar, onChange }: { bar: CfDataBar; onChange(b: CfDataBar): void }) {
+  const set = (p: Partial<CfDataBar>) => onChange({ ...bar, ...p });
+  return (
+    <>
+      <Field label="Màu thanh">
+        <input type="color" className="tk-input" aria-label="Màu thanh" value={bar.color} onChange={(e) => set({ color: e.target.value.toUpperCase() })} />
+      </Field>
+      <Field label="Kiểu tô">
+        <select className="tk-select" aria-label="Kiểu tô" value={bar.gradient ? "g" : "s"} onChange={(e) => set({ gradient: e.target.value === "g" })}>
+          <option value="g">Chuyển màu</option>
+          <option value="s">Màu đặc</option>
+        </select>
+      </Field>
+      <label className="xs-check"><input type="checkbox" checked={!!bar.border} onChange={(e) => set({ border: e.target.checked || undefined })} /> Viền</label>
+      <label className="xs-check"><input type="checkbox" checked={!!bar.negColor} onChange={(e) => set({ negColor: e.target.checked ? "#FF0000" : undefined })} /> Màu riêng cho số âm</label>
+      {bar.negColor && (
+        <Field label="Màu số âm">
+          <input type="color" className="tk-input" aria-label="Màu số âm" value={bar.negColor} onChange={(e) => set({ negColor: e.target.value.toUpperCase() })} />
+        </Field>
+      )}
+      <Field label="Trục (số âm)">
+        <select className="tk-select" aria-label="Trục" value={bar.axis} onChange={(e) => set({ axis: e.target.value as CfDataBar["axis"] })}>
+          <option value="auto">Tự động</option>
+          <option value="middle">Giữa ô</option>
+          <option value="none">Không có trục</option>
+        </select>
+      </Field>
+      <CfvoField label="Nhỏ nhất" value={bar.min} types={["autoMin", "min", "num", "percent", "percentile", "formula"]} onChange={(min) => set({ min })} />
+      <CfvoField label="Lớn nhất" value={bar.max} types={["autoMax", "max", "num", "percent", "percentile", "formula"]} onChange={(max) => set({ max })} />
+      <label className="xs-check"><input type="checkbox" checked={!!bar.hideValue} onChange={(e) => set({ hideValue: e.target.checked || undefined })} /> Chỉ hiện thanh</label>
+    </>
+  );
+}
+
+function IconSetFields({ icons, count, onChange }: { icons: CfIconSet; count: number; onChange(i: CfIconSet): void }) {
+  // Mốc từ cao xuống thấp (mốc 0 là cận dưới, không hiện); "Đảo thứ tự" chỉ đổi biểu tượng.
+  const order = Array.from({ length: count }, (_, i) => count - 1 - i);
+  return (
+    <>
+      <Field label="Bộ biểu tượng">
+        <select
+          className="tk-select"
+          aria-label="Bộ biểu tượng"
+          value={icons.set}
+          onChange={(e) => {
+            const n = ICON_SETS[e.target.value]?.length ?? 3;
+            onChange({ ...icons, set: e.target.value, cfvo: n === icons.cfvo.length ? icons.cfvo : defaultIconCfvo(n) });
+          }}
+        >
+          {Object.keys(ICON_SET_LABEL).map((k) => (
+            <option key={k} value={k}>{ICON_SET_LABEL[k]}</option>
+          ))}
+        </select>
+      </Field>
+      <span className="xs-iconrow" aria-label="Xem trước bộ biểu tượng" dangerouslySetInnerHTML={{ __html: (ICON_SETS[icons.set] ?? []).map((_, k) => iconSvg(icons.set, k, 16)).join("") }} />
+      <label className="xs-check"><input type="checkbox" checked={!!icons.reverse} onChange={(e) => onChange({ ...icons, reverse: e.target.checked || undefined })} /> Đảo thứ tự</label>
+      <label className="xs-check"><input type="checkbox" checked={!!icons.hideValue} onChange={(e) => onChange({ ...icons, hideValue: e.target.checked || undefined })} /> Chỉ hiện biểu tượng</label>
+      <div className="xs-iconrules">
+        {order.slice(0, count - 1).map((idx) => {
+          const cv = icons.cfvo[idx];
+          if (!cv) return null;
+          return (
+            <div key={idx} className="xs-inline">
+              <span dangerouslySetInnerHTML={{ __html: iconSvg(icons.set, icons.reverse ? count - 1 - idx : idx, 16) }} />
+              <select className="tk-select" aria-label={`Biểu tượng ${idx + 1}: so sánh`} value={cv.gte === false ? ">" : ">="} onChange={(e) => onChange({ ...icons, cfvo: icons.cfvo.map((c, j) => (j === idx ? { ...c, gte: e.target.value === ">" ? false : undefined } : c)) })}>
+                <option value=">=">≥</option>
+                <option value=">">&gt;</option>
+              </select>
+              <CfvoField label={`Mốc ${idx + 1}`} value={cv} types={["percent", "num", "percentile", "formula"]} onChange={(v) => onChange({ ...icons, cfvo: icons.cfvo.map((c, j) => (j === idx ? v : c)) })} />
+            </div>
+          );
+        })}
+        <div className="xs-inline xs-muted">
+          <span dangerouslySetInnerHTML={{ __html: iconSvg(icons.set, icons.reverse ? count - 1 : 0, 16) }} /> các giá trị còn lại
+        </div>
+      </div>
+    </>
   );
 }
 

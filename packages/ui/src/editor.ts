@@ -56,6 +56,9 @@ export interface PdfSectionPayload {
   heightPt: number;
   marginLeftPt: number;
   marginRightPt: number;
+  /** Lề trên/dưới thật của thân (pt) — Main dành chỗ chú thích cuối trang phía trên lề dưới. */
+  marginTopPt?: number;
+  marginBottomPt?: number;
   headerPt: number;
   footerPt: number;
   titlePg: boolean;
@@ -64,6 +67,12 @@ export interface PdfSectionPayload {
   start?: "nextPage" | "evenPage" | "oddPage";
   header: { default?: string; first?: string; even?: string };
   footer: { default?: string; first?: string; even?: string };
+  /** Chú thích cuối trang: tham chiếu trong `html` là liên kết `https://taki.invalid/fn/<id>`. */
+  /** Chú thích cuối trang: `html` là nội dung đầy đủ (nhãn `sup.tk-fnlabel`), `custom` = dấu tùy chỉnh. */
+  footnotes?: { id: string; label: string; paras: string[]; html?: string; custom?: boolean }[];
+  /** numRestart eachPage: số chú thích bắt đầu lại từ 1 trên mỗi trang (định dạng footnoteFmt). */
+  footnoteRestartPage?: boolean;
+  footnoteFmt?: string;
 }
 
 /** Handle mà shell dùng để điều khiển trình biên tập. */

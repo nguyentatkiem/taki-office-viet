@@ -1,6 +1,6 @@
 /**
  * Mở tệp định dạng cũ/ODF/có macro thành bản sao OOXML (spec §2): tệp gốc không bao giờ bị ghi.
- * - Bộ chuyển có sẵn (@taki/legacy-import) chạy trong worker_threads (giới hạn bộ nhớ + thời gian).
+ * - Bộ chuyển có sẵn (@taki/legacy-import) chạy trong tiến trình tiện ích riêng (utilityProcess: giới hạn heap, RSS, thời gian).
  * - Tùy chọn: LibreOffice trên máy người dùng (chất lượng cao hơn cho DOC/PPT/RTF) — không bao giờ bắt buộc.
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -9,11 +9,15 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { TakiError } from "@taki/core";
-import { convertLegacy, FIDELITY, legacyKindFromName, runIsolated, TARGET_OF, type ConversionResult, type LegacyKind } from "@taki/legacy-import";
+import { convertLegacy, FIDELITY, legacyKindFromName, TARGET_OF, type ConversionResult, type LegacyKind } from "@taki/legacy-import";
+import type { LegacyReply } from "./legacy-worker";
+import { startUtility } from "./utility-host";
 import { sniff } from "@taki/zip-gate";
 
 export const LEGACY_TIMEOUT_MS = 120_000;
 const WORKER_HEAP_MB = 2048;
+/** Trần bộ nhớ thường trú của tiến trình chuyển đổi (gồm cả ArrayBuffer ngoài heap V8). */
+const WORKER_RSS_MB = 3072;
 const LO_MAX_OUTPUT = 512 * 1024 * 1024;
 
 /** Thông tin chuyển đổi gửi kèm tài liệu đã mở (hiển thị dải thông báo). */
@@ -34,11 +38,27 @@ function workerFile(): string | null {
   return existsSync(f) ? f : null;
 }
 
-/** Chuyển trong worker (giới hạn heap/thời gian); khi chạy test/dev chưa bundle thì chạy trực tiếp. */
-export async function runBuiltin(bytes: Uint8Array, name: string, timeoutMs = LEGACY_TIMEOUT_MS): Promise<ConversionResult> {
+/**
+ * Chuyển trong tiến trình tiện ích riêng (giới hạn heap/RSS/thời gian); khi chạy test/dev chưa bundle thì chạy trực tiếp.
+ * `password`: mật khẩu mở tệp do người dùng nhập (chỉ dùng cho lần chuyển này, không lưu).
+ */
+export async function runBuiltin(bytes: Uint8Array, name: string, timeoutMs = LEGACY_TIMEOUT_MS, password?: string): Promise<ConversionResult> {
   const wf = workerFile();
-  if (!wf) return convertLegacy(bytes, name);
-  return runIsolated(wf, bytes, name, { timeoutMs, heapMb: WORKER_HEAP_MB });
+  if (!wf) return convertLegacy(bytes, name, { password });
+  const rpc = startUtility(wf, {
+    name: "TAKI chuyển tệp cũ",
+    heapMb: WORKER_HEAP_MB,
+    rssMb: WORKER_RSS_MB,
+    opTimeoutMs: timeoutMs,
+    errors: { timeout: "legacy.timeout", tooLarge: "legacy.tooLarge", died: "legacy.corrupt" },
+  });
+  try {
+    const r = await rpc.call<LegacyReply>({ bytes, name, password });
+    if (!r.ok) throw new TakiError(r.code, r.detail);
+    return { ...r.value, bytes: new Uint8Array(r.value.bytes) };
+  } finally {
+    rpc.close();
+  }
 }
 
 // ---------- LibreOffice (tùy chọn) ----------

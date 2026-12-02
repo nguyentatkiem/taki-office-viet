@@ -204,15 +204,17 @@ describe("PDF/In: chú thích và đánh số danh sách theo Word", () => {
   it("in nội dung chú thích cuối trang và cuối tài liệu; danh sách nhiều cấp 1. / a) / i.", async () => {
     m = await mount(handDocx());
     const pdf = await m.ref.current.exportAs("pdf");
-    const secs = pdf.pdfOptions.sections as { html: string }[];
+    const secs = pdf.pdfOptions.sections as { html: string; footnotes?: { label: string; paras: string[] }[] }[];
     const all = secs.map((x) => x.html).join("\n");
-    // Nội dung chú thích (footnotes.xml / endnotes.xml) có trong bản in.
-    expect(all).toContain("Nội dung footnote hư cấu.");
+    // Chú thích cuối trang: gửi kèm section để Main in ở chân trang chứa tham chiếu (tham chiếu là liên kết đánh dấu).
+    const fns = secs.flatMap((x) => x.footnotes ?? []);
+    expect(fns.map((n) => n.paras.join(" ")).join(" ")).toContain("Nội dung footnote hư cấu.");
+    expect(fns[0].label).toBe("1");
+    expect(all).toMatch(/href="https:\/\/taki\.invalid\/fn\/\d+"><sup class="dx-noteref" data-fn="\d+">1<\/sup>/);
     expect(all).toContain("Nội dung endnote hư cấu.");
     // Chú thích cuối tài liệu ở section cuối; đánh số i (mặc định của Word).
     expect(secs[secs.length - 1].html).toContain("Nội dung endnote hư cấu.");
     expect(all).toMatch(/class="dx-noteref" data-note="en:1" data-n="i"/);
-    expect(all).toMatch(/class="dx-noteref" data-note="fn:1" data-n="1"/);
     // Dấu danh sách theo numbering.xml.
     const markers = [...all.matchAll(/list-style-type:'([^']*)'/g)].map((x) => x[1].trim());
     expect(markers.slice(0, 5)).toEqual(["1.", "a)", "i.", "2.", "a)"]);

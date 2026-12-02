@@ -121,7 +121,7 @@ Khi hồ sơ bị khóa (`profile.locked`) hoặc `VN-04` bị tắt, đồng b�
 Mảng ID năng lực, ví dụ `["VN-06", "PDF-05"]`. Danh sách ID và tên xem bằng lệnh `taki-office capabilities` hoặc trong Cài đặt → Năng lực bản build. Năng lực bị tắt vẫn hiện nút, nhưng nút bị tắt kèm lý do “Tổ chức của bạn đã tắt chức năng này.”. Hiện ứng dụng áp dụng việc tắt cho:
 
 - công cụ: `VN-04` (Hồ sơ và điền mẫu), `VN-05` (Công cụ tiếng Việt), `VN-06` (Đối soát);
-- Trợ lý AI: `AG-04`, `AG-05`;
+- Trợ lý AI: `AG-04`, `AG-05`, `AG-07` (AI hàng loạt);
 - Word: `DOC-07` (So sánh), `DOC-08` (Mục lục, trộn thư), `VN-08` (Chính tả);
 - Excel: `XLS-07` (Biểu đồ);
 - PDF: `PDF-05` (OCR, chuyển sang Word), `PDF-06` (Che dữ liệu, chữ ký ảnh).
@@ -131,6 +131,7 @@ Các ID sau được chặn cả ở **tiến trình chính** (gọi thẳng IPC
 | ID | Chặn ở tiến trình chính |
 | --- | --- |
 | `AG-04`, `AG-05` | Gửi AI, thử kết nối, tải mô hình, lưu khóa, bật AI trong cài đặt |
+| `AG-07` | Mở lượt và mọi yêu cầu thuộc một lượt AI hàng loạt (`aiBatchOrgDisabled`); yêu cầu không gắn nhãn lượt nhưng dồn dập quá 12 yêu cầu/phút cũng bị coi là hàng loạt và bị chặn. AI từng đoạn vẫn theo `ai`/`AG-04/05` |
 | `AG-03` | Đăng ký MCP với Claude Code/Codex |
 | `TPL-01` | Tải, xem trước, cài danh mục mẫu trực tuyến |
 | `SYNC-01` | Mọi thao tác đồng bộ |
@@ -227,11 +228,22 @@ Lệnh đọc tệp ở vị trí hệ thống. Thêm `--file <đường dẫn>`
 ELECTRON_RUN_AS_NODE=1 "<đường dẫn ứng dụng>" "<thư mục cài đặt>/resources/cli/taki-office.mjs" policy show
 ```
 
-## 6. Giới hạn hiện tại
+## 6. Mạng: proxy công ty và chống DNS rebinding
+
+Kho mẫu trực tuyến (TPL-01) và Trợ lý AI (AG-04) tải dữ liệu từ **tiến trình chính** qua một lớp tải riêng:
+
+- **Proxy:** ứng dụng hỏi cấu hình proxy của hệ điều hành (kể cả tệp PAC) qua Electron; nếu không có, dùng biến môi trường `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` và `NO_PROXY` (hỗ trợ `*`, tên miền — khớp cả tên miền con, `.tên-miền`, `máy:cổng`, `[IPv6]:cổng`, dải CIDR như `10.0.0.0/8`). Chỉ hỗ trợ proxy HTTP (dùng đường hầm `CONNECT`); mục `SOCKS`/`HTTPS` trong PAC được bỏ qua để thử mục kế tiếp, nhưng nếu **chỉ** có proxy không hỗ trợ (kể cả `HTTPS_PROXY=socks5://…`) thì ứng dụng **báo lỗi** (`netProxyUnsupported`) chứ không tự đi thẳng ra ngoài. Khi PAC liệt kê nhiều proxy, ứng dụng chỉ chuyển sang mục kế tiếp nếu lỗi xảy ra **trước khi gửi** byte nào của yêu cầu (không gửi lặp nội dung tài liệu); lỗi chứng chỉ TLS không bao giờ chuyển mục. Proxy cần đăng nhập (407) **chưa** hỗ trợ — hãy cho phép các máy chủ AI/kho mẫu đi thẳng hoặc không cần đăng nhập. Máy trong mạng nội bộ và loopback không bao giờ đi qua proxy.
+- **TLS:** kết nối TLS đi thẳng từ ứng dụng tới máy chủ đích (proxy chỉ thấy `máy:cổng`). Ứng dụng dùng bộ chứng chỉ gốc đi kèm Node, **không** dùng kho chứng chỉ của hệ điều hành. Nếu proxy của công ty giải mã TLS (TLS inspection), hãy đặt biến môi trường hệ thống `NODE_EXTRA_CA_CERTS` trỏ tới tệp PEM chứa CA gốc của công ty — chưa kiểm thử trên Windows/macOS.
+- **Chống DNS rebinding cho kho mẫu:** tên máy được phân giải **một lần**; nếu danh mục ở máy công cộng mà tên phân giải ra địa chỉ nội bộ (loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10, IPv6 ULA/link-local/site-local/multicast, IPv4 ánh xạ hoặc nhúng trong NAT64 `64:ff9b::/96`, 6to4 `2002::/16`, ISATAP, Teredo `2001::/32`, `::/96`), ứng dụng từ chối (`catalogPrivateAddress` / `catalogRedirectPrivate`) và kết nối tới đúng địa chỉ đã kiểm. Danh mục đặt trên máy nội bộ (địa chỉ nội bộ ngay trong URL) vẫn dùng được. Qua proxy, tên do proxy phân giải: ứng dụng vẫn phân giải thử tại chỗ và từ chối nếu ra địa chỉ nội bộ; với DNS chia tách (không phân giải được tại chỗ) thì để proxy quyết định.
+- Trợ lý AI cho phép máy chủ nội bộ (Ollama, LLM nội bộ) — giới hạn đích dùng `ai.allowedOrigins`. Tên máy có nhiều địa chỉ: mọi địa chỉ đều được kiểm, kết nối thử lần lượt (IPv4/IPv6). Phản hồi AI quá 4 MB bị từ chối.
+- **Giới hạn tốc độ AI ở tiến trình chính** (không phụ thuộc giao diện): tối đa 120 yêu cầu và 1.000.000 ký tự mỗi phút cho mọi yêu cầu AI; vượt thì yêu cầu bị hoãn (`aiLocalRateLimited`, kèm thời gian chờ). Mỗi lượt AI hàng loạt phải được **mở** ở tiến trình chính với số mục, số ký tự và máy chủ người dùng đã đồng ý; mọi yêu cầu của lượt mang mã lượt, phải tới đúng máy chủ đó, mỗi mục gửi tối đa 5 lần và tổng ký tự (tính cả thử lại) không quá 600.000.
+
+## 7. Giới hạn hiện tại
 
 - Chính sách chỉ đọc lúc khởi động. Không có cơ chế đẩy thay đổi khi ứng dụng đang chạy.
 - **Dữ liệu người dùng không phải ranh giới bảo mật.** Các tệp trong thư mục dữ liệu ứng dụng của người dùng (ví dụ `kv/profiles.json`) do chính người dùng sở hữu; họ sửa trực tiếp được bằng trình soạn thảo khác. Chính sách chặn các đường sửa **trong ứng dụng** (giao diện, IPC, đồng bộ), không chặn được người dùng sửa tệp của chính họ. Chính sách là công cụ quản trị cấu hình, không thay cho phân quyền của hệ điều hành.
 - **Electron fuses** của bản cài đặt: tắt `NODE_OPTIONS` và tham số `--inspect`, chỉ nạp ứng dụng từ `app.asar` — để không chèn được mã vào tiến trình đang áp chính sách. `RunAsNode` **vẫn bật** vì CLI/MCP đi kèm chạy bằng `ELECTRON_RUN_AS_NODE=1`; chế độ này chạy một tiến trình Node riêng với quyền của người dùng, không chạm được vào ứng dụng đang chạy. Chưa bật kiểm tra toàn vẹn `app.asar`.
+- Proxy cần xác thực (407), proxy SOCKS và kho chứng chỉ hệ điều hành chưa hỗ trợ (xem mục 6).
 - CLI và máy chủ MCP **chưa** áp `features.disabled` cho các lệnh của chúng. Lệnh `capabilities` vẫn liệt kê trạng thái của bản build.
 - Chưa có nhật ký kiểm toán tập trung, và chưa phân quyền theo từng người dùng. Các chức năng này cần máy chủ, nằm ngoài phạm vi P2 hiện tại.
 - Chưa kiểm thử trên máy Windows hoặc macOS được quản lý thật. Đường dẫn và quyền ở trên lấy theo tài liệu của từng hệ điều hành.

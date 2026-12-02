@@ -43,3 +43,91 @@ export function applyRange(view: EditorView, r: AiRange, text: string): boolean 
   view.focus();
   return true;
 }
+
+/** AG-07: một mục hàng loạt = một khối dòng liền mạch (ngăn bằng dòng trống) trong vùng chọn hoặc cả tệp. */
+export interface AiBlock extends AiRange {
+  id: string;
+}
+
+/**
+ * Tách khối để chạy AI hàng loạt. Khối mã rào (```/~~~) bị bỏ qua — không gửi mã cho lệnh văn bản.
+ * Khối chỉ cắt theo dòng trống; vùng chọn được mở rộng tới trọn khối.
+ */
+export function captureBlocks(view: EditorView, opts: { skipFences?: boolean; skipHtmlRaw?: boolean } = {}): { blocks: AiBlock[]; whole: boolean } {
+  const st = view.state;
+  const sel = st.selection.main;
+  const whole = sel.empty;
+  const lo = whole ? 0 : st.doc.lineAt(sel.from).number;
+  let hi = whole ? st.doc.lines + 1 : st.doc.lineAt(sel.to).number;
+  // Vùng chọn kết thúc ở ĐẦU dòng (chọn cả đoạn bằng Shift+↓): dòng đó không thuộc vùng chọn.
+  if (!whole && sel.to > sel.from && st.doc.lineAt(sel.to).from === sel.to && hi > lo) hi--;
+  const blocks: AiBlock[] = [];
+  let start = -1;
+  // Rào mã Markdown (CommonMark): đóng bằng CÙNG ký tự, dài ≥ rào mở, sau đó chỉ khoảng trắng.
+  let fence: { ch: string; len: number } | null = null;
+  // HTML: không gửi script/style/chú thích (thường chứa mã, khóa, ghi chú nội bộ).
+  let raw: RegExp | null = null;
+  const flush = (endLine: number) => {
+    if (start < 0) return;
+    const a = st.doc.line(start);
+    const b = st.doc.line(endLine);
+    if (b.number >= lo && a.number <= hi) {
+      const text = st.sliceDoc(a.from, b.to);
+      if (text.trim()) blocks.push({ id: `l${a.number}`, from: a.from, to: b.to, text, label: a.number === b.number ? `Dòng ${a.number}` : `Dòng ${a.number}–${b.number}` });
+    }
+    start = -1;
+  };
+  for (let n = 1; n <= st.doc.lines; n++) {
+    const line = st.doc.line(n).text;
+    if (opts.skipFences) {
+      if (fence) {
+        flush(n - 1);
+        const c = /^ {0,3}(`+|~+)\s*$/.exec(line);
+        if (c && c[1][0] === fence.ch && c[1].length >= fence.len) fence = null;
+        continue;
+      }
+      const m = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      if (m) {
+        flush(n - 1);
+        fence = { ch: m[1][0], len: m[1].length };
+        continue;
+      }
+    }
+    if (opts.skipHtmlRaw) {
+      if (raw) {
+        flush(n - 1);
+        if (raw.test(line)) raw = null;
+        continue;
+      }
+      const open = /<(script|style)\b|<!--/i.exec(line);
+      if (open) {
+        flush(n - 1);
+        const rest = line.slice(open.index);
+        const close = open[1] ? new RegExp(`</${open[1]}\\s*>`, "i") : /-->/;
+        if (!close.test(rest.slice(open[0].length))) raw = close;
+        continue;
+      }
+    }
+    if (!line.trim()) flush(n - 1);
+    else if (start < 0) start = n;
+  }
+  flush(st.doc.lines);
+  return { blocks, whole };
+}
+
+/** Áp các khối đã chấp nhận trong MỘT giao dịch (một bước hoàn tác); khối đã đổi trong lúc chờ bị bỏ qua. */
+export function applyBlocks(view: EditorView, blocks: AiBlock[], accepted: { id: string; text: string }[]): { skipped: number } {
+  const byId = new Map(blocks.map((b) => [b.id, b]));
+  const changes: { from: number; to: number; insert: string }[] = [];
+  let skipped = 0;
+  for (const a of accepted) {
+    const b = byId.get(a.id);
+    if (!b || rangeIsStale(view, b)) {
+      skipped++;
+      continue;
+    }
+    changes.push({ from: b.from, to: b.to, insert: a.text });
+  }
+  if (changes.length) view.dispatch({ changes, userEvent: "input.ai", scrollIntoView: true });
+  return { skipped };
+}

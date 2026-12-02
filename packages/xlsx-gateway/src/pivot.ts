@@ -6,6 +6,7 @@
  * trường “Giá trị” (nhiều trường giá trị) đặt ở cột. Ô kết quả cũng được ghi vào trang tính, nên trình đọc không
  * làm mới vẫn thấy số; tệp đặt refreshOnLoad để Excel tính lại khi mở.
  */
+import { evalCalc, parseCalcFormula, calcToString, type CalcNode } from "./pivot-calc";
 import JSZip from "jszip";
 import { addOverride, attrOf, nextRid, parseRels, parseSourceRef, relsPath, relsXml, resolvePath, sheetPathsOf, xmlEsc, type Rel } from "./charts";
 import { dateToSerial, formatValue } from "./format";
@@ -14,10 +15,36 @@ import { a1, key, quoteSheet, rangeA1, type CellModel, type CellStyle, type Cell
 export type PivotAgg = "sum" | "count" | "average" | "min" | "max";
 export type PivotDateGroup = "years" | "quarters" | "months";
 
+/** Hiển thị giá trị dạng (showDataAs của Excel). */
+export type PivotShowAsType = "percentOfTotal" | "percentOfRow" | "percentOfCol" | "difference" | "percentDiff" | "runTotal";
+export interface PivotShowAs {
+  type: PivotShowAsType;
+  /** Trường gốc (chỉ số cột nguồn) — với chênh lệch / cộng dồn; phải nằm ở Hàng hoặc Cột. */
+  baseField?: number;
+  /** Mục gốc (chênh lệch): "prev" | "next" | khóa mục. */
+  baseItem?: string;
+}
+export const PIVOT_SHOWAS_LABEL: Record<PivotShowAsType, string> = {
+  percentOfTotal: "% của tổng chung",
+  percentOfRow: "% của tổng hàng",
+  percentOfCol: "% của tổng cột",
+  difference: "Chênh lệch so với",
+  percentDiff: "% chênh lệch so với",
+  runTotal: "Cộng dồn theo",
+};
+/** Trường tính toán: công thức trên tên trường nguồn (vd. Tiền/SL). */
+export interface PivotCalcField {
+  name: string;
+  formula: string;
+}
+
 export interface PivotValueField {
-  /** Chỉ số cột trong vùng nguồn (0 = cột đầu). */
+  /** Chỉ số cột trong vùng nguồn (0 = cột đầu). Bỏ qua khi `calc` có giá trị. */
   field: number;
+  /** Trường tính toán (chỉ số trong PivotModel.calcFields) — luôn tổng hợp kiểu Tổng, như Excel. */
+  calc?: number;
   agg: PivotAgg;
+  showAs?: PivotShowAs;
   /** Tên hiển thị (mặc định “Tổng <cột>”). */
   name?: string;
   numFmt?: string;
@@ -59,6 +86,7 @@ export interface PivotModel {
   grandCols: boolean;
   sort: PivotSort;
   dateGroups?: Record<number, PivotDateGroup>;
+  calcFields?: PivotCalcField[];
   /** Tự làm mới khi ô nguồn đổi. */
   autoRefresh?: boolean;
   /** Vùng đã vẽ trên sheet chứa (kể cả bộ lọc). */
@@ -94,7 +122,8 @@ export function clonePivot(p: PivotModel): PivotModel {
     anchor: { ...p.anchor },
     rows: [...p.rows],
     cols: [...p.cols],
-    values: p.values.map((v) => ({ ...v })),
+    values: p.values.map((v) => ({ ...v, ...(v.showAs ? { showAs: { ...v.showAs } } : {}) })),
+    calcFields: p.calcFields?.map((c) => ({ ...c })),
     filters: p.filters.map((f) => ({ ...f, include: f.include ? [...f.include] : null, exclude: f.exclude ? [...f.exclude] : undefined })),
     sort: { ...p.sort },
     dateGroups: p.dateGroups ? { ...p.dateGroups } : undefined,
@@ -150,7 +179,9 @@ export type PivotError =
   | "groupNotDate"
   | "resultTooLarge"
   | "filterEmpty"
-  | "overSource";
+  | "overSource"
+  | "calcInvalid"
+  | "showAsBase";
 
 export const PIVOT_ERROR_TEXT: Record<PivotError, string> = {
   sourceInvalid: "Vùng nguồn không hợp lệ",
@@ -165,6 +196,8 @@ export const PIVOT_ERROR_TEXT: Record<PivotError, string> = {
   resultTooLarge: "Kết quả PivotTable quá lớn — hãy bớt trường ở Hàng/Cột hoặc dùng Bộ lọc",
   filterEmpty: "Bộ lọc đang ẩn mọi mục — chọn ít nhất một mục",
   overSource: "Không đặt PivotTable chồng lên vùng nguồn của nó",
+  calcInvalid: "Công thức trường tính toán không hợp lệ",
+  showAsBase: "Chênh lệch / cộng dồn cần trường gốc nằm ở Hàng hoặc Cột",
 };
 
 export function readPivotSource(model: WorkbookModel, source: string, defaultSheet: string): { ok: true; src: PivotSource } | { ok: false; error: PivotError; detail?: string } {
@@ -351,12 +384,14 @@ function finalize(a: Acc | undefined, agg: PivotAgg): { v: CellValue; t: CellMod
 
 export function valueCaption(p: PivotModel, vi: number, headers: string[]): string {
   const vf = p.values[vi];
-  return vf.name?.trim() || `${PIVOT_AGG_LABEL[vf.agg]} ${headers[vf.field] ?? ""}`.trim();
+  if (vf.name?.trim()) return vf.name.trim();
+  if (vf.calc !== undefined) return `Tổng ${p.calcFields?.[vf.calc]?.name ?? ""}`.trim();
+  return `${PIVOT_AGG_LABEL[vf.agg]} ${headers[vf.field] ?? ""}`.trim();
 }
 
 /** Tên trường giá trị: duy nhất, không trùng tên cột nguồn (Excel yêu cầu). */
 export function valueNames(p: PivotModel, headers: string[]): string[] {
-  const taken = new Set(headers.map((h) => h.toLocaleLowerCase("vi")));
+  const taken = new Set([...headers, ...(p.calcFields ?? []).map((c) => c.name)].map((h) => h.toLocaleLowerCase("vi")));
   return p.values.map((_, i) => {
     let n = valueCaption(p, i, headers);
     while (taken.has(n.toLocaleLowerCase("vi"))) n += " ";
@@ -426,10 +461,30 @@ export function validatePivot(p: PivotModel, src: PivotSource): PivotError | nul
   if (!p.values.length) return "noValues";
   const n = src.headers.length;
   const axis = [...p.rows, ...p.cols, ...p.filters.map((f) => f.field)];
-  if ([...axis, ...p.values.map((v) => v.field)].some((f) => f < 0 || f >= n)) return "fieldOutOfRange";
+  if ([...axis, ...p.values.filter((v) => v.calc === undefined).map((v) => v.field)].some((f) => f < 0 || f >= n)) return "fieldOutOfRange";
+  if (calcProblem(p, src.headers)) return "calcInvalid";
+  for (const v of p.values) {
+    if (v.calc !== undefined && !p.calcFields?.[v.calc]) return "calcInvalid";
+    const t = v.showAs?.type;
+    if ((t === "difference" || t === "percentDiff" || t === "runTotal") && (v.showAs!.baseField === undefined || ![...p.rows, ...p.cols].includes(v.showAs!.baseField))) return "showAsBase";
+  }
   if (new Set(axis).size !== axis.length) return "fieldTwice";
   for (const f of p.filters) if ((f.include && f.include.length === 0) || (f.exclude && f.exclude.length && fieldItems(src, f.field, p.dateGroups?.[f.field]).every((it) => f.exclude!.includes(it.key)))) return "filterEmpty";
   for (const [f, g] of Object.entries(p.dateGroups ?? {})) if (g && axis.includes(Number(f)) && !fieldIsAllDates(src, Number(f))) return "groupNotDate";
+  return null;
+}
+
+/** Lỗi đầu tiên của các trường tính toán (tên trùng/trống, công thức sai); null nếu ổn. */
+export function calcProblem(p: PivotModel, headers: string[]): string | null {
+  const names = new Set(headers.map((h) => h.normalize("NFC").trim().toLocaleLowerCase("vi")));
+  for (const c of p.calcFields ?? []) {
+    const k = c.name.normalize("NFC").trim().toLocaleLowerCase("vi");
+    if (!k) return "Trường tính toán cần tên";
+    if (names.has(k)) return `Tên “${c.name}” trùng tên trường khác`;
+    names.add(k);
+    const r = parseCalcFormula(c.formula, headers);
+    if (!r.ok) return `${c.name}: ${r.error}`;
+  }
   return null;
 }
 
@@ -472,7 +527,20 @@ export function computePivot(model: WorkbookModel, p: PivotModel, defaultSheet: 
       n = c;
     }
   };
-  const numericValueFields = [...new Set(p.values.filter((v) => v.agg !== "count").map((v) => v.field))];
+  const numericValueFields = [...new Set(p.values.filter((v) => v.agg !== "count" && v.calc === undefined).map((v) => v.field))];
+  // Trường tính toán: tổng của các trường được tham chiếu, theo từng nhóm.
+  const calcNodes: (CalcNode | null)[] = (p.calcFields ?? []).map((c) => {
+    const r = parseCalcFormula(c.formula, src.headers);
+    return r.ok ? r.node : null;
+  });
+  const calcRefs = new Map<number, number[]>();
+  (p.calcFields ?? []).forEach((c, i) => {
+    const r = parseCalcFormula(c.formula, src.headers);
+    if (r.ok) calcRefs.set(i, r.refs);
+  });
+  const refFields = [...new Set(p.values.flatMap((v) => (v.calc !== undefined ? calcRefs.get(v.calc) ?? [] : [])))];
+  const anyCalc = p.values.some((v) => v.calc !== undefined);
+  const PRESENT: Pv = { v: 1, t: "n" };
   for (const rec of records) {
     const rk = p.rows.map((f) => itemOf(rec[f], group(f)).key);
     const ck = p.cols.map((f) => itemOf(rec[f], group(f)).key);
@@ -484,7 +552,23 @@ export function computePivot(model: WorkbookModel, p: PivotModel, defaultSheet: 
     for (let j = 0; j < C; j++) cp.push(cp[j] + "\u0001" + ck[j]);
     // Chữ trông như số trong trường giá trị cộng/trung bình/nhỏ/lớn: Excel bỏ qua → đếm (mỗi ô một lần) để cảnh báo.
     for (const f of numericValueFields) if (rec[f].t === "s" && NUMERIC_TEXT.test(String(rec[f].v))) warn.textNumbers++;
+    if (anyCalc)
+      for (let i = 0; i <= R; i++)
+        for (let j = 0; j <= C; j++) {
+          const base = `${rp[i]}\u0002${cp[j]}\u0002`;
+          for (const f of refFields) {
+            const k = `${base}r${f}`;
+            let a = acc.get(k);
+            if (!a) acc.set(k, (a = newAcc()));
+            addTo(a, rec[f]);
+          }
+          const kn = `${base}n`;
+          let an = acc.get(kn);
+          if (!an) acc.set(kn, (an = newAcc()));
+          addTo(an, PRESENT);
+        }
     for (let vi = 0; vi < V; vi++) {
+      if (p.values[vi].calc !== undefined) continue;
       const pv = rec[p.values[vi].field];
       for (let i = 0; i <= R; i++)
         for (let j = 0; j <= C; j++) {
@@ -496,10 +580,88 @@ export function computePivot(model: WorkbookModel, p: PivotModel, defaultSheet: 
     }
   }
   const pathKey = (path: string[]) => path.reduce((s, k) => s + "\u0001" + k, "");
-  const valueAt = (rpath: string[], cpath: string[], vi: number) => finalize(acc.get(`${pathKey(rpath)}\u0002${pathKey(cpath)}\u0002${vi}`), p.values[vi].agg);
-  const sortNum = (rpath: string[]) => {
-    const x = valueAt(rpath, [], 0).v;
-    return typeof x === "number" ? x : -Infinity;
+  const rawAt = (rpath: string[], cpath: string[], vi: number): { v: CellValue; t: CellModel["t"] } => {
+    const base = `${pathKey(rpath)}\u0002${pathKey(cpath)}\u0002`;
+    const vf = p.values[vi];
+    if (vf.calc === undefined) return finalize(acc.get(`${base}${vi}`), vf.agg);
+    // Nhóm không có bản ghi → ô trống; tham chiếu không có số → 0 (như Excel).
+    if (!acc.get(`${base}n`)) return { v: null, t: "s" };
+    const node = calcNodes[vf.calc];
+    if (!node) return { v: "#NAME?", t: "e" };
+    const sumOf = (f: number) => {
+      const a = acc.get(`${base}r${f}`);
+      if (!a || !a.num) return 0;
+      return Math.abs(a.sum) < a.abs * 1e-12 ? 0 : a.sum;
+    };
+    const r = evalCalc(node, sumOf);
+    return typeof r === "number" ? { v: tidy(r), t: "n" } : { v: r, t: "e" };
+  };
+  const BLANK = { v: null as CellValue, t: "s" as CellModel["t"] };
+  const numAt = (rpath: string[], cpath: string[], vi: number): number | null => {
+    const x = rawAt(rpath, cpath, vi).v;
+    return typeof x === "number" ? x : null;
+  };
+  /** Giá trị hiển thị (showDataAs): % tổng / hàng / cột, chênh lệch, % chênh lệch, cộng dồn — như Excel. */
+  const valueAt = (rpath: string[], cpath: string[], vi: number): { v: CellValue; t: CellModel["t"] } => {
+    const x = rawAt(rpath, cpath, vi);
+    const sa = p.values[vi].showAs;
+    if (!sa || x.t === "e") return x;
+    const xv = typeof x.v === "number" ? x.v : null;
+    const ratio = (a: number | null, b: number | null) => (a === null ? BLANK : b === null || b === 0 ? { v: "#DIV/0!", t: "e" as const } : { v: tidy(a / b), t: "n" as const });
+    switch (sa.type) {
+      case "percentOfTotal":
+        return ratio(xv, numAt([], [], vi));
+      case "percentOfRow":
+        return ratio(xv, numAt(rpath, [], vi));
+      case "percentOfCol":
+        return ratio(xv, numAt([], cpath, vi));
+    }
+    const bf = sa.baseField!;
+    const inRows = p.rows.indexOf(bf);
+    const L = inRows >= 0 ? inRows : p.cols.indexOf(bf);
+    const path = inRows >= 0 ? rpath : cpath;
+    // Dòng tổng phụ phía trên trường gốc / tổng chung: Excel để trống.
+    if (L < 0 || path.length <= L) return BLANK;
+    // Thứ tự HIỂN THỊ (đã sắp theo nhãn/giá trị) của các mục cùng cha — cộng dồn, mục trước/sau đi theo thứ tự này như Excel.
+    let order = (items.get(bf) ?? []).map((it) => it.key);
+    if (inRows >= 0) order = displayOrder(L, path.slice(0, L)) ?? order;
+    const idx = order.indexOf(path[L]);
+    const at = (k: string) => {
+      const np = [...path];
+      np[L] = k;
+      return inRows >= 0 ? numAt(np, cpath, vi) : numAt(rpath, np, vi);
+    };
+    if (sa.type === "runTotal") {
+      let sum = 0;
+      let any = false;
+      for (let i = 0; i <= idx; i++) {
+        const y = at(order[i]);
+        if (y !== null) {
+          sum += y;
+          any = true;
+        }
+      }
+      return any ? { v: tidy(sum), t: "n" } : BLANK;
+    }
+    const baseKey = sa.baseItem === "prev" ? order[idx - 1] : sa.baseItem === "next" ? order[idx + 1] : sa.baseItem;
+    // Chính mục gốc, hoặc không có mục trước/sau: để trống như Excel.
+    if (baseKey === undefined || baseKey === path[L] || !order.includes(baseKey)) return BLANK;
+    const b = at(baseKey);
+    if (sa.type === "difference") return xv === null && b === null ? BLANK : { v: tidy((xv ?? 0) - (b ?? 0)), t: "n" };
+    if (xv === null) return BLANK;
+    return b === null || b === 0 ? { v: "#NULL!", t: "e" } : { v: tidy((xv - b) / b), t: "n" };
+  };
+  // Sắp theo giá trị gốc của trường Giá trị đầu (không theo dạng hiển thị — tránh vòng lặp với cộng dồn/chênh lệch).
+  const sortNum = (rpath: string[]) => numAt(rpath, [], 0) ?? -Infinity;
+  const orderCache = new Map<string, string[] | null>();
+  const displayOrder = (depth: number, prefix: string[]): string[] | null => {
+    const ck = depth + "\u0001" + prefix.join("\u0001");
+    if (orderCache.has(ck)) return orderCache.get(ck)!;
+    let n: Node | undefined = rowRoot;
+    for (const k of prefix) n = n?.children.get(k);
+    const out = n ? sortedChildren(n, depth, prefix).map((c) => c.key) : null;
+    orderCache.set(ck, out);
+    return out;
   };
 
   // Dòng hàng.
@@ -552,6 +714,7 @@ export function computePivot(model: WorkbookModel, p: PivotModel, defaultSheet: 
   }
 
   const names = valueNames(p, src.headers);
+
   const levels = C + (V > 1 ? 1 : 0);
   const headerRows = levels === 0 ? 1 : levels + 1;
   const RL = R;
@@ -647,6 +810,9 @@ export function computePivot(model: WorkbookModel, p: PivotModel, defaultSheet: 
 }
 
 function defaultNumFmt(src: PivotSource, vf: PivotValueField): string {
+  const t = vf.showAs?.type;
+  if (t === "percentOfTotal" || t === "percentOfRow" || t === "percentOfCol" || t === "percentDiff") return "0.00%";
+  if (vf.calc !== undefined) return "#,##0.00";
   if (vf.agg === "count") return "#,##0";
   if (vf.agg === "average") return "#,##0.00";
   let fmt: string | undefined;
@@ -892,13 +1058,21 @@ export function pivotPartsXml(p: PivotModel, layout: PivotLayout, src: PivotSour
       const si = sh ? `<sharedItems${attrs ? ` ${attrs}` : ""} count="${sh.xml.length}">${sh.xml.join("")}</sharedItems>` : `<sharedItems${attrs ? ` ${attrs}` : ""}/>`;
       return `<cacheField name="${attrEsc(h)}" numFmtId="${src.records.some((r) => r[f].t === "d") ? 14 : 0}">${si}${groups.get(f)?.xml ?? ""}</cacheField>`;
     })
-    .join("");
+    .join("") +
+    // Trường tính toán: nằm sau các trường dữ liệu, không có bản ghi (databaseField="0"), công thức theo tên trường.
+    (p.calcFields ?? [])
+      .map((c) => {
+        const r = parseCalcFormula(c.formula, src.headers);
+        return `<cacheField name="${attrEsc(c.name)}" numFmtId="0" formula="${attrEsc(r.ok ? calcToString(r.node, src.headers) : c.formula)}" databaseField="0"/>`;
+      })
+      .join("");
+  const NC = p.calcFields?.length ?? 0;
   const ref = rangeA1(src.range);
   const cacheXml =
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
     `<pivotCacheDefinition xmlns="${NS_MAIN}" xmlns:r="${NS_R}" r:id="rId1" refreshOnLoad="1" createdVersion="6" refreshedVersion="6" minRefreshableVersion="3" recordCount="${src.records.length}">` +
     `<cacheSource type="worksheet"><worksheetSource ref="${ref}" sheet="${attrEsc(sourceSheet)}"/></cacheSource>` +
-    `<cacheFields count="${F}">${cacheFields}</cacheFields></pivotCacheDefinition>`;
+    `<cacheFields count="${F + NC}">${cacheFields}</cacheFields></pivotCacheDefinition>`;
 
   // Records.
   const recParts: string[] = [];
@@ -920,7 +1094,7 @@ export function pivotPartsXml(p: PivotModel, layout: PivotLayout, src: PivotSour
       if (p.rows.includes(f)) a.push('axis="axisRow"');
       else if (p.cols.includes(f)) a.push('axis="axisCol"');
       else if (p.filters.some((x) => x.field === f)) a.push('axis="axisPage"');
-      if (p.values.some((v) => v.field === f)) a.push('dataField="1"');
+      if (p.values.some((v) => v.calc === undefined && v.field === f)) a.push('dataField="1"');
       a.push('compact="0" outline="0" showAll="0"');
       const filt = p.filters.find((x) => x.field === f);
       const list = layout.items.get(f);
@@ -962,7 +1136,10 @@ export function pivotPartsXml(p: PivotModel, layout: PivotLayout, src: PivotSour
           : "";
       return `<pivotField ${a.join(" ")}><items count="${entries.length}">${entries.join("")}</items>${sortScope}</pivotField>`;
     })
-    .join("");
+    .join("") +
+    (p.calcFields ?? [])
+      .map((_, i) => `<pivotField${p.values.some((v) => v.calc === i) ? ' dataField="1"' : ""} compact="0" outline="0" dragToRow="0" dragToCol="0" dragToPage="0" showAll="0" defaultSubtotal="0"/>`)
+      .join("");
   const ix = (f: number, k: string) => itemPos.get(f)?.get(k) ?? 0;
   const xEl = (v: number) => (v ? `<x v="${v}"/>` : "<x/>");
 
@@ -1034,7 +1211,17 @@ export function pivotPartsXml(p: PivotModel, layout: PivotLayout, src: PivotSour
   const dataFields = `<dataFields count="${V}">${p.values
     .map((v, i) => {
       const id = NUMFMT_ID[v.numFmt ?? defaultNumFmt(src, v)] ?? 0;
-      return `<dataField name="${attrEsc(layout.valueNames[i])}" fld="${v.field}"${SUBTOTAL[v.agg]} baseField="0" baseItem="0"${id ? ` numFmtId="${id}"` : ""}/>`;
+      const fld = v.calc !== undefined ? F + v.calc : v.field;
+      const agg = v.calc !== undefined ? "" : SUBTOTAL[v.agg];
+      const sa = v.showAs;
+      let show = ' baseField="0" baseItem="0"';
+      if (sa) {
+        const bf = sa.baseField ?? 0;
+        // baseItem: vị trí mục trong pivotField items; trước/sau là 1048828/1048829 như Excel.
+        const bi = sa.baseItem === "prev" ? 1048828 : sa.baseItem === "next" ? 1048829 : sa.baseItem !== undefined ? ix(bf, sa.baseItem) : 0;
+        show = ` showDataAs="${sa.type}" baseField="${bf}" baseItem="${bi}"`;
+      }
+      return `<dataField name="${attrEsc(layout.valueNames[i])}" fld="${fld}"${agg}${show}${id ? ` numFmtId="${id}"` : ""}/>`;
     })
     .join("")}</dataFields>`;
 
@@ -1048,7 +1235,7 @@ export function pivotPartsXml(p: PivotModel, layout: PivotLayout, src: PivotSour
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
     `<pivotTableDefinition xmlns="${NS_MAIN}" name="${attrEsc(p.name)}" cacheId="${cacheId}" applyNumberFormats="0" applyBorderFormats="0" applyFontFormats="0" applyPatternFormats="0" applyAlignmentFormats="0" applyWidthHeightFormats="1" dataCaption="Giá trị" grandTotalCaption="${GRAND}" updatedVersion="6" minRefreshableVersion="3" useAutoFormatting="1" itemPrintTitles="1" createdVersion="6" indent="0" compact="0" compactData="0" outline="0" outlineData="0" multipleFieldFilters="0"${p.grandRows ? "" : ' rowGrandTotals="0"'}${p.grandCols ? "" : ' colGrandTotals="0"'}>` +
     location +
-    `<pivotFields count="${F}">${pivotFields}</pivotFields>` +
+    `<pivotFields count="${F + NC}">${pivotFields}</pivotFields>` +
     rowFields +
     rowItems +
     colFields +
@@ -1257,7 +1444,21 @@ export function parsePivotDefinition(tableXml: string, cacheXml: string, sheetNa
   const style = attrOf(/<pivotTableStyleInfo\b[^>]*>/.exec(tableXml)?.[0] ?? "", "name");
   if (style && style !== "PivotStyleLight16") foreign.push(`kiểu ${style}`);
   const cacheFields = [...cacheXml.matchAll(/<cacheField\b(?:[^>]*?\/>|[^>]*>[\s\S]*?<\/cacheField>)/g)].map((m) => m[0]);
-  if (cacheFields.some((cf) => /\sformula="/.test(cf.slice(0, cf.indexOf(">") + 1)))) return fail("có trường tính toán");
+  // Trường tính toán (cacheField có formula, databaseField="0") — Excel đặt sau các trường dữ liệu.
+  const isCalc = (cf: string) => /\sformula="/.test(cf.slice(0, cf.indexOf(">") + 1));
+  const dbCount = cacheFields.findIndex(isCalc) < 0 ? cacheFields.length : cacheFields.findIndex(isCalc);
+  if (cacheFields.slice(dbCount).some((cf) => !isCalc(cf))) return fail("trường tính toán xen giữa trường dữ liệu");
+  const calcFields = cacheFields.slice(dbCount).map((cf) => {
+    const tag = cf.slice(0, cf.indexOf(">") + 1);
+    return { name: attrOf(tag, "name") ?? "", formula: attrOf(tag, "formula") ?? "" };
+  });
+  if (calcFields.length) base.calcFields = calcFields;
+  {
+    // Trường tính toán dùng hàm, hoặc tham chiếu trường tính toán khác: TAKI chưa tính được → chỉ xem (giữ nguyên).
+    const dbNames = cacheFields.slice(0, dbCount).map((cf) => attrOf(cf.slice(0, cf.indexOf(">") + 1), "name") ?? "");
+    const bad = calcFields.find((c) => !parseCalcFormula(c.formula, dbNames).ok);
+    if (bad) return fail(`trường tính toán “${bad.name}” dùng hàm hoặc trường tính toán khác`);
+  }
   const dateGroups: Record<number, PivotDateGroup> = {};
   for (const [i, cf] of cacheFields.entries()) {
     if (!/<fieldGroup\b/.test(cf)) continue;
@@ -1274,15 +1475,52 @@ export function parsePivotDefinition(tableXml: string, cacheXml: string, sheetNa
   base.rows = rows;
   base.cols = cols.filter((x) => x !== -2);
   const dfs = [...tableXml.matchAll(/<dataField\b[^>]*\/?>/g)].map((m) => m[0]);
+  const pfs = [...tableXml.matchAll(/<pivotField\b(?:[^>]*?\/>|[^>]*>[\s\S]*?<\/pivotField>)/g)].map((m) => m[0]);
+  /** Khóa mục tại vị trí `pos` trong pivotField items của trường fld (không nhóm). */
+  const itemKeyAt = (fld: number, pos: number): string | null => {
+    const its = [...(pfs[fld] ?? "").matchAll(/<item\b[^>]*\/?>/g)].map((x) => x[0]).filter((t) => !/\st="/.test(t));
+    const t = its[pos];
+    if (!t) return null;
+    const pv = sharedValues(cacheFields[fld] ?? "")[Number(attrOf(t, "x"))];
+    return pv ? itemOf(pv).key : null;
+  };
+  const SHOWAS = new Set(["percentOfTotal", "percentOfRow", "percentOfCol", "difference", "percentDiff", "runTotal"]);
   for (const d of dfs) {
-    if (attrOf(d, "showDataAs") && attrOf(d, "showDataAs") !== "normal") return fail("giá trị hiển thị dạng % hoặc chênh lệch");
+    const sd = attrOf(d, "showDataAs");
     const sub = attrOf(d, "subtotal") ?? "sum";
     if (!["sum", "count", "average", "min", "max"].includes(sub)) return fail(`hàm tổng hợp ${sub}`);
     const nf = Number(attrOf(d, "numFmtId") ?? 0);
     if (nf && !NUMFMT_OF_ID[nf]) foreign.push("định dạng số riêng của giá trị");
-    base.values.push({ field: Number(attrOf(d, "fld")), agg: sub as PivotAgg, name: attrOf(d, "name"), ...(NUMFMT_OF_ID[nf] ? { numFmt: NUMFMT_OF_ID[nf] } : {}) });
+    const fld = Number(attrOf(d, "fld"));
+    const vf: PivotValueField = { field: fld, agg: sub as PivotAgg, name: attrOf(d, "name"), ...(NUMFMT_OF_ID[nf] ? { numFmt: NUMFMT_OF_ID[nf] } : {}) };
+    if (fld >= dbCount) {
+      if (sub !== "sum") return fail("trường tính toán tổng hợp khác Tổng");
+      vf.field = 0;
+      vf.calc = fld - dbCount;
+      vf.agg = "sum";
+    }
+    if (sd && sd !== "normal") {
+      if (!SHOWAS.has(sd)) return fail(`giá trị hiển thị dạng ${sd}`);
+      const showAs: PivotShowAs = { type: sd as PivotShowAsType };
+      if (sd === "difference" || sd === "percentDiff" || sd === "runTotal") {
+        const bf = Number(attrOf(d, "baseField") ?? 0);
+        if (dateGroups[bf]) return fail("giá trị dạng chênh lệch/cộng dồn theo trường nhóm ngày");
+        showAs.baseField = bf;
+        if (sd !== "runTotal") {
+          const bi = Number(attrOf(d, "baseItem") ?? 0);
+          if (bi === 1048828) showAs.baseItem = "prev";
+          else if (bi === 1048829) showAs.baseItem = "next";
+          else {
+            const k = itemKeyAt(bf, bi);
+            if (!k) return fail("mục gốc của chênh lệch không đọc được");
+            showAs.baseItem = k;
+          }
+        }
+      }
+      vf.showAs = showAs;
+    }
+    base.values.push(vf);
   }
-  const pfs = [...tableXml.matchAll(/<pivotField\b(?:[^>]*?\/>|[^>]*>[\s\S]*?<\/pivotField>)/g)].map((m) => m[0]);
   for (const m of tableXml.matchAll(/<pageField\b[^>]*\/?>/g)) {
     const fld = Number(attrOf(m[0], "fld"));
     const sv = sharedValues(cacheFields[fld] ?? "");
@@ -1372,7 +1610,8 @@ export async function readPivots(bytes: Uint8Array): Promise<Map<string, PivotMo
  */
 export function alignPivotFieldsToHeaders(model: WorkbookModel, host: SheetModel, p: PivotModel): void {
   if (p.readOnly || !p.src?.cacheXml) return;
-  const names = [...p.src.cacheXml.matchAll(/<cacheField\b[^>]*>/g)].map((m) => attrOf(m[0], "name") ?? "");
+  // Chỉ trường dữ liệu (trường tính toán tham chiếu theo tên, không theo cột).
+  const names = [...p.src.cacheXml.matchAll(/<cacheField\b[^>]*>/g)].filter((m) => !/\sformula="/.test(m[0])).map((m) => attrOf(m[0], "name") ?? "");
   const ref = parseSourceRef(p.source, host.name);
   if (!ref || !names.length) return;
   const srcSheet = model.sheets.find((x) => x.name.toLowerCase() === ref.sheet.toLowerCase());
@@ -1400,7 +1639,11 @@ export function alignPivotFieldsToHeaders(model: WorkbookModel, host: SheetModel
   };
   const rows = p.rows.map(map);
   const cols = p.cols.map(map);
-  const values = p.values.map((v) => ({ ...v, field: map(v.field) }));
+  const values = p.values.map((v) => {
+    const out: PivotValueField = v.calc !== undefined ? { ...v } : { ...v, field: map(v.field) };
+    if (v.showAs?.baseField !== undefined) out.showAs = { ...v.showAs, baseField: map(v.showAs.baseField) };
+    return out;
+  });
   const filters = p.filters.map((x) => ({ ...x, field: map(x.field) }));
   const dateGroups: NonNullable<PivotModel["dateGroups"]> = {};
   for (const [f, g] of Object.entries(p.dateGroups ?? {})) {

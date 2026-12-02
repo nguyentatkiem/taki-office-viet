@@ -2,7 +2,7 @@
 // E2E PDF-05 · Mở ảnh thành PDF và OCR tự nhận hướng trang, trên ứng dụng thật:
 // 4 ảnh (PNG thẳng, PNG scan nằm ngang không có thông tin xoay, WebP, JPEG điện thoại có EXIF hướng 6) mở cùng lúc
 // → một PDF 4 trang chưa đặt tên → OCR toàn bộ, tự dò hướng → Lưu PDF tìm kiếm được, “Tự xoay trang theo chữ”.
-// Kiểm bằng trình đọc ngoài (pdftotext) + pdf-lib; ảnh gốc không đổi; TIFF bị từ chối có lý do.
+// Kiểm bằng trình đọc ngoài (pdftotext) + pdf-lib; ảnh gốc không đổi; TIFF hỏng/BigTIFF bị từ chối có lý do.
 // Chạy: npm run build:all && xvfb-run -a node tests/e2e/ocr-image.mjs   (cần LibreOffice để dựng ảnh chữ)
 import { createHash } from "node:crypto";
 import zlib from "node:zlib";
@@ -77,6 +77,7 @@ const files = {
   c: path.join(docs, "Trang 3.webp"),
   d: path.join(docs, "Trang 4 điện thoại.jpg"),
   tif: path.join(docs, "Bản scan cũ.tif"),
+  big: path.join(docs, "Bản scan BigTIFF.tif"),
 };
 writeFileSync(files.a, await rot(0).encode("png"));
 writeFileSync(files.b, await rot(90).encode("png")); // máy scan lưu ảnh nằm ngang, không có thông tin xoay
@@ -84,6 +85,7 @@ writeFileSync(files.c, await rot(0).encode("webp"));
 // Điện thoại lưu điểm ảnh xoay 270° và ghi EXIF hướng 6 (hiển thị = xoay 90° theo chiều kim đồng hồ → đứng thẳng).
 writeFileSync(files.d, withOrientation(Buffer.from(await rot(270).encode("jpeg", 92)), 6));
 writeFileSync(files.tif, Buffer.from([0x49, 0x49, 42, 0, 8, 0, 0, 0, 0, 0]));
+writeFileSync(files.big, Buffer.from([0x49, 0x49, 43, 0, 8, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0]));
 const before = Object.fromEntries(Object.entries(files).map(([k, f]) => [k, sha(f)]));
 
 const env = { ...process.env, TAKI_USER_DATA: path.join(work, "ud"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: out };
@@ -95,10 +97,10 @@ await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setCo
 await page.waitForSelector(".sh-status", { timeout: 30000 });
 const open = (paths) => app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send("taki:event", { type: "open-paths", paths: p }), paths);
 
-// Phân loại: ảnh “Cần chuyển đổi”, TIFF bị từ chối có lý do.
-const cls = await page.evaluate((p) => window.taki.classify(p), [files.a, files.c, files.tif]);
+// Phân loại: ảnh “Cần chuyển đổi”; TIFF hỏng / BigTIFF bị từ chối có lý do (TIFF thường: xem tiff-ocr.mjs).
+const cls = await page.evaluate((p) => window.taki.classify(p), [files.a, files.c, files.tif, files.big]);
 check("Phân loại: PNG/WebP là ảnh mở thành PDF", cls[0].sniff.status === "needsConversion" && cls[0].sniff.reasonKey === "sniff.image" && cls[1].sniff.status === "needsConversion");
-check("Phân loại: TIFF chưa hỗ trợ, có lý do", cls[2].sniff.status === "unsupported" && cls[2].sniff.reasonKey === "sniff.imageTiff");
+check("Phân loại: TIFF hỏng → không đọc được; BigTIFF → kiểu TIFF chưa hỗ trợ", cls[2].sniff.status === "unsupported" && cls[2].sniff.reasonKey === "sniff.imageCorrupt" && cls[3].sniff.status === "unsupported" && cls[3].sniff.reasonKey === "sniff.imageTiff", JSON.stringify(cls.slice(2).map((c) => c.sniff.reasonKey)));
 
 await open([files.a, files.b, files.c, files.d]);
 // Nhiều tệp: hộp “Mở nhiều tệp” phân loại trước (ảnh = “Cần chuyển đổi”) rồi mới mở.
@@ -219,11 +221,11 @@ try {
   check("GIF khung 30.000×30.000: bị từ chối trước khi giải mã, Main vẫn trả lời", !rg.ok && rg.detail === "sniff.imageTooLarge" && rg.maxLag < 500, JSON.stringify(rg));
 }
 
-// TIFF mở trực tiếp → thông báo lỗi có lý do, không mở tab.
-await open([files.tif]);
+// BigTIFF mở trực tiếp → thông báo lỗi có lý do, không mở tab.
+await open([files.big]);
 await page.waitForTimeout(1500);
 const t2 = await page.locator(".sh-toasts").innerText().catch(() => "");
-check("Mở TIFF: báo chưa hỗ trợ", /TIFF chưa được hỗ trợ/.test(t2), t2.replace(/\s+/g, " ").slice(0, 200));
+check("Mở BigTIFF: báo kiểu TIFF chưa hỗ trợ", /TIFF này chưa được hỗ trợ/.test(t2), t2.replace(/\s+/g, " ").slice(0, 200));
 check("Ảnh gốc không bị thay đổi", Object.entries(files).every(([k, f]) => sha(f) === before[k]));
 check("Không có lỗi JavaScript", errors.length === 0, errors.join(" | "));
 await app.close();

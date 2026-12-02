@@ -1,21 +1,22 @@
 import { BrowserWindow, session as electronSession, type Session } from "electron";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { Worker } from "node:worker_threads";
 import { stripExt, TakiError } from "@taki/core";
 import { MAX_IMAGES, type ImageInfo } from "@taki/pdf-ops";
 import type { ConversionInfo } from "../shared/api";
 import { ImageJob, type ImageJobReply, type ImageJobRequest } from "./image-job";
+import { startUtility } from "./utility-host";
 
 /**
- * Ảnh → PDF mới chưa đặt tên (PDF-05). Đọc/kiểm/đặt ảnh chạy trong worker_threads (image-worker.cjs, giới hạn heap,
- * quá hạn thì dừng cứng) — Main không bao giờ giải mã ảnh. Ảnh pdf-lib không đặt thẳng được (WebP, GIF, BMP, PNG động,
+ * Ảnh → PDF mới chưa đặt tên (PDF-05). Đọc/kiểm/đặt ảnh chạy trong tiến trình tiện ích riêng (image-worker.cjs qua
+ * utilityProcess: giới hạn heap, RSS, quá hạn thì dừng cứng) — Main không bao giờ giải mã ảnh. Ảnh pdf-lib không đặt thẳng được (WebP, GIF, BMP, PNG động,
  * JPEG số học/12-bit…) được giải mã khung đầu bằng Chromium trong cửa sổ ẩn sandbox, một phiên riêng chặn mọi mạng.
  * Tệp ảnh gốc chỉ được đọc.
  */
 
 const OP_TIMEOUT_MS = 90_000;
 const WORKER_HEAP_MB = 2048;
+const WORKER_RSS_MB = 3072;
 /** Ảnh giải mã bằng Chromium tối đa ~40 triệu điểm ảnh (lớn hơn thì thu nhỏ, DPI điều chỉnh theo để giữ khổ trang). */
 const DECODE_MAX_PIXELS = 40_000_000;
 /** Ảnh đầu vào đưa sang cửa sổ giải mã (data: URL) và PNG đầu ra tối đa. */
@@ -27,9 +28,11 @@ const CHUNK = 3 * 1024 * 1024;
 // ---------------- Worker ----------------
 
 interface JobRunner {
-  call(req: ImageJobRequest, transfer?: ArrayBuffer[]): Promise<ImageJobReply>;
+  call(req: ImageJobRequest): Promise<ImageJobReply>;
   close(): void;
+  isDead(): boolean;
 }
+const runDead = (r: JobRunner) => r.isDead();
 
 function workerFile(): string | null {
   const f = path.join(__dirname, "image-worker.cjs");
@@ -41,46 +44,19 @@ function startRunner(): JobRunner {
   // Dev/test chưa bundle: chạy cùng tiến trình (vẫn đọc từng tệp một, có ngân sách).
   if (!wf) {
     const job = new ImageJob();
-    return { call: (req) => job.handle(req), close: () => undefined };
+    return { call: (req) => job.handle(req), close: () => undefined, isDead: () => false };
   }
-  const w = new Worker(wf, { resourceLimits: { maxOldGenerationSizeMb: WORKER_HEAP_MB, maxYoungGenerationSizeMb: 64 }, stdout: false, stderr: false });
-  let seq = 0;
-  let dead: TakiError | null = null;
-  const pending = new Map<number, { resolve: (r: ImageJobReply) => void; reject: (e: TakiError) => void; timer: NodeJS.Timeout }>();
-  const failAll = (e: TakiError) => {
-    dead ??= e;
-    for (const p of pending.values()) {
-      clearTimeout(p.timer);
-      p.reject(e);
-    }
-    pending.clear();
-  };
-  w.on("message", (m: { id: number; reply: ImageJobReply }) => {
-    const p = pending.get(m.id);
-    if (!p) return;
-    pending.delete(m.id);
-    clearTimeout(p.timer);
-    p.resolve(m.reply);
+  const rpc = startUtility(wf, {
+    name: "TAKI ảnh sang PDF",
+    heapMb: WORKER_HEAP_MB,
+    rssMb: WORKER_RSS_MB,
+    opTimeoutMs: OP_TIMEOUT_MS,
+    errors: { timeout: "image.timeout", tooLarge: "image.tooLarge", died: "image.worker" },
   });
-  w.on("error", (e: Error & { code?: string }) => failAll(new TakiError("FORMAT_UNSUPPORTED", e?.code === "ERR_WORKER_OUT_OF_MEMORY" ? "image.tooLarge" : "image.corrupt")));
-  w.on("exit", () => failAll(new TakiError("PROCESS_FAILED", "image.worker")));
   return {
-    call(req, transfer = []) {
-      if (dead) return Promise.reject(dead);
-      const id = ++seq;
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          // Một ảnh quá lâu (ảnh hỏng cố ý): dừng cứng worker, mọi lệnh còn lại báo lỗi.
-          failAll(new TakiError("PROCESS_FAILED", "image.timeout"));
-          void w.terminate();
-        }, OP_TIMEOUT_MS);
-        pending.set(id, { resolve, reject, timer });
-        w.postMessage({ id, req }, transfer);
-      });
-    },
-    close() {
-      void w.terminate();
-    },
+    call: (req) => rpc.call<ImageJobReply>(req),
+    close: () => rpc.close(),
+    isDead: () => rpc.isDead(),
   };
 }
 
@@ -157,7 +133,7 @@ function mapImageError(e: unknown): TakiError {
   const t = e instanceof TakiError ? e : new TakiError("INVALID_FILE", "sniff.imageCorrupt", { cause: e });
   const d = t.detail ?? "";
   if (d.startsWith("sniff.")) return t;
-  if (d === "image.tiff") return new TakiError("FORMAT_UNSUPPORTED", "sniff.imageTiff");
+  if (d === "image.tiffCompression" || d === "image.tiffBits" || (d === "image.tiff" && t.code === "FORMAT_UNSUPPORTED")) return new TakiError("FORMAT_UNSUPPORTED", "sniff.imageTiff");
   if (d === "image.tooLarge" || d === "image.batchTooLarge") return new TakiError("FORMAT_UNSUPPORTED", "sniff.imageTooLarge");
   if (d === "image.tooMany") return new TakiError("FORMAT_UNSUPPORTED", "sniff.imageTooMany");
   if (t.code === "PATH_NOT_GRANTED" || t.code === "NOT_FOUND" || t.code === "PERMISSION_DENIED") return t;
@@ -165,7 +141,7 @@ function mapImageError(e: unknown): TakiError {
 }
 
 const noteFor = (detail: string | undefined) =>
-  detail === "sniff.imageTiff" ? "ảnh TIFF chưa hỗ trợ" : detail === "sniff.imageTooLarge" ? "ảnh quá lớn (hoặc vượt tổng dung lượng một lần mở)" : "không đọc được ảnh";
+  detail === "sniff.imageTiff" ? "kiểu TIFF này chưa hỗ trợ" : detail === "sniff.imageTooLarge" ? "ảnh quá lớn (hoặc vượt tổng dung lượng một lần mở)" : "không đọc được ảnh";
 
 export interface OpenedImages {
   bytes: Uint8Array;
@@ -202,7 +178,7 @@ export async function imagesToPdfDocument(paths: string[], checkPath: (p: string
           // Giữ khổ trang theo DPI gốc (nếu có) khi ảnh được thu nhỏ lúc giải mã.
           const dpiX = info.dpiX !== undefined ? info.dpiX * scale : undefined;
           const dpiY = info.dpiY !== undefined ? info.dpiY * scale : undefined;
-          expect(await run.call({ op: "addDecoded", png, dpiX, dpiY }, [png.buffer as ArrayBuffer]));
+          expect(await run.call({ op: "addDecoded", png, dpiX, dpiY }));
         }
         added++;
       } catch (e) {
@@ -210,7 +186,7 @@ export async function imagesToPdfDocument(paths: string[], checkPath: (p: string
         firstErr ??= err;
         notes.push(`“${name}”: ${noteFor(err.detail)} — đã bỏ qua.`);
         // Worker đã chết (quá hạn/hết bộ nhớ): không thể tiếp tục lần mở này.
-        if (e instanceof TakiError && (e.detail === "image.timeout" || e.detail === "image.worker")) throw err;
+        if (e instanceof TakiError && (e.detail === "image.timeout" || e.detail === "image.worker" || runDead(run))) throw err;
       }
     }
     if (!added) throw firstErr ?? new TakiError("INVALID_FILE", "sniff.imageCorrupt");

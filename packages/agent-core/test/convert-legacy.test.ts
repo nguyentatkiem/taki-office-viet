@@ -20,7 +20,7 @@ describe("CLI/MCP convert: tệp cũ/ODF → OOXML", () => {
     expect(readFileSync(path.join(root, "thu-chi.ods")).equals(before)).toBe(true);
     await expect(convert(scope, path.join(root, "thu-chi.ods"), path.join(root, "thu-chi.xlsx"))).rejects.toMatchObject({ code: "FILE_EXISTS" });
     const d = await convert(scope, path.join(root, "bao-gia.doc"), path.join(root, "bao-gia.docx"));
-    expect(d.warnings.join(" ")).toContain("Chỉ chữ");
+    expect(d.warnings.join(" ")).toContain("định dạng ký tự");
   });
   it("sai định dạng đích bị từ chối", async () => {
     await expect(convert(scope, path.join(root, "bao-gia.doc"), path.join(root, "x.xlsx"))).rejects.toMatchObject({ code: "FORMAT_UNSUPPORTED" });

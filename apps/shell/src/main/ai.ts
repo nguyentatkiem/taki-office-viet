@@ -1,6 +1,7 @@
 import { promises as fsp } from "node:fs";
+import { randomBytes } from "node:crypto";
 import path from "node:path";
-import { aiDisabledByOrg, aiPolicyVerdict, NO_POLICY, TakiError, type AiConfig, type AiProviderId, type PolicyState } from "@taki/core";
+import { aiDisabledByOrg, aiPolicyVerdict, NO_POLICY, policyDisables, TakiError, type AiConfig, type AiProviderId, type PolicyState } from "@taki/core";
 import { DEFAULTS, endpointOf, hostOf, listModels, PROVIDER_LABEL, runAi, testConnection, timeoutMsFor, type Endpoint, type FetchLike, type ProviderConfig } from "@taki/ai-provider";
 import type { AiRequest, AiResult, AiStatus } from "../../../../packages/ui/src/ai";
 import { atomicWrite, withFileLock } from "./fs-utils";
@@ -89,6 +90,88 @@ export function assertAiConfigAllowed(state: PolicyState, next: AiConfig): void 
 
 type ProviderCfg = { provider: AiProviderId; baseUrl?: string; model?: string };
 
+/** AG-07: giới hạn một lượt hàng loạt do Main áp (renderer không vượt được bằng cách tự đặt số). */
+export const BATCH_MAX_ITEMS = 300;
+export const BATCH_MAX_CHARS = 300_000;
+/** Mỗi mục được gửi tối đa chừng này lần trong một lượt (1 lần + thử lại). */
+export const BATCH_MAX_ATTEMPTS = 5;
+/** Tổng ký tự gửi đi của một lượt, TÍNH CẢ thử lại. */
+export const BATCH_ATTEMPT_CHAR_BUDGET = BATCH_MAX_CHARS * 2;
+const BATCH_TTL_MS = 60 * 60 * 1000;
+
+interface BatchLedger {
+  token: string;
+  total: number;
+  /** Số ký tự người dùng đã xem trước và đồng ý cho lượt này. */
+  declared: number;
+  host: string;
+  /** Ký tự của lần gửi đầu từng mục (không được vượt `declared`). */
+  firstChars: number;
+  /** Ký tự đã gửi, tính mọi lần thử. */
+  sentChars: number;
+  attempts: Map<number, number>;
+  at: number;
+}
+
+/**
+ * Sổ lượt hàng loạt: lượt phải được MỞ trước (beginBatch: khai số mục, số ký tự, máy chủ đã đồng ý) và nhận mã lượt;
+ * mỗi yêu cầu phải mang đúng mã, đúng máy chủ đã khai, không vượt số mục; mỗi LẦN gửi đều được tính
+ * (thử lại cũng tính, có trần số lần mỗi mục) nên gửi lại cùng chỉ số không qua mặt được giới hạn ký tự.
+ */
+export class BatchLedgerBook {
+  private book = new Map<string, BatchLedger>();
+  constructor(private now: () => number = Date.now) {}
+  private sweep(t: number) {
+    for (const [k, v] of this.book) if (t - v.at > BATCH_TTL_MS) this.book.delete(k);
+  }
+  begin(b: { id: string; total: number; chars: number; host: string }): string {
+    const t = this.now();
+    this.sweep(t);
+    if (b.total > BATCH_MAX_ITEMS || b.chars > BATCH_MAX_CHARS) throw new TakiError("FEATURE_UNAVAILABLE", "aiBatchTooLarge");
+    if (this.book.has(b.id)) throw new TakiError("FEATURE_UNAVAILABLE", "aiDuplicateRun");
+    const token = randomBytes(16).toString("hex");
+    this.book.set(b.id, { token, total: b.total, declared: b.chars, host: b.host, firstChars: 0, sentChars: 0, attempts: new Map(), at: t });
+    return token;
+  }
+  admit(b: { id: string; index: number; total: number; token?: string }, chars: number, host: string): void {
+    const t = this.now();
+    this.sweep(t);
+    const l = this.book.get(b.id);
+    if (!l || !b.token || b.token !== l.token) throw new TakiError("PERMISSION_DENIED", "aiBatchNoToken");
+    if (host !== l.host) throw new TakiError("PERMISSION_DENIED", "aiBatchHostChanged");
+    if (b.total !== l.total || b.index >= l.total) throw new TakiError("FEATURE_UNAVAILABLE", "aiBatchTooLarge");
+    const n = l.attempts.get(b.index) ?? 0;
+    if (n >= BATCH_MAX_ATTEMPTS) throw new TakiError("FEATURE_UNAVAILABLE", "aiBatchTooLarge");
+    if (n === 0 && l.firstChars + chars > l.declared) throw new TakiError("FEATURE_UNAVAILABLE", "aiBatchTooLarge");
+    if (l.sentChars + chars > BATCH_ATTEMPT_CHAR_BUDGET) throw new TakiError("FEATURE_UNAVAILABLE", "aiBatchTooLarge");
+    l.attempts.set(b.index, n + 1);
+    if (n === 0) l.firstChars += chars;
+    l.sentChars += chars;
+    l.at = t;
+  }
+}
+
+/** Giới hạn tốc độ AI ở Main, KHÔNG dựa vào nhãn hàng loạt của renderer (cửa sổ trượt 60 giây). */
+export const AI_RATE_WINDOW_MS = 60_000;
+export const AI_RATE_MAX_REQUESTS = 120;
+export const AI_RATE_MAX_CHARS = 1_000_000;
+/** Khi tổ chức tắt AG-07: yêu cầu không nhãn dồn dập hơn mức này/phút bị coi là chạy hàng loạt. */
+export const AI_UNMARKED_MAX_WHEN_BATCH_OFF = 12;
+
+export class AiRateLimiter {
+  private log: { at: number; chars: number; marked: boolean }[] = [];
+  constructor(private now: () => number = Date.now) {}
+  take(chars: number, marked: boolean, batchOff: boolean): void {
+    const t = this.now();
+    while (this.log.length && t - this.log[0].at >= AI_RATE_WINDOW_MS) this.log.shift();
+    const retryAfterMs = this.log.length ? Math.max(1000, AI_RATE_WINDOW_MS - (t - this.log[0].at)) : 1000;
+    if (batchOff && !marked && this.log.filter((x) => !x.marked).length >= AI_UNMARKED_MAX_WHEN_BATCH_OFF) throw new TakiError("PERMISSION_DENIED", "aiBatchOrgDisabled");
+    const used = this.log.reduce((n, x) => n + x.chars, 0);
+    if (this.log.length >= AI_RATE_MAX_REQUESTS || used + chars > AI_RATE_MAX_CHARS) throw new TakiError("PROCESS_FAILED", "aiLocalRateLimited", { retryable: true, retryAfterMs });
+    this.log.push({ at: t, chars, marked });
+  }
+}
+
 /**
  * Trợ lý AI trong tiến trình Main (AG-04): khóa API lưu riêng (ai-keys.bin, mã hóa bằng safeStorage),
  * renderer không bao giờ nhận lại khóa; khóa chỉ gửi tới origin đã lưu cùng nó.
@@ -96,13 +179,19 @@ type ProviderCfg = { provider: AiProviderId; baseUrl?: string; model?: string };
  */
 export class AiManager {
   private running = new Map<string, AbortController>();
+  private batches: BatchLedgerBook;
+  private rate: AiRateLimiter;
   constructor(
     private file: string,
     private box: SecretBox,
     private getConfig: () => Promise<AiConfig>,
     private fetchFn: FetchLike = globalThis.fetch as unknown as FetchLike,
     private getPolicy: () => PolicyState = () => NO_POLICY,
-  ) {}
+    now: () => number = Date.now,
+  ) {
+    this.batches = new BatchLedgerBook(now);
+    this.rate = new AiRateLimiter(now);
+  }
 
   /** Chính sách tổ chức (ORG-01): tắt AI → aiOrgDisabled; nhà cung cấp/máy chủ ngoài danh sách → aiOrgBlocked. */
   private assertPolicy(cfg: { provider: AiProviderId; baseUrl?: string }) {
@@ -157,8 +246,8 @@ export class AiManager {
     return { provider: cfg.provider, baseUrl: cfg.baseUrl, model: cfg.model, apiKey: await this.keyFor(cfg.provider, ep.origin), timeoutMs: timeoutMsFor(ep.local, timeoutSec) };
   }
 
-  async status(): Promise<AiStatus & { host: string; hasKey: boolean; secureStore: boolean; needsConsent: boolean }> {
-    const c = await this.getConfig();
+  async status(cfg?: AiConfig): Promise<AiStatus & { host: string; hasKey: boolean; secureStore: boolean; needsConsent: boolean }> {
+    const c = cfg ?? (await this.getConfig());
     let ep: Endpoint | null = null;
     let urlProblem = "";
     try {
@@ -173,6 +262,7 @@ export class AiManager {
     const org = policyVerdictFor(this.getPolicy(), c);
     if (org === "aiOrgDisabled") return { ...base, enabled: false, reason: "Tổ chức của bạn đã tắt Trợ lý AI." };
     if (!c.enabled) return { ...base, enabled: false, reason: "Trợ lý AI đang tắt. Bật trong Cài đặt → Trợ lý AI." };
+    if (policyDisables(this.getPolicy(), "AG-07")) Object.assign(base, { batchDisabled: "Tổ chức của bạn đã tắt chạy AI hàng loạt." });
     if (org === "aiOrgBlocked") return { ...base, enabled: false, reason: `Tổ chức của bạn không cho phép gửi tới ${base.host || "máy chủ này"}. Chọn nhà cung cấp khác trong Cài đặt → Trợ lý AI.` };
     if (urlProblem) return { ...base, enabled: false, reason: urlProblem };
     if (!base.model) return { ...base, enabled: false, reason: "Chưa chọn mô hình. Chọn trong Cài đặt → Trợ lý AI." };
@@ -197,20 +287,40 @@ export class AiManager {
     const ctl = new AbortController();
     this.running.set(id, ctl);
     try {
-      const st = await this.status();
-      // Kiểm tra trong Main (không chỉ ở UI): tắt / thiếu khóa / chưa đồng ý gửi đám mây → không gửi gì.
+      // Đọc cấu hình MỘT lần: trạng thái, chính sách và yêu cầu gửi đi dùng cùng một bản (không đổi giữa chừng).
       const c = await this.getConfig();
+      const st = await this.status(c);
+      // Kiểm tra trong Main (không chỉ ở UI): tắt / thiếu khóa / chưa đồng ý gửi đám mây → không gửi gì.
       this.assertPolicy(c);
       if (!st.enabled) {
         const permission = c.enabled && (st.needsConsent || (c.provider === "anthropic" && !st.hasKey));
         throw new TakiError(permission ? "PERMISSION_DENIED" : "FEATURE_UNAVAILABLE", st.reason);
       }
+      const batchOff = policyDisables(this.getPolicy(), "AG-07");
+      if (req.batch) {
+        // AG-07 ở Main: tổ chức tắt chạy hàng loạt; lượt phải được mở (mã lượt), đúng máy chủ đã đồng ý, trong giới hạn.
+        if (batchOff) throw new TakiError("PERMISSION_DENIED", "aiBatchOrgDisabled");
+        this.batches.admit(req.batch, req.content.length, hostOf(c));
+      }
+      // Giới hạn tốc độ của Main áp cho MỌI yêu cầu (có nhãn hay không), tính cả thử lại.
+      this.rate.take(req.content.length + (req.context?.length ?? 0) + (req.instruction?.length ?? 0), !!req.batch, batchOff);
       const pc = await this.providerConfig(c, c.timeoutSec);
       if (ctl.signal.aborted) throw new TakiError("CANCELED");
       return await runAi(this.fetchFn, pc, req, ctl.signal);
     } finally {
       if (this.running.get(id) === ctl) this.running.delete(id);
     }
+  }
+
+  /** AG-07: mở lượt hàng loạt. Kiểm như một yêu cầu (bật, chính sách, đồng ý đám mây) + máy chủ trùng máy chủ người dùng đã xem. */
+  async beginBatch(b: { id: string; total: number; chars: number; host: string }): Promise<{ token: string }> {
+    const c = await this.getConfig();
+    const st = await this.status(c);
+    this.assertPolicy(c);
+    if (!st.enabled) throw new TakiError("PERMISSION_DENIED", st.reason);
+    if (policyDisables(this.getPolicy(), "AG-07")) throw new TakiError("PERMISSION_DENIED", "aiBatchOrgDisabled");
+    if (b.host !== hostOf(c)) throw new TakiError("PERMISSION_DENIED", "aiBatchHostChanged");
+    return { token: this.batches.begin(b) };
   }
 
   cancel(id: string) {

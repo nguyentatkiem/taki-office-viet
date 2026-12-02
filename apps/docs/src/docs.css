@@ -237,6 +237,10 @@
 .dx-page:hover .dx-hf-band { border-color: #d6d6d0; }
 .dx-hf-band:hover { background: rgba(43, 95, 184, 0.05); border-color: var(--c-docs, #2b5fb8) !important; }
 .dx-hf-band.is-empty { color: transparent; }
+/* Ảnh neo của đầu/chân trang (định vị theo trang); ảnh nằm sau chữ hiển thị mờ trong khung soạn. */
+.dx-hf-band .tk-anc { pointer-events: none; }
+.dx-hf-band .tk-anc.tk-behind { opacity: 0.35; }
+.dx-hf-mini .tk-anc { display: none; }
 .dx-page:hover .dx-hf-band.is-empty { color: #b0b0aa; }
 .dx-hf-ph { font: 10.5px var(--font-ui); }
 .dx-hf-mini { position: absolute; font-family: "Times New Roman", "Noto Serif", serif; font-size: 9pt; color: #555; opacity: 0.55; pointer-events: none; }

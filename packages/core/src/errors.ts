@@ -27,6 +27,8 @@ export interface ErrorPayload {
   operationId?: string;
   /** Chi tiết an toàn để hiển thị; không chứa nội dung tài liệu, khóa hoặc đường dẫn đầy đủ khi gửi ra ngoài. */
   detail?: string;
+  /** Máy chủ yêu cầu chờ (Retry-After) trước khi thử lại, mili giây. */
+  retryAfterMs?: number;
 }
 
 const RETRYABLE: ReadonlySet<ErrorCode> = new Set(["FILE_LOCKED", "STORAGE_FULL", "PROCESS_FAILED", "FILE_CHANGED"]);
@@ -36,17 +38,19 @@ export class TakiError extends Error {
   readonly retryable: boolean;
   readonly detail?: string;
   operationId?: string;
-  constructor(code: ErrorCode, detail?: string, opts: { retryable?: boolean; operationId?: string; cause?: unknown } = {}) {
+  readonly retryAfterMs?: number;
+  constructor(code: ErrorCode, detail?: string, opts: { retryable?: boolean; operationId?: string; cause?: unknown; retryAfterMs?: number } = {}) {
     super(detail ? `${code}: ${detail}` : code);
     this.name = "TakiError";
     this.code = code;
     this.detail = detail;
     this.retryable = opts.retryable ?? RETRYABLE.has(code);
     this.operationId = opts.operationId;
+    if (opts.retryAfterMs !== undefined) this.retryAfterMs = opts.retryAfterMs;
     if (opts.cause !== undefined) (this as { cause?: unknown }).cause = opts.cause;
   }
   toPayload(): ErrorPayload {
-    return { code: this.code, messageKey: `errors.${this.code}`, retryable: this.retryable, operationId: this.operationId, detail: this.detail };
+    return { code: this.code, messageKey: `errors.${this.code}`, retryable: this.retryable, operationId: this.operationId, detail: this.detail, ...(this.retryAfterMs !== undefined ? { retryAfterMs: this.retryAfterMs } : {}) };
   }
 }
 

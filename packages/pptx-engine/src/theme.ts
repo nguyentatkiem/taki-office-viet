@@ -46,15 +46,16 @@ export function themedShape(s: Shape, theme: ThemeModel): Shape {
   return n;
 }
 
-/** Bảng: chữ ô theo theme; màu kiểu bảng (tiêu đề/xen kẽ) tính lại theo accent1 của theme hiện tại. */
+/** Bảng: chữ ô theo theme; màu kiểu bảng (tiêu đề/xen kẽ/viền) tính lại theo bảng màu của theme hiện tại. */
 function themedTable(t: TableModel, theme: ThemeModel): TableModel {
   const accent = theme.colors.accent1;
+  const changed = !!t.styleInfo && THEME_COLOR_KEYS.some((k) => (t.styleInfo!.colors?.[k] ?? (k === "accent1" ? t.styleInfo!.accent : undefined))?.toUpperCase() !== theme.colors[k]?.toUpperCase());
   const n: TableModel = {
     ...t,
-    styleInfo: t.styleInfo && accent ? { ...t.styleInfo, accent } : t.styleInfo,
+    styleInfo: t.styleInfo && changed ? { ...t.styleInfo, accent: accent ?? t.styleInfo.accent, colors: { ...theme.colors } } : t.styleInfo,
     rows: t.rows.map((row) => ({ ...row, cells: row.cells.map((c) => ({ ...c, paras: themedParas(c.paras, theme) ?? c.paras })) })),
   };
-  if (n.styleInfo && n.styleInfo.accent !== t.styleInfo?.accent) restyle(n);
+  if (changed) restyle(n);
   return n;
 }
 

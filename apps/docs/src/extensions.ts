@@ -419,10 +419,14 @@ export const NoteRef = Node.create({
     return [{ tag: "span[data-tk-opaque]" }];
   },
   renderHTML({ HTMLAttributes, node }) {
-    const kind = String(node.attrs.key).startsWith("en:") ? "chú thích cuối tài liệu" : "chú thích cuối trang";
+    const key = String(node.attrs.key);
+    // Trường (ngày, tham chiếu, trộn thư…) / công thức trong đoạn: ô chỉ đọc, giữ nguyên XML gốc khi lưu.
+    if (key.startsWith("op:"))
+      return ["span", { ...HTMLAttributes, class: "dx-field", contenteditable: "false", title: "Trường hoặc công thức của tệp gốc — giữ nguyên khi lưu (sửa trong Word)" }, String(node.attrs.label)];
+    const kind = key.startsWith("en:") ? "chú thích cuối tài liệu" : "chú thích cuối trang";
     return ["span", { ...HTMLAttributes, class: "dx-noteref", title: `Tham chiếu ${kind} ${node.attrs.label} (nội dung giữ nguyên trong tệp)` }, String(node.attrs.label)];
   },
   renderText({ node }) {
-    return `[${node.attrs.label}]`;
+    return String(node.attrs.key).startsWith("op:") ? String(node.attrs.label) : `[${node.attrs.label}]`;
   },
 });

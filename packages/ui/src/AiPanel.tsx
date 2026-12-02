@@ -25,7 +25,7 @@ export interface AiPanelProps {
   tasks?: AiTask[];
 }
 
-const TASK_LABEL: Record<AiTask, string> = {
+export const AI_TASK_LABEL: Record<AiTask, string> = {
   rewrite: "Viết lại",
   shorten: "Ngắn gọn hơn",
   expand: "Chi tiết hơn",
@@ -195,7 +195,7 @@ export function AiPanel({ ai, kind, scopeLabel, context, original, isStale, onAp
           <div className="ai-tasks" role="radiogroup" aria-label="Lệnh">
             {list.map((t) => (
               <button key={t} type="button" role="radio" aria-checked={task === t} className={`ai-chip ${task === t ? "is-on" : ""}`} onClick={() => setTask(t)} disabled={phase === "running"}>
-                {TASK_LABEL[t]}
+                {AI_TASK_LABEL[t]}
               </button>
             ))}
           </div>

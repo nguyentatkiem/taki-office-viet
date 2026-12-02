@@ -8,6 +8,7 @@
 import JSZip from "jszip";
 import { attr, children, innerOf, kids, PPR_ORDER, RPR_ORDER, SECTPR_ORDER, setChild, startTag, unescapeXml } from "./xmlscan";
 import { sectionEndBlocks, sectionPage, type SectionPage } from "./sections";
+import { renderPartXml } from "./hfrender";
 
 export type HFKind = "header" | "footer";
 export type HFType = "default" | "first" | "even";
@@ -38,6 +39,15 @@ export interface HFPart {
   reason?: "image" | "table" | "shape" | "field" | "link" | "mixed" | "other";
   /** Đã sửa trong phiên này → ghi lại khi lưu. */
   dirty?: boolean;
+  /**
+   * Phần chỉ đọc có ảnh/bảng/hình/trường: HTML hiển thị đầy đủ (logo dạng data URI, bảng) cho PDF, In và khung trang.
+   * Số trang là chỗ giữ `span.pageNumber` / `span.totalPages`.
+   */
+  printHtml?: string;
+  /** Chiều cao ước tính (pt) của printHtml. */
+  printHeightPt?: number;
+  /** printHtml thiếu một số hình (ảnh EMF/WMF, quá lớn…). */
+  printIncomplete?: boolean;
 }
 
 export interface HFSection {
@@ -235,7 +245,21 @@ export async function readHeaderFooter(bytes: Uint8Array): Promise<HeaderFooterM
       const path = rels.get(attr(ref.xml, "r:id") ?? "");
       const xml = path ? ((await zip.file(path)?.async("string")) ?? "") : "";
       if (!HF_TYPES.includes(type)) continue;
-      parts.push(parsePart(xml, kind, type));
+      const part = parsePart(xml, kind, type);
+      // Phần chỉ đọc (logo, bảng 2 cột, trường…): dựng HTML hiển thị đầy đủ cho PDF/In/khung trang.
+      if (!part.editable && path) {
+        try {
+          const r = await renderPartXml(xml, zip, path);
+          if (r.html) {
+            part.printHtml = r.html;
+            part.printHeightPt = r.heightPt;
+            if (r.incomplete) part.printIncomplete = true;
+          }
+        } catch {
+          /* hiển thị phần chữ như trước */
+        }
+      }
+      parts.push(part);
     }
     const pg = sk.find((k) => k.name === "w:pgSz")?.xml ?? "";
     const w = Number(attr(pg, "w:w") ?? 0);
@@ -479,6 +503,7 @@ export function paragraphMetrics(p: HFParagraph): { sizePt?: number; beforePt: n
 /** Chiều cao ước tính (pt) của một phần đầu/chân trang khi in (dòng × cỡ chữ × 1,2 + khoảng cách đoạn). */
 export function partHeightPt(part: HFPart | undefined, defaultSizePt = 10): number {
   if (!part) return 0;
+  if (part.printHtml && !part.dirty && part.printHeightPt !== undefined) return part.printHeightPt;
   let h = 0;
   for (const p of part.paragraphs) {
     const m = paragraphMetrics(p);
@@ -488,8 +513,15 @@ export function partHeightPt(part: HFPart | undefined, defaultSizePt = 10): numb
   return h;
 }
 
-export function partHtml(part: HFPart | undefined, opts: { fields: "values" | "chromium"; page?: number; total?: number } = { fields: "values" }): string {
+export function partHtml(part: HFPart | undefined, opts: { fields: "values" | "chromium"; page?: number; total?: number; sectionPages?: number } = { fields: "values" }): string {
   if (!part) return "";
+  if (part.printHtml && !part.dirty) {
+    if (opts.fields === "chromium") return part.printHtml;
+    return part.printHtml
+      .replace(/<span class="pageNumber"><\/span>/g, String(opts.page ?? 1))
+      .replace(/<span class="totalPages"><\/span>/g, String(opts.total ?? 1))
+      .replace(/<span class="sectionPages"><\/span>/g, String(opts.sectionPages ?? opts.total ?? 1));
+  }
   return part.paragraphs
     .map((p) => {
       const m = paragraphMetrics(p);

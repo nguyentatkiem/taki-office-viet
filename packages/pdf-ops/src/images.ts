@@ -1,5 +1,6 @@
 import { PDFDocument, PDFHexString, PDFName, PDFRef, concatTransformationMatrix, drawObject, popGraphicsState, pushGraphicsState } from "pdf-lib";
 import { TakiError } from "@taki/core";
+import { embedTiffPage, tiffPages } from "./tiff";
 
 /**
  * Ảnh → PDF (một ảnh một trang) để OCR/che dữ liệu/chú thích như PDF thường (PDF-05).
@@ -21,6 +22,8 @@ export interface ImageInfo {
   animated?: boolean;
   /** JPEG mà pdf.js/pdf-lib không hiển thị an toàn (số học, lossless, 12-bit…) → giải mã bằng trình duyệt. */
   needsDecode?: boolean;
+  /** TIFF: số trang (trang đầu cho kích thước). */
+  pages?: number;
 }
 
 /** Giới hạn: 100 triệu điểm ảnh/ảnh (≈ ảnh 10.000 × 10.000), tối đa 200 ảnh một lần mở. */
@@ -49,7 +52,8 @@ export function sniffImage(b: Uint8Array): ImageKind | null {
   if (b.length >= 8 && b[0] === 0x89 && ascii(b, 1, 3) === "PNG" && b[4] === 0x0d && b[5] === 0x0a) return "png";
   if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "jpeg";
   if (b.length >= 12 && ascii(b, 0, 4) === "RIFF" && ascii(b, 8, 4) === "WEBP") return "webp";
-  if (b.length >= 4 && ((b[0] === 0x49 && b[1] === 0x49 && b[2] === 42 && b[3] === 0) || (b[0] === 0x4d && b[1] === 0x4d && b[2] === 0 && b[3] === 42))) return "tiff";
+  // TIFF (42) và BigTIFF (43 — nhận ra để báo “kiểu TIFF chưa hỗ trợ” thay vì “ảnh hỏng”).
+  if (b.length >= 4 && ((b[0] === 0x49 && b[1] === 0x49 && (b[2] === 42 || b[2] === 43) && b[3] === 0) || (b[0] === 0x4d && b[1] === 0x4d && b[2] === 0 && (b[3] === 42 || b[3] === 43)))) return "tiff";
   if (b.length >= 6 && ascii(b, 0, 4) === "GIF8") return "gif";
   if (b.length >= 2 && b[0] === 0x42 && b[1] === 0x4d) return "bmp";
   return null;
@@ -66,6 +70,14 @@ export function imageInfo(b: Uint8Array): ImageInfo {
   if (kind === "webp") return webpInfo(b);
   if (kind === "gif") return gifInfo(b);
   if (kind === "bmp") return bmpInfo(b);
+  if (kind === "tiff") {
+    // Phần đầu tệp có thể chưa chứa mọi IFD: đọc được trang nào thì dùng trang đó (kiểm đầy đủ khi mở).
+    const pages = tiffPages(b, { truncatedOk: true });
+    const p = pages[0];
+    // Kiểm mọi trang đã thấy theo giới hạn điểm ảnh.
+    for (const q of pages) assertImageSize({ kind: "tiff", width: q.width, height: q.height, orientation: 1 });
+    return { kind: "tiff", width: p.width, height: p.height, dpiX: p.dpiX, dpiY: p.dpiY, orientation: p.orientation, pages: pages.length };
+  }
   throw new TakiError("FORMAT_UNSUPPORTED", `image.${kind}`);
 }
 
@@ -339,6 +351,7 @@ function bmpInfo(b: Uint8Array): ImageInfo {
 
 /** Ảnh phải giải mã bằng trình duyệt (không đặt thẳng PNG/JPEG vào PDF được). */
 export function requiresDecode(info: ImageInfo): boolean {
+  if (info.kind === "tiff") return false; // giải mã trong worker bằng bộ đọc TIFF riêng (addTiff)
   return (info.kind !== "png" && info.kind !== "jpeg") || !!info.animated || !!info.needsDecode;
 }
 
@@ -537,6 +550,31 @@ export class ImageBatch {
     this.pages.push(size);
     return size;
   }
+  /**
+   * TIFF (một hoặc nhiều trang) → mỗi trang một trang PDF. Mỗi trang được giải mã trong bộ nhớ (tính vào ngân sách
+   * điểm ảnh giải mã) rồi đặt ngay vào PDF dạng nén Flate; dữ liệu giải mã không giữ lại.
+   */
+  async addTiff(bytes: Uint8Array): Promise<{ width: number; height: number }[]> {
+    const pages = tiffPages(bytes);
+    const doc = await this.doc;
+    const out: { width: number; height: number }[] = [];
+    for (const p of pages) {
+      assertImageSize({ kind: "tiff", width: p.width, height: p.height, orientation: 1 });
+      this.reserve(p.width, p.height);
+      const px = p.width * p.height;
+      if (this.decoded + px > MAX_DECODED_BATCH_PIXELS) throw new TakiError("FORMAT_UNSUPPORTED", "image.batchTooLarge");
+      this.decoded += px;
+      const emb = embedTiffPage(doc, bytes, p);
+      const info: ImageInfo = { kind: "tiff", width: emb.width, height: emb.height, dpiX: p.dpiX, dpiY: p.dpiY, orientation: p.orientation };
+      const size = pageSizeFor(info);
+      const page = doc.addPage([size.width, size.height]);
+      const name = page.node.newXObject("Im", emb.ref);
+      page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...orientationMatrix(info.orientation, size.width, size.height)), drawObject(name), popGraphicsState());
+      this.pages.push(size);
+      out.push(size);
+    }
+    return out;
+  }
   async finish(): Promise<Uint8Array> {
     if (!this.pages.length) throw new TakiError("INVALID_FILE", "noInput");
     return (await this.doc).save({ useObjectStreams: false });
@@ -549,6 +587,10 @@ export async function imagesToPdf(images: ImageInput[], opts: { title?: string }
   if (images.length > MAX_IMAGES) throw new TakiError("FORMAT_UNSUPPORTED", "image.tooMany");
   const batch = new ImageBatch(opts);
   for (const im of images) {
+    if (sniffImage(im.bytes) === "tiff") {
+      await batch.addTiff(im.bytes);
+      continue;
+    }
     const info = imageInfo(im.bytes);
     batch.reserve(info.width, info.height);
     await batch.add(im);

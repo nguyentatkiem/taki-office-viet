@@ -118,6 +118,8 @@ export interface SessionTab {
 /** API preload phơi cho renderer (window.taki). Renderer không truy cập filesystem trực tiếp. */
 export interface TakiBridge {
   info(): Promise<AppInfo>;
+  /** Chính sách tổ chức hiệu lực (P2 · ORG-01); `present: false` khi không có tệp. */
+  policy(): Promise<import("@taki/core").PolicyState>;
   /** Hộp thoại chọn tệp; trả về đường dẫn đã được cấp quyền. */
   pickFiles(): Promise<string[]>;
   /** Phân loại trước khi mở (UI-02). */
@@ -192,6 +194,7 @@ export interface TakiBridge {
 
 export const IPC = {
   info: "taki:info",
+  policyGet: "taki:policy-get",
   pickFiles: "taki:pick-files",
   kvGet: "taki:kv-get",
   aiStatus: "taki:ai-status",

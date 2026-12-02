@@ -8,6 +8,7 @@ import { sniff } from "@taki/zip-gate";
 import { FileService, MAX_OPEN_BYTES } from "./file-service";
 import { integrationStatus, mcpLaunch, registerIntegration } from "./integrations";
 import { AiManager, applyAiConfigPatch } from "./ai";
+import { getPolicy, loadPolicy, setPolicy } from "./policy";
 import { HistoryStore, KvStore, RecentStore, RecoveryStore, SessionStore, SettingsStore, TemplateStore } from "./stores";
 
 const isDev = !!process.env.TAKI_DEV_URL;
@@ -128,6 +129,7 @@ async function htmlToPdf(html: string, opts: ExportRequest["pdfOptions"] = {}): 
 }
 
 function registerIpc() {
+  handle(IPC.policyGet, () => getPolicy());
   handle(IPC.info, () => ({
     version: app.getVersion(),
     platform: process.platform,
@@ -493,6 +495,10 @@ if (!process.env.TAKI_MULTI_INSTANCE && !app.requestSingleInstanceLock()) {
   });
   pendingPaths.push(...pathsFromArgv(process.argv));
   app.whenReady().then(async () => {
+    // Chính sách tổ chức (P2 · ORG-01) — đọc một lần lúc khởi động, trước khi đăng ký IPC.
+    const policy = await loadPolicy({ packaged: app.isPackaged, override: process.env.TAKI_POLICY_FILE });
+    setPolicy(policy);
+    if (policy.errors.length) console.warn("[policy]", policy.source, policy.errors);
     registerIpc();
     await createWindow();
     // Theo dõi sửa ngoài (CORE-07) bằng polling fingerprint — ổn định trên mọi filesystem/USB.

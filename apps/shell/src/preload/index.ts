@@ -5,6 +5,7 @@ const inv = <T>(ch: string, ...args: unknown[]) => ipcRenderer.invoke(ch, ...arg
 
 const bridge: TakiBridge = {
   info: () => inv(IPC.info),
+  policy: () => inv(IPC.policyGet),
   pickFiles: () => inv(IPC.pickFiles),
   classify: (paths) => inv(IPC.classify, paths),
   openPaths: (paths) => inv(IPC.openPaths, paths),

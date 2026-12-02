@@ -145,6 +145,7 @@ export const vi = {
   },
   capability: {
     p1: "Thuộc bản nâng cao (P1), chưa có trong bản này.",
+    p2: "Thuộc bản mở rộng (P2), chưa có trong bản này.",
     docxHeaderFooter: "Chưa sửa được header/footer. Khi lưu, ứng dụng cảnh báo trước nếu tệp có header/footer.",
     pdfObjectEdit: "Chưa sửa trực tiếp chữ/ảnh trong PDF. Ứng dụng không dùng lớp phủ để giả là đã sửa.",
     states: { tested: "Đã kiểm thử", needsTesting: "Có, cần kiểm thử", planned: "Cần bổ sung", unavailable: "Không khả dụng trong build" },

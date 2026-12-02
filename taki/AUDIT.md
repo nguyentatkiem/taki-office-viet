@@ -77,3 +77,24 @@ Ba agent rà mã độc lập (shell/bảo mật; Word/Excel; PowerPoint/PDF/HTM
 - Nhập CSV giữ độ rộng cột mặc định làm cắt chữ → tự giãn cột theo nội dung.
 - Xem trước khi in trong hộp thoại Xuất hiện trang A4 nguyên cỡ trong khung hẹp → thu nhỏ vừa khung.
 - Thêm lớp bắt lỗi gốc: lỗi giao diện không còn để lại cửa sổ trống.
+
+## Bản 0.2.0 — tính năng nâng cao P1 (02/12/2026)
+
+Tất cả mục dưới đây ở trạng thái **Có, cần kiểm thử** (đã có unit test và E2E trên Linux x64; chưa kiểm trên Windows/macOS, chưa kiểm với dữ liệu thật của người dùng).
+
+| ID | Nội dung | Bằng chứng |
+| --- | --- | --- |
+| CORE-12 | Bảng lệnh (Alt+Q, Ctrl+Shift+P), lịch sử phiên bản (20 bản/tệp, 300 MB) | unit + E2E `editors.mjs` |
+| VN-04 | Hồ sơ doanh nghiệp, điền mẫu DOCX/XLSX/PPTX 3 bước | unit (LibreOffice đọc lại) + E2E `p1.mjs` |
+| VN-05 | TCVN3/VNI/VIQR/NFD → Unicode, nhận diện, chuyển DOCX/XLSX trên bản sao | unit (≥300 từ khứ hồi) + E2E |
+| VN-06/07 | Đối soát Shopee/TikTok Shop, XLSX 4 sheet, slide báo cáo | unit (7 tình huống đặc tả) + E2E. **Adapter chỉ kiểm với tệp mẫu hư cấu** |
+| VN-08 | Chính tả tiếng Việt theo cấu trúc âm tiết, gợi ý theo tần suất | unit; chưa có từ điển đầy đủ |
+| DOC-07/08 | Nhận xét, theo dõi thay đổi, so sánh, mục lục, trộn thư | unit (LibreOffice đọc lại) + E2E |
+| XLS-07/08/09 | Biểu đồ thật, định dạng có điều kiện, xác thực, công cụ dữ liệu, tên vùng, truy vết | unit (LibreOffice hiển thị biểu đồ) + E2E |
+| PPT-05/06 | Theme, cỡ slide, nền, chuyển tiếp, ghi chú, người thuyết trình, biểu đồ, bảng, media | unit (LibreOffice/python-pptx) + E2E |
+| PDF-05 | OCR tiếng Việt/Anh offline (tesseract.js đóng gói), PDF sang Word | unit + E2E nhận dạng đúng “CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM” trong app |
+| PDF-06/07 | Biểu mẫu, chữ ký ảnh, che dữ liệu thật, PDF có mật khẩu | unit (chữ bị che không còn trong tệp) |
+| MD-04, HTML-04 | KaTeX, Mermaid không CDN; tài nguyên/liên kết, đóng gói | unit + E2E |
+| AG-04/05/06 | Trợ lý AI: Ollama/OpenAI-compatible/Anthropic, khóa mã hóa, duyệt diff | unit với phản hồi giả lập; **chưa gọi model thật** |
+
+Lỗi phát hiện bởi E2E P1 và đã sửa: CSP chặn WebAssembly làm OCR không chạy trong app (thêm `'wasm-unsafe-eval'`, không mở `eval` cho JS); trang Công cụ hiển thị sai trạng thái “chưa khả dụng” cho tính năng đã có.

@@ -258,7 +258,7 @@ await step("Kho mẫu", async () => {
 
 await step("Công cụ", async () => {
   await page.locator(".hm-nav", { hasText: "Công cụ" }).click();
-  await shot("05-cong-cu-p1.png");
+  await shot("05-cong-cu.png");
 });
 
 await step("Word", async () => {

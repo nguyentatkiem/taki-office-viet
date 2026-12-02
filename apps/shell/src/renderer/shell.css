@@ -320,3 +320,4 @@
 .cb-palette span { flex: 1; text-align: left; }
 .st-wide { width: min(360px, 100%); }
 .st-consent { background: var(--warning-bg); border-radius: 8px; padding: 12px; border-bottom: none; }
+.hm-tool.is-info { opacity: 1; }

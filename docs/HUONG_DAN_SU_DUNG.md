@@ -1,6 +1,6 @@
 # Hướng dẫn sử dụng TAKI Office Việt
 
-Phiên bản 0.1.0 (bản P0) · Ảnh chụp lấy trực tiếp từ ứng dụng thật bằng `tests/e2e/screenshots.mjs`; mọi dữ liệu trong ảnh là dữ liệu hư cấu.
+Phiên bản 0.2.0 (P0 + P1) · Ảnh chụp lấy trực tiếp từ ứng dụng thật bằng `tests/e2e/screenshots.mjs`; mọi dữ liệu trong ảnh là dữ liệu hư cấu.
 
 TAKI Office Việt là bộ văn phòng **miễn phí, chạy hoàn toàn trên máy bạn, mặc định tiếng Việt**. Một cửa sổ có sáu trình biên tập: **Văn bản (DOCX), Bảng tính (XLSX/CSV), Trình chiếu (PPTX), PDF, Trang web (HTML) và Markdown**. Ứng dụng không cần đăng nhập, không gửi tài liệu lên mạng và vẫn dùng được khi mất kết nối.
 
@@ -22,7 +22,7 @@ TAKI Office Việt là bộ văn phòng **miễn phí, chạy hoàn toàn trên 
 12. [Tự phục hồi bản nháp và xung đột tệp](#12-tự-phục-hồi-bản-nháp-và-xung-đột-tệp)
 13. [Cài đặt, chế độ tối và phím tắt](#13-cài-đặt-chế-độ-tối-và-phím-tắt)
 14. [Dùng với Claude Code / Codex (MCP) và dòng lệnh (CLI)](#14-dùng-với-claude-code--codex-mcp-và-dòng-lệnh-cli)
-15. [Giới hạn của bản hiện tại](#15-giới-hạn-của-bản-hiện-tại)
+15. [Tính năng nâng cao và giới hạn hiện tại](#15-tính-năng-nâng-cao-và-giới-hạn-hiện-tại)
 16. [Hỏi đáp và xử lý sự cố](#16-hỏi-đáp-và-xử-lý-sự-cố)
 
 ---
@@ -131,9 +131,9 @@ Bản P0 có ba mẫu: **Báo giá** (DOCX, có bảng tính tiền và thuế G
 - Bấm **Sử dụng** để mở mẫu thành **bản sao chưa đặt tên** — mẫu gốc không bao giờ bị sửa.
 - Dữ liệu trong mẫu là dữ liệu giả; hãy thay bằng thông tin của bạn rồi *Lưu*.
 
-Trang **Công cụ** liệt kê các tính năng nâng cao (P1) như chuyển bảng mã TCVN3/VNI, hồ sơ doanh nghiệp, đối soát Shopee/TikTok Shop, OCR, trợ lý AI. Chúng được hiển thị rõ là *chưa khả dụng trong bản này* thay vì nút giả.
+Trang **Công cụ** mở các công cụ *Công cụ tiếng Việt*, *Hồ sơ và điền mẫu*, *Đối soát và báo cáo* (xem mục 15) và liệt kê các tính năng nâng cao nằm trong từng trình biên tập.
 
-![Công cụ P1](images/05-cong-cu-p1.png)
+![Trang Công cụ](images/05-cong-cu.png)
 
 ---
 
@@ -451,16 +451,59 @@ Kết quả là JSON trên stdout, tiến độ trên stderr. Mã thoát: `0` th
 
 ---
 
-## 15. Giới hạn của bản hiện tại
+## 15. Tính năng nâng cao và giới hạn hiện tại
 
-Bản 0.1.0 là bản P0. Trạng thái chi tiết từng chức năng ở [`taki/AUDIT.md`](../taki/AUDIT.md) và trong *Cài đặt → Năng lực bản build*.
+Các tính năng dưới đây thuộc nhóm nâng cao (P1). Trạng thái từng mục xem trong *Cài đặt → Năng lực bản build* và [`taki/AUDIT.md`](../taki/AUDIT.md).
 
-- **Word:** mở DOCX có sẵn rồi lưu đè có thể mất phông/cỡ/màu/khoảng cách gốc; chưa sửa header/footer, nhận xét, theo dõi thay đổi; trang hiển thị liền mạch (đường kẻ “Trang N”), số trang là ước lượng.
-- **Excel:** chưa sửa đường viền, định dạng có điều kiện, xác thực dữ liệu, biểu đồ, pivot; biểu đồ và pivot có thể mất khi lưu (ứng dụng cảnh báo khi mở).
-- **PowerPoint:** chưa sửa ghi chú người thuyết trình, nền, theme/master, hiệu ứng chuyển trang.
-- **PDF:** chưa có OCR, chưa sửa chữ/ảnh trong PDF, chưa mở PDF có mật khẩu, chưa điền biểu mẫu/ký số.
+### Công cụ (Trang chủ → Công cụ)
+
+**Công cụ tiếng Việt** — dán văn bản hoặc chọn tệp `.txt/.docx/.xlsx/.csv/.md/.html` gõ bằng bảng mã cũ (TCVN3/ABC, VNI, VIQR, Unicode tổ hợp). Ứng dụng tự nhận diện bảng mã, hiện từng dòng *trước/sau*, đánh dấu dòng *cần kiểm tra lại*; bỏ chọn dòng nào thì dòng đó giữ nguyên. **Lưu bản sao** chuyển trên bản sao — số, công thức và định dạng không bị đụng tới, phông cũ (.VnTime, VNI-Times) được thay bằng Times New Roman/Arial. Thẻ *Kiểm tra phông* liệt kê phông trong tệp DOCX và phông thiếu.
+
+![Công cụ tiếng Việt](images/90-cong-cu-tieng-viet.png)
+
+**Hồ sơ và điền mẫu** — lưu hồ sơ doanh nghiệp (tên, mã số thuế, địa chỉ, người ký, logo) trên máy, rồi điền vào mẫu theo 3 bước *Chọn mẫu → Điền thông tin → Xem trước và tạo*. Ô bắt buộc còn thiếu hiện đỏ và chặn bước tiếp; MST giữ dạng chuỗi (không mất số 0). Nút **Sử dụng** trong Kho mẫu mở thẳng công cụ này. Sửa hồ sơ về sau không làm thay đổi tài liệu đã tạo.
+
+![Hồ sơ và điền mẫu](images/91-ho-so-dien-mau.png)
+
+**Đối soát và báo cáo** — thêm tệp đơn hàng và quyết toán của Shopee/TikTok Shop (CSV/XLSX), chọn kỳ, kênh, loại tiền, rồi đối soát. Quy tắc: tiền là số nguyên, mã đơn là chuỗi; chênh lệch chỉ tính khi *cùng kỳ, cùng sàn, cùng loại tiền*; thiếu một vế hiện **Chưa đủ dữ liệu** (không coi là 0); dòng trùng đưa vào *Dòng cần kiểm tra*. Bấm một dòng để xem dòng nguồn (tệp:dòng). **Xuất Excel** tạo đúng 4 sheet *Tổng hợp, Chi tiết, Dòng cần kiểm tra, Mapping và nguồn*; bước 5 tạo **slide báo cáo** 16:9 có ghi nguồn và kỳ trên từng slide.
+
+![Đối soát](images/92-doi-soat.png)
+
+> Bộ đọc tệp Shopee/TikTok Shop mới được kiểm với **tệp mẫu hư cấu**, chưa đối chiếu với tệp xuất chính thức hiện hành của sàn. Ứng dụng luôn cho bạn xem và sửa ánh xạ cột trước khi đối soát.
+
+### Trong trình biên tập
+
+**PDF — OCR và chuyển đổi.** Nút **OCR** nhận dạng chữ trang scan **ngay trên máy** (tiếng Việt, tiếng Anh, hoặc cả hai), có tiến độ và nút Hủy; văn bản nhận dạng sửa được, từ có độ tin cậy thấp được đánh dấu; lưu thành DOCX/MD/TXT. **PDF sang Word** dùng cho trang đã có lớp chữ. Ngoài ra: **Biểu mẫu** (điền ô), **Chữ ký ảnh** (ghi rõ không phải chữ ký số), **Che dữ liệu** thật (trang bị che được chuyển thành ảnh, chữ bị xóa hẳn, luôn lưu bản sao), và mở **PDF có mật khẩu** (mật khẩu không được lưu).
+
+![OCR PDF](images/93-pdf-ocr.png)
+
+**Bảng tính — Biểu đồ và Phân tích.** *Chèn → Biểu đồ* (cột, thanh, đường, tròn, vùng, phân tán, kết hợp) — lưu thành biểu đồ Excel thật; bảng **Phân tích** có thẻ Biểu đồ / Tóm tắt / Thống kê. Thêm: định dạng có điều kiện, xác thực dữ liệu (danh sách thả xuống), đường viền, định dạng thành bảng, *Văn bản thành cột*, *Loại bỏ trùng*, chuẩn hóa, quản lý tên vùng, truy vết công thức.
+
+![Excel phân tích](images/94-excel-phan-tich.png)
+
+**Văn bản — Xem lại và Tham chiếu.** Thẻ *Xem lại*: nhận xét (trả lời, giải quyết), **Theo dõi thay đổi** (chấp nhận/từ chối từng mục hoặc tất cả), *So sánh* hai tài liệu, **Kiểm tra chính tả tiếng Việt** (gợi ý, bỏ qua, từ điển riêng — chấp nhận từng mục). Thẻ *Tham chiếu*: **Mục lục** và **Trộn thư** từ CSV/XLSX/hồ sơ doanh nghiệp.
+
+![Theo dõi thay đổi](images/95-word-theo-doi-thay-doi.png)
+
+**Markdown — công thức và sơ đồ.** Viết `$…$` hoặc `$$…$$` để có công thức (KaTeX), khối ```` ```mermaid ```` để có sơ đồ; lỗi hiện theo từng khối; xuất HTML/PDF không cần Internet. **HTML** có bảng *Tài nguyên* (kiểm tra liên kết neo, tài nguyên bị chặn) và *Đóng gói một tệp*.
+
+![Công thức Markdown](images/96-markdown-cong-thuc.png)
+
+**Trình chiếu — Thiết kế, Chuyển tiếp, Ghi chú.** 6 chủ đề có sẵn và tùy biến màu/phông; đổi cỡ 16:9 ↔ 4:3 (*Thu phóng* hoặc *Giữ nguyên*, có cảnh báo tràn); nền màu/ảnh; hiệu ứng chuyển trang; ô **ghi chú người thuyết trình**; nhấn **P** khi trình chiếu để mở chế độ người thuyết trình (slide hiện tại, slide kế, ghi chú, đồng hồ); chèn/sửa biểu đồ.
+
+![Thiết kế trình chiếu](images/97-powerpoint-thiet-ke.png)
+
+**Trợ lý AI (tùy chọn, mặc định tắt).** Bật trong *Cài đặt → Trợ lý AI*: chọn **Ollama** chạy trên máy, máy chủ tương thích OpenAI, hoặc **Anthropic** (cần khóa API, lưu mã hóa bằng kho bảo mật của hệ điều hành). Với nhà cung cấp đám mây, ứng dụng nêu rõ máy chủ nhận dữ liệu và yêu cầu bạn đồng ý trước. Trong Văn bản, Markdown, HTML: chọn đoạn → **Trợ lý AI** → xem *phạm vi sẽ gửi* → nhận đề xuất dạng so sánh xóa/thêm → **Áp dụng thay đổi** (một bước hoàn tác) hoặc **Bỏ qua**. Nếu bạn sửa đoạn đó trong lúc chờ, đề xuất bị chặn để tránh ghi đè.
+
+**Lịch sử phiên bản và Bảng lệnh.** *Tệp → Lịch sử phiên bản…* mở lại các bản trước lần Lưu đè (thành bản sao). `Alt+Q` / `Ctrl+Shift+P` mở **Bảng lệnh**: gõ có hoặc không dấu để tìm lệnh.
+
+### Giới hạn còn lại
+
+- **Word:** mở DOCX có sẵn rồi lưu đè có thể mất phông/cỡ/màu/khoảng cách gốc; chưa sửa header/footer; xóa nhiều đoạn khi đang theo dõi thay đổi chưa được ghi nhận; chính tả kiểm theo cấu trúc âm tiết, chưa có từ điển đầy đủ.
+- **Excel:** chưa có PivotTable; thanh dữ liệu và bộ biểu tượng chưa hiển thị; dán/kéo điền chưa kiểm xác thực dữ liệu.
+- **PowerPoint:** hoạt ảnh giữ nguyên nhưng chưa sửa/phát; chưa sửa ô bảng; chế độ người thuyết trình nằm trong cùng cửa sổ (chưa xuất màn hình thứ hai).
+- **PDF:** chưa sửa chữ/ảnh gốc trong PDF; chưa xuất PDF có thể tìm kiếm sau OCR; biểu mẫu chữ tiếng Việt chưa làm phẳng được; PDF có mật khẩu chỉ xem, chưa lưu lại kèm mật khẩu.
 - **Định dạng cũ** DOC/XLS/PPT/ODF và tệp Office có mật khẩu chưa mở được.
-- **Tính năng P1** (công cụ tiếng Việt TCVN3/VNI, hồ sơ doanh nghiệp, đối soát sàn TMĐT, trợ lý AI có duyệt) chưa có trong bản này.
 - Bản cài Windows/macOS chưa ký số; tự cập nhật đang tắt.
 
 ---

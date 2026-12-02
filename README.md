@@ -2,7 +2,7 @@
 
 Bộ văn phòng desktop **miễn phí, chạy trên máy (local-first), mặc định tiếng Việt** cho Windows, macOS và Linux. Một cửa sổ, sáu trình biên tập: **Word (DOCX), Excel (XLSX/CSV), PowerPoint (PPTX), PDF, HTML, Markdown**. Không cần đăng nhập, dùng được khi ngắt mạng. Có CLI và máy chủ MCP để Claude Code / Codex làm việc với tài liệu.
 
-> Đây là bản **P0** theo đặc tả [`docs/TAKI_OFFICE_VIET_01_DAC_TA_CHUC_NANG.md`](docs/TAKI_OFFICE_VIET_01_DAC_TA_CHUC_NANG.md). Trạng thái thực của từng chức năng nằm ở [`taki/AUDIT.md`](taki/AUDIT.md) và trong ứng dụng (Cài đặt → Năng lực bản build). Tính năng P1/P2 được hiển thị là “Không khả dụng trong build” kèm lý do — không có nút giả.
+> Bản 0.2.0 gồm **P0 và các tính năng nâng cao P1** (công cụ tiếng Việt, hồ sơ và điền mẫu, đối soát Shopee/TikTok Shop, OCR, theo dõi thay đổi, biểu đồ, trợ lý AI có duyệt…). Đây là bản dựa trên theo đặc tả [`docs/TAKI_OFFICE_VIET_01_DAC_TA_CHUC_NANG.md`](docs/TAKI_OFFICE_VIET_01_DAC_TA_CHUC_NANG.md). Trạng thái thực của từng chức năng nằm ở [`taki/AUDIT.md`](taki/AUDIT.md) và trong ứng dụng (Cài đặt → Năng lực bản build). Tính năng P1/P2 được hiển thị là “Không khả dụng trong build” kèm lý do — không có nút giả.
 
 ![TAKI Office Việt — Trang chủ](docs/images/01-trang-chu.png)
 
@@ -38,6 +38,7 @@ npm run dev
 | `node taki/smoke.mjs` | Smoke CLI + MCP stdio headless |
 | `xvfb-run -a npm run test:e2e` | E2E Electron thật (Linux cần Xvfb), lưu ảnh chụp ở `tests/e2e/.tmp/screenshots` |
 | `xvfb-run -a node tests/e2e/editors.mjs` | E2E thao tác từng trình biên tập, đọc lại tệp bằng LibreOffice |
+| `xvfb-run -a node tests/e2e/p1.mjs` | E2E tính năng nâng cao: công cụ tiếng Việt, điền mẫu, đối soát, OCR, biểu đồ, theo dõi thay đổi, công thức, chuyển tiếp |
 | `xvfb-run -a npm run docs:screenshots` | Chụp lại toàn bộ ảnh trong `docs/images` từ ứng dụng thật |
 | `npm run dist:linux` / `dist:mac` / `dist:win` | Đóng gói AppImage+DEB / DMG+ZIP / NSIS |
 

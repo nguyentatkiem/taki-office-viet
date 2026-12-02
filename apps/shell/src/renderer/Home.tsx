@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { EDITOR_FOR_FORMAT, type DocFormat, type RecentEntry, type TemplateRecord } from "@taki/core";
+import { CAPABILITIES, EDITOR_FOR_FORMAT, type DocFormat, type RecentEntry, type TemplateRecord } from "@taki/core";
 import { formatBytes, t } from "@taki/i18n";
 import { Icon } from "@taki/ui";
 import { vnIncludes } from "@taki/vn-tools";
@@ -339,10 +339,15 @@ function TemplatesPage({ templates, onTemplate }: { templates: TemplateRecord[];
   );
 }
 
-const PLANNED: { id: string; icon: string; title: string; desc: string }[] = [
-  { id: "PDF-05", icon: "pdf", title: "OCR và chuyển đổi PDF", desc: "Nhận dạng chữ trang scan, chuyển PDF sang DOCX/XLSX." },
-  { id: "DOC-07", icon: "doc", title: "Nhận xét và theo dõi thay đổi", desc: "Comment, Track Changes, So sánh tài liệu." },
-  { id: "AG-05", icon: "spark", title: "Trợ lý AI có duyệt", desc: "Đề xuất theo vùng chọn, có diff, Áp dụng/Bỏ qua và Hoàn tác." },
+/** Tính năng P1 nằm trong trình biên tập (không phải tab công cụ): trạng thái đọc từ registry năng lực. */
+const IN_EDITORS: { id: string; icon: string; title: string; desc: string }[] = [
+  { id: "PDF-05", icon: "pdf", title: "OCR và chuyển đổi PDF", desc: "Mở PDF → nút “OCR” hoặc “Chuyển đổi”: nhận dạng chữ tiếng Việt trên máy, lưu DOCX/MD/TXT." },
+  { id: "PDF-06", icon: "pdf", title: "Biểu mẫu, chữ ký ảnh, che dữ liệu", desc: "Mở PDF → “Biểu mẫu” / “Chữ ký ảnh” / “Che dữ liệu” (luôn lưu bản sao)." },
+  { id: "DOC-07", icon: "doc", title: "Nhận xét, theo dõi thay đổi, so sánh", desc: "Văn bản → thẻ “Xem lại”." },
+  { id: "DOC-08", icon: "doc", title: "Mục lục và trộn thư", desc: "Văn bản → thẻ “Tham chiếu”." },
+  { id: "VN-08", icon: "check", title: "Chính tả tiếng Việt", desc: "Văn bản → “Xem lại” → “Kiểm tra chính tả”; chấp nhận từng gợi ý." },
+  { id: "XLS-07", icon: "sheet", title: "Biểu đồ và phân tích", desc: "Bảng tính → “Chèn → Biểu đồ” hoặc “Xem → Phân tích”." },
+  { id: "AG-05", icon: "spark", title: "Trợ lý AI có duyệt", desc: "Bật trong Cài đặt → Trợ lý AI; dùng nút “Trợ lý AI” trong Văn bản, Markdown, HTML." },
 ];
 
 function ToolsPage({ onTool }: { onTool: (id: string) => void }) {
@@ -364,21 +369,27 @@ function ToolsPage({ onTool }: { onTool: (id: string) => void }) {
           </button>
         ))}
       </div>
-      <h2 className="hm-h2">Sắp có</h2>
-      <p className="hm-sub">Chỉ được bật khi engine, giao diện và các trường hợp lỗi đã được kiểm thử — bản này hiển thị rõ trạng thái thay vì nút giả.</p>
+      <h2 className="hm-h2">Trong trình biên tập</h2>
+      <p className="hm-sub">Các tính năng nâng cao sau nằm ngay trong trình biên tập tương ứng.</p>
       <div className="hm-tools">
-        {PLANNED.map((x) => (
-          <div key={x.id} className="hm-tool" aria-disabled="true">
-            <span className="hm-tool-icon">
-              <Icon name={x.icon} size={22} />
-            </span>
-            <div>
-              <strong>{x.title}</strong>
-              <p>{x.desc}</p>
-              <span className="hm-badge">{x.id} · {t("capability.states.unavailable")}</span>
+        {IN_EDITORS.map((x) => {
+          const cap = CAPABILITIES.find((c) => c.id === x.id);
+          const on = !!cap && cap.state !== "unavailable" && cap.state !== "planned";
+          return (
+            <div key={x.id} className={`hm-tool ${on ? "is-info" : ""}`} aria-disabled={!on}>
+              <span className="hm-tool-icon">
+                <Icon name={x.icon} size={22} />
+              </span>
+              <div>
+                <strong>{x.title}</strong>
+                <p>{x.desc}</p>
+                <span className={`hm-badge ${on ? "is-live" : ""}`}>
+                  {x.id} · {t(`capability.states.${cap?.state ?? "unavailable"}`)}
+                </span>
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

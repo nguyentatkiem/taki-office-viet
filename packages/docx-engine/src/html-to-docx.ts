@@ -86,9 +86,19 @@ interface Ctx {
   listInstance: number;
   blockquote: number;
   contentWidthPx: number;
+  /** Trạng thái riêng của một lần xuất — KHÔNG dùng biến cấp module (xuất song song không được lẫn nhau). */
+  st: DocState;
 }
 
-let instanceCounter = 0;
+interface DocState {
+  review: ReviewState;
+  /** Giá trị bắt đầu khác 1 của <ol start>, mỗi giá trị một cấu hình đánh số. */
+  usedStarts: Set<number>;
+  instanceCounter: number;
+  /** Ảnh có thay đổi theo dõi (chèn/xóa) — bọc w:ins/w:del quanh run ảnh ở bước hậu xử lý. */
+  trackedImgs: { kind: "ins" | "del"; author: string; date: string; id: number; name: string }[];
+}
+
 /** Trạng thái một lần xuất: phạm vi nhận xét (phần tử đầu/cuối của mỗi id), bộ đếm revision, mục lục. */
 interface ReviewState {
   firstEl: Map<string, HTMLElement>;
@@ -98,10 +108,7 @@ interface ReviewState {
   revCounter: number;
   tocs: { level: number; text: string }[][];
 }
-let review: ReviewState = { firstEl: new Map(), lastEl: new Map(), num: new Map(), replies: new Map(), revCounter: 0, tocs: [] };
 const TOC_MARK = (k: number) => `\uE000TOC${k}\uE001`;
-/** Giá trị bắt đầu khác 1 của <ol start>, mỗi giá trị một cấu hình đánh số. */
-const usedStarts = new Set<number>();
 
 const BLOCK_TAGS = new Set([
   "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table", "blockquote", "pre", "hr", "div", "section", "article", "header", "footer", "main", "figure", "figcaption", "body", "html", "thead", "tbody", "tfoot", "tr",
@@ -190,8 +197,12 @@ function styleFromElement(el: HTMLElement, base: RunStyle): RunStyle {
   if (tag === "strong" || tag === "b") s.bold = true;
   if (tag === "em" || tag === "i") s.italics = true;
   const revAuthor = el.getAttribute("data-author");
+  const trackedDel = el.getAttribute("data-tracked-del");
   if ((tag === "ins" || tag === "del") && revAuthor !== undefined) {
     s.rev = { kind: tag, author: revAuthor || "Không rõ", date: el.getAttribute("data-date") || new Date().toISOString() };
+  } else if (trackedDel !== undefined && tag !== "img") {
+    // Trường trộn bị xóa khi theo dõi thay đổi: xuất phần hiển thị «Tên» dạng chữ bị xóa.
+    s.rev = { kind: "del", author: trackedDel || "Không rõ", date: el.getAttribute("data-tracked-date") || new Date().toISOString() };
   } else {
     if (tag === "u" || tag === "ins") s.underline = true;
     if (tag === "s" || tag === "strike" || tag === "del") s.strike = true;
@@ -233,10 +244,10 @@ export function stripXmlInvalid(t: string): string {
   return t.replace(XML_INVALID, "");
 }
 
-function textRun(text: string, s: RunStyle, extra: { break?: number } = {}): TextRun {
+function textRun(ctx: Ctx, text: string, s: RunStyle, extra: { break?: number } = {}): TextRun {
   if (s.rev) {
     const opts = runOptions(text, s, extra);
-    const meta = { id: ++review.revCounter, author: s.rev.author, date: normDate(s.rev.date) };
+    const meta = { id: ++ctx.st.review.revCounter, author: s.rev.author, date: normDate(s.rev.date) };
     // InsertedTextRun/DeletedTextRun là ParagraphChild như TextRun; ép kiểu để dùng chung đường xử lý run.
     return (s.rev.kind === "ins" ? new InsertedTextRun({ ...opts, ...meta }) : new DeletedTextRun({ ...opts, ...meta })) as unknown as TextRun;
   }
@@ -271,7 +282,7 @@ function decodeText(n: Node): string {
   return (n as unknown as { text: string }).text ?? n.rawText;
 }
 
-function imageRun(el: HTMLElement, ctx: Ctx): ImageRun | null {
+function imageRun(el: HTMLElement, ctx: Ctx, rev0?: RunStyle["rev"]): ImageRun | null {
   const src = el.getAttribute("src") ?? "";
   const m = /^data:image\/(png|jpe?g|gif|bmp);base64,(.+)$/i.exec(src.replace(/\s/g, ""));
   if (!m) return null;
@@ -292,11 +303,21 @@ function imageRun(el: HTMLElement, ctx: Ctx): ImageRun | null {
     w = ctx.contentWidthPx;
   }
   const alt = el.getAttribute("alt") ?? "";
+  // Ảnh bị xóa/chèn khi theo dõi thay đổi (data-tracked-del/ins, hoặc nằm trong <del>/<ins> có tác giả).
+  let name = alt || "Ảnh";
+  const tDel = el.getAttribute("data-tracked-del");
+  const tIns = el.getAttribute("data-tracked-ins");
+  const rev = tDel !== undefined ? { kind: "del" as const, author: tDel } : tIns !== undefined ? { kind: "ins" as const, author: tIns } : rev0 ? { kind: rev0.kind, author: rev0.author } : null;
+  if (rev) {
+    const k = ctx.st.trackedImgs.length;
+    ctx.st.trackedImgs.push({ kind: rev.kind, author: rev.author || "Không rõ", date: normDate(el.getAttribute("data-tracked-date") || rev0?.date || ""), id: ++ctx.st.review.revCounter, name });
+    name = `__takiTrkImg${k}__`;
+  }
   return new ImageRun({
     type,
     data,
     transformation: { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) },
-    altText: { name: alt || "Ảnh", description: alt, title: el.getAttribute("title") ?? alt },
+    altText: { name, description: alt, title: el.getAttribute("title") ?? alt },
   });
 }
 
@@ -310,14 +331,14 @@ function inlines(nodes: Node[], s: RunStyle, ctx: Ctx, pre = false): ParagraphCh
       if (!t) continue;
       if (pre) {
         const lines = t.split(/\r?\n/);
-        lines.forEach((line, i) => out.push(textRun(line, s, i > 0 ? { break: 1 } : {})));
+        lines.forEach((line, i) => out.push(textRun(ctx, line, s, i > 0 ? { break: 1 } : {})));
       } else {
         // \v (ngắt dòng mềm của Word) → xuống dòng; \f → ngắt trang.
         const parts = t.split(/([\x0B\x0C])/);
         for (const part of parts) {
-          if (part === "\x0B") out.push(textRun("", s, { break: 1 }));
+          if (part === "\x0B") out.push(textRun(ctx, "", s, { break: 1 }));
           else if (part === "\x0C") out.push(new PageBreak());
-          else if (stripXmlInvalid(part)) out.push(textRun(part, s));
+          else if (stripXmlInvalid(part)) out.push(textRun(ctx, part, s));
         }
       }
       continue;
@@ -325,28 +346,29 @@ function inlines(nodes: Node[], s: RunStyle, ctx: Ctx, pre = false): ParagraphCh
     if (!isElement(n)) continue;
     const tag = tagOf(n);
     if (tag === "br") {
-      out.push(textRun("", s, { break: 1 }));
+      out.push(textRun(ctx, "", s, { break: 1 }));
       continue;
     }
     if (tag === "img") {
-      const img = imageRun(n, ctx);
+      const img = imageRun(n, ctx, s.rev);
       if (img) out.push(img);
-      else if (n.getAttribute("alt")) out.push(textRun(`[${n.getAttribute("alt")}]`, s));
+      else if (n.getAttribute("alt")) out.push(textRun(ctx, `[${n.getAttribute("alt")}]`, s));
       continue;
     }
     if (tag === "script" || tag === "style" || tag === "colgroup" || tag === "col") continue;
     if (BLOCK_TAGS.has(tag)) continue; // khối lồng xử lý ở cấp block
     const ns = styleFromElement(n, s);
-    const cids = commentIdsOf(n);
+    const review = ctx.st.review;
+    const cids = commentIdsOf(review, n);
     if (cids.length) {
-      for (const id of cids) if (review.firstEl.get(id) === n) for (const x of withReplies(id)) out.push(new CommentRangeStart(review.num.get(x)!));
+      for (const id of cids) if (review.firstEl.get(id) === n) for (const x of withReplies(review, id)) out.push(new CommentRangeStart(review.num.get(x)!));
     }
     const kids = inlines(n.childNodes, ns, ctx, pre);
     if (cids.length) {
       out.push(...kids);
       for (const id of cids)
         if (review.lastEl.get(id) === n)
-          for (const x of withReplies(id)) {
+          for (const x of withReplies(review, id)) {
             out.push(new CommentRangeEnd(review.num.get(x)!));
             out.push(new TextRun({ children: [new CommentReference(review.num.get(x)!)] }));
           }
@@ -362,13 +384,13 @@ function inlines(nodes: Node[], s: RunStyle, ctx: Ctx, pre = false): ParagraphCh
   return out;
 }
 
-function commentIdsOf(el: HTMLElement): string[] {
+function commentIdsOf(review: ReviewState, el: HTMLElement): string[] {
   const v = el.getAttribute("data-comment-ids");
   if (!v) return [];
   return v.split(",").map((x) => x.trim()).filter((x) => review.num.has(x));
 }
 
-function withReplies(id: string): string[] {
+function withReplies(review: ReviewState, id: string): string[] {
   return [id, ...(review.replies.get(id) ?? [])];
 }
 
@@ -461,7 +483,7 @@ function blocks(nodes: Node[], ctx: Ctx, base: RunStyle = {}): (Paragraph | Tabl
       } catch {
         entries = [];
       }
-      const k = review.tocs.push(Array.isArray(entries) ? entries.filter((e) => e && typeof e.text === "string") : []) - 1;
+      const k = ctx.st.review.tocs.push(Array.isArray(entries) ? entries.filter((e) => e && typeof e.text === "string") : []) - 1;
       out.push(new Paragraph({ children: [new TextRun(TOC_MARK(k))] }));
       continue;
     }
@@ -486,7 +508,7 @@ function blocks(nodes: Node[], ctx: Ctx, base: RunStyle = {}): (Paragraph | Tabl
         // Mỗi dòng một đoạn style "Code": mammoth ghép lại thành một <pre> khi mở lại.
         const raw = el.textContent.replace(/\r\n?/g, "\n").replace(/\n$/, "");
         for (const line of raw.split("\n")) {
-          out.push(new Paragraph({ style: "Code", children: [textRun(line, codeStyle)], shading: { type: ShadingType.CLEAR, fill: "F3F3F3", color: "auto" }, indent: ctx.blockquote ? { left: ctx.blockquote * 567 } : undefined }));
+          out.push(new Paragraph({ style: "Code", children: [textRun(ctx, line, codeStyle)], shading: { type: ShadingType.CLEAR, fill: "F3F3F3", color: "auto" }, indent: ctx.blockquote ? { left: ctx.blockquote * 567 } : undefined }));
         }
         break;
       }
@@ -503,9 +525,9 @@ function blocks(nodes: Node[], ctx: Ctx, base: RunStyle = {}): (Paragraph | Tabl
         let ref = tag === "ol" ? "tk-number" : "tk-bullet";
         if (tag === "ol" && start !== 1) {
           ref = `tk-number-s${start}`;
-          usedStarts.add(start);
+          ctx.st.usedStarts.add(start);
         }
-        const instance = tag === "ol" ? ++instanceCounter : 0;
+        const instance = tag === "ol" ? ++ctx.st.instanceCounter : 0;
         const level = ctx.listRef === null ? 0 : ctx.listDepth + 1;
         for (const li of el.childNodes) {
           if (!isElement(li)) continue;
@@ -555,7 +577,7 @@ function listItem(li: HTMLElement, ctx: Ctx, s: RunStyle): (Paragraph | Table)[]
   const isTask = li.getAttribute("data-type") === "taskItem" || li.getAttribute("data-checked") !== undefined;
   const checked = li.getAttribute("data-checked") === "true";
   const emit = (el: HTMLElement | null, kids: ParagraphChild[]) => {
-    if (isTask && first) kids.unshift(textRun(checked ? "☑ " : "☐ ", s));
+    if (isTask && first) kids.unshift(textRun(ctx, checked ? "☑ " : "☐ ", s));
     if (first) {
       out.push(new Paragraph({ children: kids.length ? kids : [new TextRun("")], numbering, alignment: el ? alignmentOf(el) : undefined }));
       first = false;
@@ -665,10 +687,9 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
   const margins = opts.margins ?? DEFAULT_MARGINS;
   const pageWidth = opts.landscape ? size.height : size.width;
   const contentWidthPx = Math.max(100, Math.round((pageWidth - margins.left - margins.right) / 15));
-  instanceCounter = 0;
-  usedStarts.clear();
-  review = prepareReview(body, opts.comments ?? []);
-  const ctx: Ctx = { listDepth: 0, listRef: null, listInstance: 0, blockquote: 0, contentWidthPx };
+  const review = prepareReview(body, opts.comments ?? []);
+  const st: DocState = { review, usedStarts: new Set(), instanceCounter: 0, trackedImgs: [] };
+  const ctx: Ctx = { listDepth: 0, listRef: null, listInstance: 0, blockquote: 0, contentWidthPx, st };
   let children = blocks(body.childNodes, ctx);
   if (!children.length || !(children[children.length - 1] instanceof Paragraph)) children = [...children, new Paragraph({ children: [] })];
   const font = opts.font ?? DEFAULT_FONT;
@@ -711,7 +732,7 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
       config: [
         { reference: "tk-bullet", levels: levels("bullet") },
         { reference: "tk-number", levels: levels("number") },
-        ...[...usedStarts].map((n) => ({ reference: `tk-number-s${n}`, levels: levels("number", n) })),
+        ...[...st.usedStarts].map((n) => ({ reference: `tk-number-s${n}`, levels: levels("number", n) })),
       ],
     },
     sections: [
@@ -730,8 +751,8 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
   const bytes = base64ToBytes(b64);
   const needToc = review.tocs.length > 0;
   const needExt = commentList.some((c) => c.parentId || c.done);
-  if (!needToc && !needExt) return bytes;
-  return postProcess(bytes, { tocs: review.tocs, comments: needExt ? commentList : [] });
+  if (!needToc && !needExt && !st.trackedImgs.length) return bytes;
+  return postProcess(bytes, { tocs: review.tocs, comments: needExt ? commentList : [], num: review.num, imgs: st.trackedImgs });
 }
 
 /** Chuẩn bị phạm vi nhận xét: phần tử đầu/cuối theo thứ tự tài liệu cho mỗi id; trả lời gắn vào phạm vi của nhận xét gốc. */
@@ -757,13 +778,29 @@ function prepareReview(body: HTMLElement, comments: CommentInfo[]): ReviewState 
 }
 
 /** Hậu xử lý gói: chèn trường Mục lục (TOC) có nội dung lưu sẵn; commentsExtended cho trả lời/đã giải quyết. */
-async function postProcess(bytes: Uint8Array, p: { tocs: { level: number; text: string }[][]; comments: CommentInfo[] }): Promise<Uint8Array> {
+async function postProcess(
+  bytes: Uint8Array,
+  p: { tocs: { level: number; text: string }[][]; comments: CommentInfo[]; num: Map<string, number>; imgs: DocState["trackedImgs"] },
+): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(bytes);
+  if (p.imgs.length) {
+    // Run chứa ảnh có thay đổi: bọc <w:del>/<w:ins> (hợp lệ theo OOXML) và trả lại tên ảnh thật.
+    let xml = (await zip.file("word/document.xml")!.async("string")) as string;
+    xml = xml.replace(/<w:r(?:\s[^>]*)?>(?:(?!<\/w:r>)[\s\S])*?__takiTrkImg(\d+)__(?:(?!<\/w:r>)[\s\S])*?<\/w:r>/g, (run, k: string) => {
+      const t = p.imgs[Number(k)];
+      if (!t) return run;
+      const fixed = run.split(`__takiTrkImg${k}__`).join(escapeXml(t.name));
+      const tag = t.kind === "del" ? "w:del" : "w:ins";
+      return `<${tag} w:id="${t.id}" w:author="${escapeXml(t.author)}" w:date="${t.date}">${fixed}</${tag}>`;
+    });
+    zip.file("word/document.xml", xml);
+  }
   if (p.tocs.length) {
     let xml = (await zip.file("word/document.xml")!.async("string")) as string;
     p.tocs.forEach((entries, k) => {
       const re = new RegExp(`<w:p\\b(?:(?!<w:p\\b)[\\s\\S])*?\uE000TOC${k}\uE001[\\s\\S]*?</w:p>`);
-      xml = xml.replace(re, tocXml(entries));
+      // Hàm thay thế: tránh $', $&, $` trong tiêu đề bị hiểu là mẫu đặc biệt của String.replace.
+      xml = xml.replace(re, () => tocXml(entries));
     });
     zip.file("word/document.xml", xml);
   }
@@ -775,7 +812,7 @@ async function postProcess(bytes: Uint8Array, p: { tocs: { level: number; text: 
       paraIds.set(c.id, pid);
     });
     const byNum = new Map<number, CommentInfo>();
-    for (const c of p.comments) byNum.set(review.num.get(c.id)!, c);
+    for (const c of p.comments) byNum.set(p.num.get(c.id)!, c);
     cx = cx.replace(/<w:comment\b([^>]*)>([\s\S]*?)<\/w:comment>/g, (m, a: string, inner: string) => {
       const num = Number(/w:id="(\d+)"/.exec(a)?.[1]);
       const c = byNum.get(num);

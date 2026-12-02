@@ -40,6 +40,7 @@ import {
 } from "./review";
 import { ReviewPanel } from "./ReviewPanel";
 import { suggest } from "./spell";
+import { applyTextDiff, rangeTouched } from "./aiApply";
 import { DocImage, DocLink, FindHighlight, FontSize, Indent, PageBreak, ParagraphStyle, findInDoc, findKey, type Match } from "./extensions";
 import { BigBtn, Dropdown, DxIcon, Group, HRuler, MenuItem, Swatches, TBtn, VRuler } from "./parts";
 import { DEFAULT_FONT, DEFAULT_SIZE_PT, FONTS, HIGHLIGHTS, MARGIN_PRESETS, SAVE_HINT, SIZES, STYLES, TEXT_COLORS, WARNING_TEXT, type StyleId } from "./strings";
@@ -224,7 +225,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       DeletionMark,
       TocNode,
       MergeField,
-      TrackChanges.configure({ author: storedAuthor() ?? "Tôi" }),
+      TrackChanges.configure({ author: storedAuthor() ?? "Tôi", onBlocked: (msg) => hostRef.current.notify(msg, "warning") }),
       SpellCheck,
     ],
     content: initialHtml,
@@ -518,15 +519,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
     const onTr = ({ transaction }: { transaction: import("@tiptap/pm/state").Transaction }) => {
       const r = aiRange.current;
       if (!r || !transaction.docChanged) return;
-      const from = transaction.mapping.map(r.from, 1);
-      const to = transaction.mapping.map(r.to, -1);
-      const touched = transaction.steps.some((st) => {
-        let hit = false;
-        st.getMap().forEach((a, b) => {
-          if (a < r.to && b > r.from) hit = true;
-        });
-        return hit;
-      });
+      // Bất kỳ bước nào chạm vào vùng — kể cả thêm/bỏ định dạng — làm đề xuất trở nên cũ.
+      const { touched, from, to } = rangeTouched(transaction, r.from, r.to);
       aiRange.current = { ...r, from, to, dirty: r.dirty || touched || to < from };
     };
     editor.on("transaction", onTr);
@@ -568,16 +562,9 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       host.notify("Đoạn chữ đã thay đổi trong lúc chờ đề xuất — hãy gửi lại.", "warning");
       return;
     }
-    const paras = text.replace(/\r\n?/g, "\n").split(/\n{2,}/).map((x) => x.trim()).filter(Boolean);
-    if (paras.length <= 1) {
-      editor.view.dispatch(editor.state.tr.insertText((paras[0] ?? "").replace(/\n/g, " "), r.from, r.to));
-    } else {
-      // Nhiều đoạn: một lệnh chèn = một bước hoàn tác.
-      editor
-        .chain()
-        .insertContentAt({ from: r.from, to: r.to }, paras.map((t) => ({ type: "paragraph", content: [{ type: "text", text: t.replace(/\n/g, " ") }] })))
-        .run();
-    }
+    // So khớp theo từ: chỉ sửa phần khác, giữ định dạng/ảnh/liên kết của phần không đổi (một bước hoàn tác).
+    const tr = applyTextDiff(editor.state.tr, r.from, r.to, text);
+    if (tr.docChanged) editor.view.dispatch(tr);
     aiRange.current = null;
     setAiTarget(null);
     setSide(null);

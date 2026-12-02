@@ -4,6 +4,7 @@ import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { foldForSearch, removeDiacritics } from "@taki/vn-tools";
+import { trackDelAttrs } from "./review";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {
@@ -222,6 +223,8 @@ export const DocImage = Image.extend({
       ...this.parent?.(),
       width: { default: null, parseHTML: (el) => (el as HTMLElement).getAttribute("width"), renderHTML: (a) => (a.width ? { width: a.width } : {}) },
       height: { default: null, parseHTML: (el) => (el as HTMLElement).getAttribute("height"), renderHTML: (a) => (a.height ? { height: a.height } : {}) },
+      // Ảnh bị xóa khi theo dõi thay đổi (hiển thị mờ, gạch; Chấp nhận mới xóa hẳn).
+      ...trackDelAttrs,
     };
   },
 }).configure({ inline: true, allowBase64: true });

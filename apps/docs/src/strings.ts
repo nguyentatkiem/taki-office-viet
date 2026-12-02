@@ -3,7 +3,10 @@ export const WARNING_TEXT: Record<string, string> = {
   formattingSimplified:
     "Tệp DOCX được mở ở chế độ tương thích: cấu trúc (đề mục, danh sách, bảng, ảnh, đậm/nghiêng) được giữ, nhưng phông, cỡ chữ, màu và khoảng cách gốc có thể không được giữ khi lưu lại.",
   headerFooter: "Tệp có header/footer. Bản này chưa sửa được header/footer và sẽ không giữ chúng khi lưu (DOC-05).",
-  trackChanges: "Tệp có Track Changes. Các thay đổi đang theo dõi được hiển thị như đã chấp nhận/bỏ và sẽ không còn khi lưu (DOC-07 · P1).",
+  trackChanges:
+    "Tệp có thay đổi theo dõi ở dấu đoạn (tách/nối đoạn). Chèn/xóa chữ vẫn được giữ, nhưng việc tách/nối đoạn được coi như đã chấp nhận và sẽ không còn là thay đổi khi lưu.",
+  formatChanges:
+    "Tệp có lịch sử thay đổi định dạng (Track Changes cho định dạng). Định dạng hiện tại được giữ, nhưng lịch sử thay đổi định dạng được coi như đã chấp nhận và sẽ không còn khi lưu.",
   comments: "Tệp có nhận xét. Nhận xét chưa hiển thị và sẽ không được giữ khi lưu (DOC-07 · P1).",
   sections: "Tệp có nhiều section. Thiết lập trang riêng từng section sẽ được gộp thành một khi lưu.",
   unsupportedObjects: "Tệp có đối tượng chưa hỗ trợ (biểu đồ, SmartArt, hộp văn bản, công thức…). Các đối tượng này có thể bị mất khi lưu.",

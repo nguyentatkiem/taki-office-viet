@@ -22,7 +22,7 @@ export const STYLE_MAP = [
 ];
 
 /** Khóa cảnh báo (i18n ở editor): phần tệp không được giữ khi lưu lại. */
-export type ImportWarning = "headerFooter" | "trackChanges" | "comments" | "sections" | "unsupportedObjects" | "footnotes" | "fields" | "macro";
+export type ImportWarning = "headerFooter" | "trackChanges" | "formatChanges" | "comments" | "sections" | "unsupportedObjects" | "footnotes" | "fields" | "macro";
 
 export interface ImportResult {
   html: string;
@@ -43,7 +43,11 @@ export async function inspectDocx(bytes: Uint8Array): Promise<{ warnings: Import
   const warnings = new Set<ImportWarning>();
   const docXml = (await zip.file("word/document.xml")?.async("string")) ?? "";
   if (names.some((n) => /^word\/(header|footer)\d*\.xml$/.test(n)) || /<w:(headerReference|footerReference)\b/.test(docXml)) warnings.add("headerFooter");
-  // Nhận xét và theo dõi thay đổi được hỗ trợ (DOC-07): không còn cảnh báo.
+  // Chèn/xóa chữ và nhận xét được hỗ trợ (DOC-07). Phần CHƯA giữ được thì cảnh báo:
+  // - thay đổi định dạng (rPrChange/pPrChange/…): lịch sử định dạng được coi như đã chấp nhận;
+  // - dấu đoạn bị chèn/xóa (tách/nối đoạn): việc tách/nối được coi như đã chấp nhận.
+  if (/<w:(rPrChange|pPrChange|sectPrChange|tblPrChange|tcPrChange|trPrChange|tblGridChange|numberingChange)\b/.test(docXml)) warnings.add("formatChanges");
+  if (/<w:pPr\b(?:(?!<\/w:pPr>)[\s\S])*?<w:rPr\b(?:(?!<\/w:rPr>)[\s\S])*?<w:(ins|del)\b[^>]*\/>/.test(docXml)) warnings.add("trackChanges");
   const sectCount = (docXml.match(/<w:sectPr\b/g) ?? []).length;
   if (sectCount > 1) warnings.add("sections");
   if (/<c:chart\b|<dgm:|<w:object\b|<wps:txbx\b|<v:textbox\b|<m:oMath\b|<w14:|<w:sdt\b/.test(docXml)) warnings.add("unsupportedObjects");

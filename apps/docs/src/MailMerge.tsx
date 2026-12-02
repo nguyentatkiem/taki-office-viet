@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { fillMergeFields, mergeDocx, mergeFieldsIn, recordsFromTable, type ExportOptions, type MergeRecord } from "@taki/docx-engine";
+import { acceptAllChanges, fillMergeFields, mergeDocx, mergeFieldsIn, recordsFromTable, type ExportOptions, type MergeRecord } from "@taki/docx-engine";
 import { decodeText, detectDelimiter, parseCsv } from "@taki/vn-tools";
 import { sanitizeHtml } from "@taki/markup";
 import { Banner, Button, Field, Modal, type EditorHost } from "@taki/ui";
@@ -58,7 +58,10 @@ export async function readProfiles(): Promise<MergeData | null> {
 }
 
 /** Hộp thoại trộn thư: xem trước từng bản ghi, cảnh báo trường thiếu, tạo một DOCX (mỗi bản ghi một trang). */
-export function MailMergeDialog({ html, data, setup, baseName, host, onClose }: { html: string; data: MergeData; setup: ExportOptions; baseName: string; host: EditorHost; onClose: () => void }) {
+export function MailMergeDialog({ html: rawHtml, data, setup, baseName, host, onClose }: { html: string; data: MergeData; setup: ExportOptions; baseName: string; host: EditorHost; onClose: () => void }) {
+  // Mẫu có thay đổi theo dõi: trộn trên bản đã chấp nhận hết (không chép lịch sử sửa vào từng thư).
+  const accepted = useMemo(() => acceptAllChanges(rawHtml), [rawHtml]);
+  const html = accepted.html;
   const fields = useMemo(() => mergeFieldsIn(html), [html]);
   const [i, setI] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -94,6 +97,9 @@ export function MailMergeDialog({ html, data, setup, baseName, host, onClose }: 
       <p className="dx-mm-sub">
         Nguồn: <strong>{data.name}</strong> · {n} bản ghi · {fields.length} trường trong tài liệu
       </p>
+      {accepted.count > 0 && (
+        <Banner kind="warning">Mẫu đang có {accepted.count} thay đổi được theo dõi — khi trộn, mọi thay đổi được coi là đã chấp nhận (phần xóa bị bỏ, phần chèn giữ lại). Tài liệu gốc không bị sửa.</Banner>
+      )}
       {!fields.length && <Banner kind="warning">Tài liệu chưa có trường trộn. Dùng Tham chiếu → Chèn trường để thêm «Tên cột».</Banner>}
       {unknown.length > 0 && <Banner kind="warning">Trường không có trong nguồn dữ liệu: {unknown.map((f) => `«${f}»`).join(", ")}.</Banner>}
       {missingCount > 0 && <Banner kind="info">{missingCount} bản ghi thiếu giá trị ở ít nhất một trường — chỗ thiếu được giữ nguyên «Tên trường».</Banner>}

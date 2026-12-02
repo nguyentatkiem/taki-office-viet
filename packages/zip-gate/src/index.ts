@@ -126,7 +126,8 @@ export async function sniff(bytes: Uint8Array, fileName: string): Promise<SniffR
     if (!isPdf(bytes)) return { format: "pdf", status: "unsupported", reasonKey: "sniff.notPdf", warnings };
     const tail = new TextDecoder("latin1").decode(bytes.length > 4096 ? bytes.subarray(bytes.length - 4096) : bytes);
     const whole = bytes.length < 8 * 1024 * 1024 ? new TextDecoder("latin1").decode(bytes) : tail;
-    if (/\/Encrypt\s/.test(whole)) return { format: "pdf", status: "unsupported", reasonKey: "sniff.pdfEncrypted", warnings };
+    // PDF-07: PDF có mật khẩu vẫn mở được — trình PDF hỏi mật khẩu (không lưu mật khẩu ở đâu cả).
+    if (/\/Encrypt\s/.test(whole)) warnings.push("encrypted");
     if (/\/ByteRange\s*\[/.test(whole)) warnings.push("signature");
     if (/\/AcroForm/.test(whole)) warnings.push("form");
     return { format: "pdf", status: "editable", warnings };

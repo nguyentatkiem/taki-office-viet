@@ -23,7 +23,7 @@ export function errorText(e: ErrorPayload): string {
 }
 
 function warningMessages(keys: string[]): string[] {
-  const map: Record<string, string> = { macro: "sniff.macroWarning", signature: "sniff.signatureWarning", form: "sniff.formWarning" };
+  const map: Record<string, string> = { macro: "sniff.macroWarning", signature: "sniff.signatureWarning", form: "sniff.formWarning", encrypted: "sniff.encryptedWarning" };
   return keys.filter((k) => map[k]).map((k) => t(map[k]));
 }
 

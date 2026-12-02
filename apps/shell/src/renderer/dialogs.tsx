@@ -164,10 +164,13 @@ export function OpenFilesDialog({ files, onOpen, onCancel }: { files: Classified
         </div>
         {files.map((f) => {
           const locked = f.sniff.reasonKey === "sniff.encrypted" || f.sniff.reasonKey === "sniff.pdfEncrypted";
-          const v = locked ? { icon: "lock", cls: "warn", label: "Có bảo vệ" } : STATUS_VIEW[f.sniff.status];
+          const pdfPass = f.sniff.warnings.includes("encrypted");
+          const v = locked ? { icon: "lock", cls: "warn", label: "Có bảo vệ" } : pdfPass ? { icon: "lock", cls: "ok", label: "Sẵn sàng · có mật khẩu" } : STATUS_VIEW[f.sniff.status];
           const detail = f.sniff.reasonKey
             ? t(f.sniff.reasonKey, { actual: (f.sniff.warnings[0] ?? "").toUpperCase() })
-            : f.sniff.warnings.includes("macro")
+            : pdfPass
+              ? t("sniff.encryptedWarning")
+              : f.sniff.warnings.includes("macro")
               ? t("sniff.macroWarning")
               : f.sniff.warnings.includes("signature")
                 ? t("sniff.signatureWarning")

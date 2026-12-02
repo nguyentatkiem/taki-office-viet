@@ -66,6 +66,7 @@ export const vi = {
     macroWarning: "Tệp có macro VBA. Macro sẽ không được chạy và có thể không được giữ khi lưu.",
     signatureWarning: "PDF có chữ ký số. Mọi thay đổi sẽ làm chữ ký mất hiệu lực — hãy dùng Lưu bản sao.",
     formWarning: "PDF có biểu mẫu. Thao tác trang có thể làm mất biểu mẫu.",
+    encryptedWarning: "PDF được bảo vệ bằng mật khẩu. Nhập mật khẩu để xem; mật khẩu không được lưu lại.",
   },
   actions: {
     save: "Lưu",

@@ -31,7 +31,9 @@ describe("sniff", () => {
   });
   it("pdf hỏng / mã hóa", async () => {
     expect((await sniff(new TextEncoder().encode("hello"), "x.pdf")).reasonKey).toBe("sniff.notPdf");
-    expect((await sniff(new TextEncoder().encode("%PDF-1.7\n/Encrypt 5 0 R\n"), "x.pdf")).reasonKey).toBe("sniff.pdfEncrypted");
+    const enc = await sniff(new TextEncoder().encode("%PDF-1.7\n/Encrypt 5 0 R\n"), "x.pdf");
+    expect(enc.status).toBe("editable");
+    expect(enc.warnings).toContain("encrypted");
   });
   it("định dạng cũ cần chuyển đổi", async () => {
     expect((await sniff(new Uint8Array([1, 2]), "cu.doc")).status).toBe("needsConversion");

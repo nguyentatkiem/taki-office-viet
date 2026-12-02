@@ -3,11 +3,11 @@ import { existsSync, promises as fsp, statSync } from "node:fs";
 import path from "node:path";
 import { EXTENSIONS, formatFromName, fromSystemError, LEGACY_EXTENSIONS, replaceExt, TakiError, type DocFormat, type ExportFormat } from "@taki/core";
 import { IPC, type ExportRequest, type MenuCommand, type Result, type SaveRequest, type ShellEvent } from "../shared/api";
-import { AiKeySchema, AiProviderCfgSchema, AiProviderIdSchema, AiRequestSchema, AiRunIdSchema, DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, KvNamespaceSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema } from "../shared/schemas";
+import { AiKeyBaseUrlSchema, AiKeySchema, AiProviderCfgSchema, AiProviderIdSchema, AiRequestSchema, AiRunIdSchema, DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, KvNamespaceSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema } from "../shared/schemas";
 import { sniff } from "@taki/zip-gate";
 import { FileService, MAX_OPEN_BYTES } from "./file-service";
 import { integrationStatus, mcpLaunch, registerIntegration } from "./integrations";
-import { AiManager } from "./ai";
+import { AiManager, applyAiConfigPatch } from "./ai";
 import { HistoryStore, KvStore, RecentStore, RecoveryStore, SessionStore, SettingsStore, TemplateStore } from "./stores";
 
 const isDev = !!process.env.TAKI_DEV_URL;
@@ -154,9 +154,9 @@ function registerIpc() {
   handle(IPC.aiCancel, (id: unknown) => ai.cancel(AiRunIdSchema.parse(id)));
   handle(IPC.aiModels, (cfg: unknown) => wrap(() => ai.listModels(AiProviderCfgSchema.parse(cfg))));
   handle(IPC.aiTest, (cfg: unknown) => wrap(() => ai.test(AiProviderCfgSchema.parse(cfg))));
-  handle(IPC.aiSetKey, (p: unknown, key: unknown) =>
+  handle(IPC.aiSetKey, (p: unknown, key: unknown, baseUrl: unknown) =>
     wrap(async () => {
-      await ai.setKey(AiProviderIdSchema.parse(p), AiKeySchema.parse(key));
+      await ai.setKey(AiProviderIdSchema.parse(p), AiKeySchema.parse(key), AiKeyBaseUrlSchema.parse(baseUrl) || undefined);
       return true;
     }),
   );
@@ -289,7 +289,10 @@ function registerIpc() {
 
   handle(IPC.settingsGet, () => settings.get());
   handle(IPC.settingsSet, async (patch: unknown) => {
-    const next = await settings.set(SettingsPatchSchema.parse(patch));
+    const parsed = SettingsPatchSchema.parse(patch);
+    // Đồng ý gửi đám mây gắn với origin, do Main tính: đổi nhà cung cấp/máy chủ → hủy đồng ý.
+    if (parsed.aiConfig) parsed.aiConfig = applyAiConfigPatch((await settings.get()).aiConfig, parsed.aiConfig);
+    const next = await settings.set(parsed);
     applyMenu(next.nativeMenu);
     return next;
   });

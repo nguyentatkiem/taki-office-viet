@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { AiPanel } from "../src/AiPanel";
+import { AI_DIFF_MAX, AI_DIFF_WORD_LIMIT, AiPanel, computeAiDiff } from "../src/AiPanel";
 import type { AiRequest, AiResult, AiService } from "../src/ai";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -105,5 +105,30 @@ describe("AiPanel", () => {
     const diff = container.querySelector("[data-testid=ai-diff]")!;
     expect(diff.classList.contains("is-lines")).toBe(true);
     expect(diff.querySelector("del")?.textContent).toBe("cũ\n");
+  });
+});
+
+describe("AiPanel — giới hạn diff", () => {
+  it("> 8000 ký tự → diff theo dòng; > 40000 → chỉ trước/sau", () => {
+    const small = computeAiDiff("a b", "a c", "text");
+    expect(small).toMatchObject({ kind: "parts", lines: false });
+    const mid = "dòng\n".repeat(Math.ceil(AI_DIFF_WORD_LIMIT / 5));
+    expect(computeAiDiff(mid, mid + "thêm\n", "text")).toMatchObject({ kind: "parts", lines: true });
+    const big = "x".repeat(AI_DIFF_MAX);
+    expect(computeAiDiff(big, "y", "text")).toEqual({ kind: "plain" });
+  });
+  it("đề xuất quá dài: hiển thị thông báo và trước/sau, vẫn áp dụng được", async () => {
+    const original = "đoạn văn ".repeat(3000);
+    const text = "đề xuất ".repeat(3000);
+    const { svc } = fakeAi({ result: { text, provider: "Ollama", model: "q" } });
+    const applied: string[] = [];
+    await render(<AiPanel ai={svc} kind="prose" scopeLabel="Toàn bộ" original={original} isStale={() => false} onApply={(t) => applied.push(t)} onClose={() => {}} />);
+    await click(btn("Gửi"));
+    await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(container.textContent).toContain("Đề xuất quá dài để hiển thị so sánh chi tiết");
+    expect(container.querySelector("[data-testid=ai-diff]")).toBeNull();
+    expect(container.querySelectorAll(".ai-plain-text")).toHaveLength(2);
+    await click(btn("Áp dụng thay đổi"));
+    expect(applied).toEqual([text]);
   });
 });

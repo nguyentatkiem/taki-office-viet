@@ -35,15 +35,48 @@ function baseOf(cfg: ProviderConfig): string {
   return (cfg.baseUrl?.trim() || DEFAULTS[cfg.provider].baseUrl).replace(/\/+$/, "");
 }
 
-/** Nhà cung cấp chạy trên máy: Ollama, hoặc URL trỏ tới localhost/127.0.0.1/::1. */
-export function isLocal(cfg: { provider: AiProviderId; baseUrl?: string }): boolean {
-  let host = "";
+/**
+ * Máy chủ loopback (chạy trên máy): so khớp chính xác hostname đã chuẩn hóa bởi URL —
+ * "localhost", 127.0.0.0/8, "[::1]". Không nhận "127.0.0.1.evil.com", "localhost@evil.com" (userinfo),
+ * hay địa chỉ IPv6 ánh xạ IPv4 (coi là đám mây cho chắc chắn).
+ */
+export function isLoopbackHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === "localhost" || h === "[::1]" || h === "::1") return true;
+  const m = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  return !!m && m.slice(1).every((x) => Number(x) <= 255);
+}
+
+export interface Endpoint {
+  /** scheme://host[:port] — khóa API chỉ gắn với đúng origin này. */
+  origin: string;
+  host: string;
+  local: boolean;
+  secure: boolean;
+}
+
+/** Phân tích URL máy chủ; ném lỗi nếu không hợp lệ, có userinfo, hoặc http tới máy không phải loopback. */
+export function endpointOf(cfg: { provider: AiProviderId; baseUrl?: string }): Endpoint {
+  let u: URL;
   try {
-    host = new URL(cfg.baseUrl?.trim() || DEFAULTS[cfg.provider].baseUrl).hostname;
+    u = new URL(cfg.baseUrl?.trim() || DEFAULTS[cfg.provider].baseUrl);
+  } catch {
+    throw new TakiError("FEATURE_UNAVAILABLE", "aiBadUrl");
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") throw new TakiError("FEATURE_UNAVAILABLE", "aiBadUrl");
+  if (u.username || u.password) throw new TakiError("PERMISSION_DENIED", "aiUrlUserinfo");
+  const local = isLoopbackHostname(u.hostname);
+  if (u.protocol === "http:" && !local) throw new TakiError("PERMISSION_DENIED", "aiInsecureHttp");
+  return { origin: u.origin, host: u.host, local, secure: u.protocol === "https:" };
+}
+
+/** Nhà cung cấp chạy trên máy: URL trỏ tới loopback (localhost, 127.0.0.0/8, ::1). */
+export function isLocal(cfg: { provider: AiProviderId; baseUrl?: string }): boolean {
+  try {
+    return endpointOf(cfg).local;
   } catch {
     return false;
   }
-  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
 }
 
 export function hostOf(cfg: { provider: AiProviderId; baseUrl?: string }): string {
@@ -52,6 +85,12 @@ export function hostOf(cfg: { provider: AiProviderId; baseUrl?: string }): strin
   } catch {
     return "";
   }
+}
+
+/** Thời gian chờ mặc định: máy cục bộ chậm hơn (180 s), đám mây 90 s; cấu hình 30–600 s. */
+export function timeoutMsFor(local: boolean, timeoutSec?: number): number {
+  const s = typeof timeoutSec === "number" && Number.isFinite(timeoutSec) ? Math.min(600, Math.max(30, Math.round(timeoutSec))) : local ? 180 : 90;
+  return s * 1000;
 }
 
 /** Ánh xạ lỗi HTTP sang mã nghiệp vụ; chi tiết không chứa nội dung tài liệu hay khóa. */
@@ -86,7 +125,11 @@ function withTimeout(signal: AbortSignal | undefined, ms: number): { signal: Abo
 }
 
 async function call(fetchFn: FetchLike, url: string, init: { method: string; headers: Record<string, string>; body?: string }, cfg: ProviderConfig, signal?: AbortSignal): Promise<unknown> {
-  const w = withTimeout(signal, cfg.timeoutMs ?? 60000);
+  // Đã bấm Dừng trước khi gửi → không gửi gì.
+  if (signal?.aborted) throw new TakiError("CANCELED");
+  // Khóa API chỉ được gửi tới http(s) hợp lệ; http chỉ cho loopback.
+  endpointOf(cfg);
+  const w = withTimeout(signal, cfg.timeoutMs ?? 90000);
   try {
     let res;
     try {

@@ -44,10 +44,14 @@ export const AiConfigSchema = z
     baseUrl: aiBaseUrl.optional(),
     model: z.string().max(200).optional(),
     cloudConsent: z.boolean(),
+    // Main tự tính lại consentOrigin (applyAiConfigPatch); giá trị từ renderer bị bỏ qua.
+    consentOrigin: z.string().max(600).optional(),
+    timeoutSec: z.number().int().min(30).max(600).optional(),
   })
   .strict();
 
 export const AiProviderCfgSchema = z.object({ provider: aiProvider, baseUrl: aiBaseUrl.optional(), model: z.string().max(200).optional() }).strict();
+export const AiKeyBaseUrlSchema = aiBaseUrl.optional();
 export const AiProviderIdSchema = aiProvider;
 export const AiKeySchema = z.string().min(8).max(500).regex(/^[\x21-\x7e]+$/).nullable();
 export const AiRunIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);

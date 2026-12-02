@@ -62,14 +62,23 @@ export function buildMessages(req: AiRequest): ChatMessage[] {
 export function parseOutput(raw: string, task: AiTask): { text: string; rationale?: string } {
   let body = raw.replace(/\r\n/g, "\n");
   let rationale: string | undefined;
-  const idx = body.indexOf(RATIONALE_SEPARATOR);
-  if (idx >= 0) {
-    rationale = body.slice(idx + RATIONALE_SEPARATOR.length).trim() || undefined;
-    body = body.slice(0, idx);
+  // Dấu phân cách chỉ tính khi đứng riêng một dòng; lấy lần xuất hiện CUỐI (nội dung tài liệu có thể chứa chuỗi này).
+  const lines = body.split("\n");
+  let sepLine = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].trim() === RATIONALE_SEPARATOR) {
+      sepLine = i;
+      break;
+    }
+  }
+  if (sepLine >= 0) {
+    rationale = lines.slice(sepLine + 1).join("\n").trim() || undefined;
+    body = lines.slice(0, sepLine).join("\n");
   }
   body = body.trim();
-  const fence = /^```[\w-]*\n([\s\S]*?)\n```$/.exec(body);
-  if (fence) body = fence[1];
+  // Chỉ bỏ ``` bọc ngoài khi TOÀN BỘ kết quả là đúng một khối mã (không có rào mã nào khác bên trong).
+  const fence = /^```[\w-]*\n([\s\S]*)\n```$/.exec(body);
+  if (fence && !/^```/m.test(fence[1])) body = fence[1];
   if (task === "formula") {
     const line = body.split("\n").map((l) => l.trim()).find((l) => l.startsWith("="));
     if (line) body = line;

@@ -51,7 +51,7 @@ const bridge: TakiBridge = {
     cancel: (id) => inv(IPC.aiCancel, id),
     listModels: (cfg) => inv(IPC.aiModels, cfg),
     test: (cfg) => inv(IPC.aiTest, cfg),
-    setKey: (provider, key) => inv(IPC.aiSetKey, provider, key),
+    setKey: (provider, key, baseUrl) => inv(IPC.aiSetKey, provider, key, baseUrl),
   },
   kv: {
     get: (ns) => inv(IPC.kvGet, ns),

@@ -35,6 +35,10 @@ const AI_DETAIL: Record<string, string> = {
   aiEmptyResponse: "Mô hình không trả về nội dung",
   aiBadResponse: "Phản hồi không hợp lệ",
   aiNoSecureStore: "Hệ điều hành không có kho bảo mật để lưu khóa",
+  aiInsecureHttp: "Máy chủ ngoài máy này phải dùng https://",
+  aiUrlUserinfo: "Địa chỉ máy chủ không được chứa tên người dùng hoặc mật khẩu",
+  aiBadUrl: "Địa chỉ máy chủ không hợp lệ",
+  aiDuplicateRun: "Yêu cầu đang chạy — hãy chờ hoặc bấm Dừng",
 };
 
 export function aiErrorText(e: ErrorPayload): string {

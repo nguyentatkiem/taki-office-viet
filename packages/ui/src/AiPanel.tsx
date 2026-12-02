@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { diffLines, diffWordsWithSpace } from "diff";
 import type { AiRequest, AiResult, AiService, AiStatus, AiTask } from "./ai";
 import { Icon } from "./icons";
@@ -48,6 +48,20 @@ const DEFAULT_TASKS: Record<AiRequest["kind"], AiTask[]> = {
 };
 
 let seq = 0;
+
+/** Trên ngưỡng này (tổng ký tự trước + sau) diff theo dòng thay vì theo từ — diff theo từ là O(N·D), có thể treo UI. */
+export const AI_DIFF_WORD_LIMIT = 8000;
+/** Trên ngưỡng này không tính diff, chỉ hiển thị trước/sau. */
+export const AI_DIFF_MAX = 40000;
+
+type DiffView = { kind: "parts"; lines: boolean; parts: { value: string; added?: boolean; removed?: boolean }[] } | { kind: "plain" };
+
+export function computeAiDiff(original: string, next: string, mode: "text" | "lines"): DiffView {
+  const total = original.length + next.length;
+  if (total > AI_DIFF_MAX) return { kind: "plain" };
+  const lines = mode === "lines" || total > AI_DIFF_WORD_LIMIT;
+  return { kind: "parts", lines, parts: lines ? diffLines(original, next) : diffWordsWithSpace(original, next) };
+}
 
 /** Bảng Trợ lý AI (UI-21): xem phạm vi trước khi gửi → đề xuất dạng diff → Áp dụng / Bỏ qua. */
 export function AiPanel({ ai, kind, scopeLabel, context, original, isStale, onApply, onClose, mode = "text", tasks }: AiPanelProps) {
@@ -124,7 +138,8 @@ export function AiPanel({ ai, kind, scopeLabel, context, original, isStale, onAp
     onClose();
   };
 
-  const parts = result ? (mode === "lines" ? diffLines(original, result.text) : diffWordsWithSpace(original, result.text)) : [];
+  const resultText = result?.text;
+  const view = useMemo(() => (resultText === undefined ? null : computeAiDiff(original, resultText, mode === "lines" ? "lines" : "text")), [original, resultText, mode]);
   const cloud = status && !status.local;
 
   return (
@@ -219,9 +234,21 @@ export function AiPanel({ ai, kind, scopeLabel, context, original, isStale, onAp
         {result && phase !== "stale" && (
           <section className="ai-result" aria-label="Đề xuất thay đổi">
             <h3>Đề xuất thay đổi</h3>
-            <div className={`ai-diff ${mode === "lines" ? "is-lines" : ""}`} data-testid="ai-diff">
-              {parts.map((p, i) => (p.added ? <ins key={i}>{p.value}</ins> : p.removed ? <del key={i}>{p.value}</del> : <span key={i}>{p.value}</span>))}
-            </div>
+            {view?.kind === "plain" ? (
+              <div className="ai-plain" data-testid="ai-diff-plain">
+                <p className="ai-muted" role="note">
+                  Đề xuất quá dài để hiển thị so sánh chi tiết
+                </p>
+                <h4>Trước</h4>
+                <pre className="ai-plain-text">{original}</pre>
+                <h4>Sau</h4>
+                <pre className="ai-plain-text">{result.text}</pre>
+              </div>
+            ) : (
+              <div className={`ai-diff ${view?.lines ? "is-lines" : ""}`} data-testid="ai-diff">
+                {view?.parts.map((p, i) => (p.added ? <ins key={i}>{p.value}</ins> : p.removed ? <del key={i}>{p.value}</del> : <span key={i}>{p.value}</span>))}
+              </div>
+            )}
             <h3>Đoạn liên quan</h3>
             <p className="ai-muted">¶ {scopeLabel}</p>
             {result.rationale && (

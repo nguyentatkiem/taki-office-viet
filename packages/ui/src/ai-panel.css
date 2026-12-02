@@ -27,3 +27,5 @@
 .ai-diff.is-lines { font-family: var(--font-mono); font-size: 12.5px; }
 .ai-diff del { color: var(--danger); text-decoration: line-through; background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .ai-diff ins { text-decoration: none; background: color-mix(in srgb, var(--success) 18%, transparent); }
+.ai-plain h4 { margin: 8px 0 4px; font-size: 12px; color: var(--text-2, inherit); }
+.ai-plain-text { white-space: pre-wrap; max-height: 220px; overflow: auto; font-size: 12px; background: var(--surface-2); padding: 8px; border-radius: 4px; margin: 0; }

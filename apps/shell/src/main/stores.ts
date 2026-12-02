@@ -1,6 +1,7 @@
 import { promises as fsp } from "node:fs";
 import path from "node:path";
 import { DEFAULT_SETTINGS, TakiError, baseName, formatFromName, type RecentEntry, type RecoverySnapshotMeta, type TemplateRecord, type UserSettings } from "@taki/core";
+import { endpointOf } from "@taki/ai-provider";
 import type { SessionTab } from "../shared/api";
 import { atomicWrite, JsonStore, sha256, withFileLock } from "./fs-utils";
 
@@ -58,6 +59,14 @@ export class RecentStore {
 }
 
 /** aiConfig cũ ({enabled:false}) hoặc hỏng → mặc định an toàn (tắt, Ollama trên máy, chưa đồng ý gửi đám mây). */
+function legacyOrigin(provider: UserSettings["aiConfig"]["provider"], baseUrl?: string): string | undefined {
+  try {
+    return endpointOf({ provider, baseUrl }).origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export function migrateAi(raw: unknown): UserSettings["aiConfig"] {
   const d = { ...DEFAULT_SETTINGS.aiConfig };
   if (!raw || typeof raw !== "object") return d;
@@ -69,6 +78,9 @@ export function migrateAi(raw: unknown): UserSettings["aiConfig"] {
     baseUrl: typeof a.baseUrl === "string" ? a.baseUrl.slice(0, 500) : provider === "ollama" ? d.baseUrl : "",
     model: typeof a.model === "string" ? a.model.slice(0, 200) : "",
     cloudConsent: a.cloudConsent === true,
+    // Bản cũ không lưu origin đã đồng ý: gắn với máy chủ đang cấu hình lúc đó (điều người dùng đã đồng ý).
+    consentOrigin: typeof a.consentOrigin === "string" ? a.consentOrigin.slice(0, 600) : a.cloudConsent === true ? legacyOrigin(provider, typeof a.baseUrl === "string" ? a.baseUrl : undefined) : undefined,
+    timeoutSec: typeof a.timeoutSec === "number" && Number.isFinite(a.timeoutSec) ? Math.min(600, Math.max(30, Math.round(a.timeoutSec))) : undefined,
   };
 }
 

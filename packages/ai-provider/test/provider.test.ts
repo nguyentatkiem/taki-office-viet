@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildMessages, isLocal, listModels, mapHttpError, parseOutput, runAi, RATIONALE_SEPARATOR, type FetchLike } from "../src/index";
+import { buildMessages, endpointOf, isLocal, isLoopbackHostname, listModels, mapHttpError, parseOutput, runAi, RATIONALE_SEPARATOR, type FetchLike } from "../src/index";
 import type { AiRequest } from "../../ui/src/ai";
 
 const req: AiRequest = { task: "rewrite", scopeLabel: "Đoạn 1", content: "hiệu quả, ổn định và dễ sử dụng", kind: "prose" };
@@ -95,5 +95,49 @@ describe("providers", () => {
     expect(isLocal({ provider: "openai-compatible", baseUrl: "http://127.0.0.1:1234/v1" })).toBe(true);
     expect(isLocal({ provider: "anthropic" })).toBe(false);
     expect(isLocal({ provider: "openai-compatible", baseUrl: "https://api.example.com/v1" })).toBe(false);
+  });
+});
+
+describe("parseOutput — dấu phân cách và rào mã", () => {
+  it("dấu phân cách phải đứng riêng một dòng; lấy lần cuối", () => {
+    const doc = `Bài viết nói về ${RATIONALE_SEPARATOR} trong câu.`;
+    expect(parseOutput(doc, "rewrite")).toEqual({ text: doc, rationale: undefined });
+    expect(parseOutput(`A\n${RATIONALE_SEPARATOR}\nB\n${RATIONALE_SEPARATOR}\nLý do thật`, "rewrite")).toEqual({ text: `A\n${RATIONALE_SEPARATOR}\nB`, rationale: "Lý do thật" });
+    expect(parseOutput(`Văn bản\n  ${RATIONALE_SEPARATOR}  \nRõ hơn`, "rewrite")).toEqual({ text: "Văn bản", rationale: "Rõ hơn" });
+  });
+  it("chỉ bỏ rào mã khi toàn bộ kết quả là đúng một khối", () => {
+    expect(parseOutput("```js\nconst a = 1;\n```", "rewrite").text).toBe("const a = 1;");
+    const two = "```js\na\n```\n\nGiữa\n\n```js\nb\n```";
+    expect(parseOutput(two, "rewrite").text).toBe(two);
+    const md = "Giới thiệu\n```\ncode\n```";
+    expect(parseOutput(md, "rewrite").text).toBe(md);
+  });
+});
+
+describe("Địa chỉ máy chủ an toàn", () => {
+  it("loopback so khớp chính xác hostname", () => {
+    for (const h of ["localhost", "127.0.0.1", "127.1.2.3", "[::1]"]) expect(isLoopbackHostname(h)).toBe(true);
+    for (const h of ["127.0.0.1.evil.com", "localhost.evil.com", "evil.com", "[::ffff:7f00:1]", "127.0.0.256", "0.0.0.0"]) expect(isLoopbackHostname(h)).toBe(false);
+  });
+  it("http chỉ cho loopback; userinfo bị từ chối; mẹo giả loopback là đám mây", () => {
+    expect(endpointOf({ provider: "ollama" })).toMatchObject({ origin: "http://127.0.0.1:11434", local: true });
+    expect(endpointOf({ provider: "anthropic" })).toMatchObject({ origin: "https://api.anthropic.com", local: false });
+    expect(() => endpointOf({ provider: "ollama", baseUrl: "http://127.0.0.1.evil.com" })).toThrow();
+    expect(() => endpointOf({ provider: "ollama", baseUrl: "http://localhost@evil.com" })).toThrow();
+    expect(() => endpointOf({ provider: "ollama", baseUrl: "http://[::ffff:127.0.0.1]:11434" })).toThrow();
+    expect(() => endpointOf({ provider: "ollama", baseUrl: "file:///etc/passwd" })).toThrow();
+    expect(isLocal({ provider: "ollama", baseUrl: "https://localhost.evil.com" })).toBe(false);
+    expect(endpointOf({ provider: "ollama", baseUrl: "https://lan.example:11434" })).toMatchObject({ local: false, secure: true });
+  });
+  it("đã hủy trước khi gửi → không gọi fetch", async () => {
+    let n = 0;
+    const f: FetchLike = async () => {
+      n++;
+      throw new Error("x");
+    };
+    const ctl = new AbortController();
+    ctl.abort();
+    await expect(runAi(f, { provider: "ollama", model: "m" }, req, ctl.signal)).rejects.toMatchObject({ code: "CANCELED" });
+    expect(n).toBe(0);
   });
 });

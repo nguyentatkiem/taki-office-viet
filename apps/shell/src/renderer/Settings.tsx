@@ -352,6 +352,17 @@ const PROVIDERS: { id: AiProviderId; label: string; hint: string; defUrl: string
 ];
 
 /** Cài đặt Trợ lý AI (AG-04): khóa lưu bằng kho bảo mật của hệ điều hành, không bao giờ hiển thị lại. */
+/** Thông điệp tiếng Việt cho lỗi AI liên quan địa chỉ/khóa (mã chi tiết từ Main). */
+const AI_ERR: Record<string, string> = {
+  aiInsecureHttp: "máy chủ không phải trên máy phải dùng https:// (http chỉ cho localhost/127.0.0.1)",
+  aiUrlUserinfo: "địa chỉ không được chứa tên người dùng/mật khẩu (dạng user@host)",
+  aiBadUrl: "địa chỉ máy chủ không hợp lệ",
+  aiNoSecureStore: "hệ điều hành không có kho bảo mật",
+  aiNoKey: "chưa lưu khóa API cho máy chủ này",
+  aiTimeout: "hết thời gian chờ phản hồi",
+};
+const aiErr = (e: { detail?: string; messageKey: string }) => (e.detail && AI_ERR[e.detail]) || e.detail || t(e.messageKey);
+
 function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiConfig) => void }) {
   const [st, setSt] = useState<AiStatusInfo | null>(null);
   const [models, setModels] = useState<string[]>([]);
@@ -406,7 +417,9 @@ function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiCo
       <div className="st-row">
         <div>
           <strong>Địa chỉ máy chủ</strong>
-          <p>{st?.local ? "Chạy trên máy — không gửi dữ liệu ra ngoài." : `Dữ liệu được chọn sẽ gửi tới ${host || "máy chủ này"}.`}</p>
+          <p>
+            {st?.local ? "Chạy trên máy — không gửi dữ liệu ra ngoài." : `Dữ liệu được chọn sẽ gửi tới ${host || "máy chủ này"}.`} Máy chủ ngoài máy bắt buộc https://. Đổi địa chỉ sẽ hủy đồng ý gửi; khóa API chỉ dùng cho đúng máy chủ đã lưu cùng nó.
+          </p>
         </div>
         <input className="tk-input st-wide" value={config.baseUrl ?? ""} placeholder={p.defUrl} aria-label="Địa chỉ máy chủ" onChange={(e) => set({ baseUrl: e.target.value.trim(), cloudConsent: false })} />
       </div>
@@ -438,7 +451,7 @@ function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiCo
                 if (r.ok) {
                   setModels(r.value);
                   if (!r.value.length) toast("Máy chủ chưa có mô hình nào. Với Ollama: chạy “ollama pull qwen2.5”.", "info");
-                } else toast(`Không tải được danh sách mô hình: ${r.error.detail ?? t(r.error.messageKey)}`, "error");
+                } else toast(`Không tải được danh sách mô hình: ${aiErr(r.error)}`, "error");
               }}
             >
               Tải danh sách mô hình
@@ -454,8 +467,8 @@ function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiCo
               {st?.secureStore === false
                 ? "Hệ điều hành không có kho bảo mật — không thể lưu khóa an toàn."
                 : st?.hasKey
-                  ? "Đã lưu khóa (mã hóa bằng kho bảo mật của hệ điều hành; không hiển thị lại)."
-                  : "Chưa lưu khóa. Khóa được mã hóa bằng kho bảo mật của hệ điều hành, tách khỏi tệp cài đặt."}
+                  ? `Đã lưu khóa cho ${host} (mã hóa bằng kho bảo mật của hệ điều hành; không hiển thị lại).`
+                  : `Chưa có khóa cho ${host || "máy chủ này"}. Khóa được mã hóa bằng kho bảo mật của hệ điều hành, tách khỏi tệp cài đặt, và chỉ gửi tới đúng máy chủ này.`}
             </p>
           </div>
           <div className="st-inline">
@@ -464,10 +477,10 @@ function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiCo
               variant="primary"
               disabled={!key.trim() || st?.secureStore === false}
               onClick={async () => {
-                const r = await taki.ai.setKey(config.provider, key.trim());
+                const r = await taki.ai.setKey(config.provider, key.trim(), config.baseUrl || undefined);
                 setKey("");
-                if (r.ok) toast("Đã lưu khóa API.", "success");
-                else toast(`Không lưu được khóa: ${r.error.detail === "aiNoSecureStore" ? "hệ điều hành không có kho bảo mật" : t(r.error.messageKey)}`, "error");
+                if (r.ok) toast(`Đã lưu khóa API cho ${host}.`, "success");
+                else toast(`Không lưu được khóa: ${aiErr(r.error)}`, "error");
                 refresh();
               }}
             >
@@ -477,7 +490,7 @@ function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiCo
               <Button
                 variant="danger"
                 onClick={async () => {
-                  await taki.ai.setKey(config.provider, null);
+                  await taki.ai.setKey(config.provider, null, config.baseUrl || undefined);
                   refresh();
                 }}
               >
@@ -490,7 +503,7 @@ function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiCo
       {st && !st.local && (
         <div className="st-row st-consent">
           <label className="ex-check">
-            <input type="checkbox" checked={config.cloudConsent} onChange={(e) => set({ cloudConsent: e.target.checked })} />
+            <input type="checkbox" checked={config.cloudConsent && !st.needsConsent} onChange={(e) => set({ cloudConsent: e.target.checked })} />
             <span>
               Khi dùng nhà cung cấp đám mây, phần nội dung bạn chọn sẽ được gửi tới <b>{host}</b>. Bản lõi vẫn chạy offline. Tôi đồng ý gửi phần nội dung được chọn khi tôi bấm Gửi.
             </span>
@@ -509,11 +522,35 @@ function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiCo
             const r = await taki.ai.test({ provider: config.provider, baseUrl: config.baseUrl || undefined, model: config.model || undefined });
             setBusy(null);
             if (r.ok) toast(`Kết nối được${r.value.model ? ` · mô hình ${r.value.model}` : ""}.`, "success");
-            else toast(`Không kết nối được: ${r.error.detail ?? t(r.error.messageKey)}`, "error");
+            else toast(`Không kết nối được: ${aiErr(r.error)}`, "error");
           }}
         >
           {busy === "test" ? "Đang kiểm tra…" : "Kiểm tra kết nối"}
         </Button>
+      </div>
+      <div className="st-row">
+        <div>
+          <strong>Thời gian chờ phản hồi</strong>
+          <p>Giây (30–600). Để trống: 180 giây khi chạy trên máy (mô hình cục bộ có thể chậm), 90 giây với đám mây.</p>
+        </div>
+        <input
+          className="tk-input"
+          type="number"
+          min={30}
+          max={600}
+          step={10}
+          aria-label="Thời gian chờ phản hồi (giây)"
+          key={config.timeoutSec ?? "auto"}
+          defaultValue={config.timeoutSec ?? ""}
+          placeholder={st?.local === false ? "90" : "180"}
+          onBlur={(e) => {
+            // Ghi khi rời ô (không kẹp giá trị giữa lúc đang gõ).
+            const v = e.target.value.trim();
+            if (!v) return set({ timeoutSec: undefined });
+            const n = Math.round(Number(v));
+            if (Number.isFinite(n)) set({ timeoutSec: Math.min(600, Math.max(30, n)) });
+          }}
+        />
       </div>
     </section>
   );

@@ -63,6 +63,10 @@ export interface AiConfig {
   model?: string;
   /** Người dùng đã đồng ý gửi phần nội dung được chọn tới nhà cung cấp đám mây. */
   cloudConsent: boolean;
+  /** Origin (scheme://host:port) mà người dùng đã đồng ý gửi tới — chỉ tiến trình Main đặt giá trị này. */
+  consentOrigin?: string;
+  /** Thời gian chờ phản hồi (giây, 30–600). Mặc định: 180 trên máy, 90 đám mây. */
+  timeoutSec?: number;
 }
 
 export const DEFAULT_AI_CONFIG: AiConfig = { enabled: false, provider: "ollama", baseUrl: "http://127.0.0.1:11434", model: "", cloudConsent: false };

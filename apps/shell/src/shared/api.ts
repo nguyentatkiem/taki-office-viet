@@ -168,7 +168,8 @@ export interface TakiBridge {
     cancel(id: string): Promise<void>;
     listModels(cfg: { provider: AiProviderId; baseUrl?: string }): Promise<Result<string[]>>;
     test(cfg: { provider: AiProviderId; baseUrl?: string; model?: string }): Promise<Result<{ ok: true; model: string }>>;
-    setKey(provider: AiProviderId, key: string | null): Promise<Result<boolean>>;
+    /** Khóa gắn với origin của baseUrl (mặc định: máy chủ đang cấu hình); chỉ gửi tới đúng origin đó. */
+    setKey(provider: AiProviderId, key: string | null, baseUrl?: string): Promise<Result<boolean>>;
   };
   kv: {
     get(ns: string): Promise<unknown>;

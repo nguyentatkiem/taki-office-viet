@@ -28,6 +28,8 @@ import { parse, NodeType, type HTMLElement, type Node } from "node-html-parser";
 import JSZip from "jszip";
 import { base64ToBytes, bytesToBase64, imageSize } from "./bytes";
 import { escapeXml, type CommentInfo } from "./review";
+import { applyHeaderFooter, hasChanges, type HeaderFooterModel } from "./headerfooter";
+import { assertWellFormedPackage, decideBlocks, encodeDecision, maxAnnotationId, mergeIntoSource, OPAQUE_CLOSE, OPAQUE_OPEN, type BlockDecision, type BlockSnapshot, type DocxSource } from "./fidelity";
 
 /** Kích thước trang (twips). 1 inch = 1440 twips, 1 cm ≈ 567 twips. */
 export const PAGE_SIZES = {
@@ -57,6 +59,14 @@ export interface ExportOptions extends PageSetup {
   font?: string;
   /** Cỡ chữ mặc định (pt). */
   fontSizePt?: number;
+  /**
+   * Gói gốc + ảnh khối lúc mở: khi có, tài liệu được ghép vào gói gốc — khối chưa đổi giữ nguyên XML,
+   * đoạn đã đổi giữ định dạng đoạn/run gốc, styles/theme/numbering/header/footer… giữ nguyên.
+   */
+  source?: DocxSource;
+  snapshot?: BlockSnapshot;
+  /** Đầu trang/chân trang (DOC-05): phần đã sửa được ghi vào gói. */
+  headerFooter?: HeaderFooterModel;
 }
 
 export const DEFAULT_MARGINS: PageMargins = { top: 1134, right: 1134, bottom: 1134, left: 1701 };
@@ -97,6 +107,19 @@ interface DocState {
   instanceCounter: number;
   /** Ảnh có thay đổi theo dõi (chèn/xóa) — bọc w:ins/w:del quanh run ảnh ở bước hậu xử lý. */
   trackedImgs: { kind: "ins" | "del"; author: string; date: string; id: number; name: string }[];
+  /** Quyết định giữ nguyên/gộp của từng khối có mã nguồn (chỉ khi lưu đè có gói gốc). */
+  decisions: Map<HTMLElement, BlockDecision> | null;
+}
+
+function markerRun(d: BlockDecision): TextRun {
+  return new TextRun({ text: encodeDecision(d) });
+}
+
+/** Run dấu đặt đầu đoạn sinh ra từ phần tử có mã khối. */
+function markerFor(ctx: Ctx, el: HTMLElement | null | undefined): TextRun[] {
+  if (!el || !ctx.st.decisions) return [];
+  const d = ctx.st.decisions.get(el);
+  return d && !d.table ? [markerRun(d)] : [];
 }
 
 /** Trạng thái một lần xuất: phạm vi nhận xét (phần tử đầu/cuối của mỗi id), bộ đếm revision, mục lục. */
@@ -356,6 +379,12 @@ function inlines(nodes: Node[], s: RunStyle, ctx: Ctx, pre = false): ParagraphCh
       continue;
     }
     if (tag === "script" || tag === "style" || tag === "colgroup" || tag === "col") continue;
+    const opaque = n.getAttribute("data-tk-opaque");
+    if (opaque) {
+      // Tham chiếu chú thích cuối trang… giữ chỗ; khi ghép vào gói gốc được thay bằng run gốc.
+      out.push(new TextRun({ text: ctx.st.decisions ? `${OPAQUE_OPEN}${opaque}${OPAQUE_CLOSE}` : `[${n.getAttribute("data-label") ?? ""}]`, superScript: !ctx.st.decisions }));
+      continue;
+    }
     if (BLOCK_TAGS.has(tag)) continue; // khối lồng xử lý ở cấp block
     const ns = styleFromElement(n, s);
     const review = ctx.st.review;
@@ -429,8 +458,9 @@ function paragraphFrom(el: HTMLElement, children: ParagraphChild[], ctx: Ctx, ex
   const left = (ml ?? 0) + quoteIndent;
   const cls = (el.getAttribute("class") ?? "").split(/\s+/);
   const isSubtitle = el.getAttribute("data-style") === "Subtitle" || cls.includes("subtitle");
+  const mk = markerFor(ctx, el);
   return new Paragraph({
-    children: children.length ? children : [new TextRun("")],
+    children: children.length ? [...mk, ...children] : [...mk, new TextRun("")],
     heading: headingOf(el),
     style: isSubtitle ? "Subtitle" : undefined,
     alignment: alignmentOf(el),
@@ -469,6 +499,8 @@ function blocks(nodes: Node[], ctx: Ctx, base: RunStyle = {}): (Paragraph | Tabl
     }
     flush();
     const el = n;
+    // Chữ hộp văn bản (chỉ đọc): nội dung thật nằm trong đoạn chứa hộp văn bản, không xuất lại.
+    if (el.getAttribute("data-tk-locked") !== undefined) continue;
     const tag = tagOf(el);
     const s = styleFromElement(el, base);
     const pst = parseStyle(el);
@@ -507,9 +539,13 @@ function blocks(nodes: Node[], ctx: Ctx, base: RunStyle = {}): (Paragraph | Tabl
         const codeStyle: RunStyle = { ...s, font: "Courier New", size: s.size ?? 20 };
         // Mỗi dòng một đoạn style "Code": mammoth ghép lại thành một <pre> khi mở lại.
         const raw = el.textContent.replace(/\r\n?/g, "\n").replace(/\n$/, "");
-        for (const line of raw.split("\n")) {
-          out.push(new Paragraph({ style: "Code", children: [textRun(ctx, line, codeStyle)], shading: { type: ShadingType.CLEAR, fill: "F3F3F3", color: "auto" }, indent: ctx.blockquote ? { left: ctx.blockquote * 567 } : undefined }));
-        }
+        const dec = ctx.st.decisions?.get(el);
+        raw.split("\n").forEach((line, li) => {
+          // Khối mã gộp nhiều đoạn gốc: chưa đổi → dòng đầu mang mọi mã, các dòng sau bị bỏ khi ghép.
+          // Đã sửa → dòng thứ k gộp với đoạn gốc thứ k (giữ style Code, khoảng cách…).
+          const mk = !dec ? [] : dec.unchanged ? [markerRun(li === 0 ? dec : { ...dec, ids: [], drop: true })] : dec.ids[li] ? [markerRun({ ...dec, ids: [dec.ids[li]], unchanged: false, tagMatch: true })] : [];
+          out.push(new Paragraph({ style: "Code", children: [...mk, textRun(ctx, line, codeStyle)], shading: { type: ShadingType.CLEAR, fill: "F3F3F3", color: "auto" }, indent: ctx.blockquote ? { left: ctx.blockquote * 567 } : undefined }));
+        });
         break;
       }
       case "blockquote":
@@ -578,6 +614,8 @@ function listItem(li: HTMLElement, ctx: Ctx, s: RunStyle): (Paragraph | Table)[]
   const checked = li.getAttribute("data-checked") === "true";
   const emit = (el: HTMLElement | null, kids: ParagraphChild[]) => {
     if (isTask && first) kids.unshift(textRun(ctx, checked ? "☑ " : "☐ ", s));
+    const own = markerFor(ctx, el);
+    kids.unshift(...(own.length ? own : first ? markerFor(ctx, li) : []));
     if (first) {
       out.push(new Paragraph({ children: kids.length ? kids : [new TextRun("")], numbering, alignment: el ? alignmentOf(el) : undefined }));
       first = false;
@@ -633,6 +671,8 @@ function tableFrom(el: HTMLElement, ctx: Ctx, s: RunStyle): Table | null {
   };
   collect(el);
   if (!rows.length) return null;
+  const tdec = ctx.st.decisions?.get(el);
+  let marked = !(tdec && tdec.table);
   const border = { style: BorderStyle.SINGLE, size: 4, color: "808080" };
   const borders = { top: border, bottom: border, left: border, right: border, insideHorizontal: border, insideVertical: border };
   const trs = rows
@@ -651,6 +691,11 @@ function tableFrom(el: HTMLElement, ctx: Ctx, s: RunStyle): Table | null {
             kids = [new Paragraph({ children: inl, alignment: alignmentOf(td) })];
           }
           if (!kids.length || !(kids[kids.length - 1] instanceof Paragraph)) kids.push(new Paragraph({ children: [] }));
+          if (!marked && tdec) {
+            // Dấu bảng: một đoạn riêng ở đầu ô đầu tiên (gỡ khi ghép vào gói gốc).
+            kids.unshift(new Paragraph({ children: [markerRun(tdec)] }));
+            marked = true;
+          }
           const bg = cssColorToHex(parseStyle(td)["background-color"]);
           return new TableCell({
             children: kids,
@@ -687,8 +732,18 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
   const margins = opts.margins ?? DEFAULT_MARGINS;
   const pageWidth = opts.landscape ? size.height : size.width;
   const contentWidthPx = Math.max(100, Math.round((pageWidth - margins.left - margins.right) / 15));
-  const review = prepareReview(body, opts.comments ?? []);
-  const st: DocState = { review, usedStarts: new Set(), instanceCounter: 0, trackedImgs: [] };
+  const source = opts.source && opts.snapshot ? opts.source : undefined;
+  let srcDocXml = "";
+  let srcCommentMax = -1;
+  if (source) {
+    const z = await JSZip.loadAsync(source.bytes);
+    srcDocXml = (await z.file("word/document.xml")?.async("string")) ?? "";
+    const cx = (await z.file("word/comments.xml")?.async("string")) ?? "";
+    srcCommentMax = Math.max(-1, ...[...cx.matchAll(/<w:comment\b[^>]*w:id="(\d+)"/g)].map((m) => Number(m[1])));
+  }
+  const review = prepareReview(body, opts.comments ?? [], !!source, srcCommentMax);
+  if (source) review.revCounter = maxAnnotationId(srcDocXml) + 1;
+  const st: DocState = { review, usedStarts: new Set(), instanceCounter: 0, trackedImgs: [], decisions: source ? decideBlocks(body, source.prefix, opts.snapshot!) : null };
   const ctx: Ctx = { listDepth: 0, listRef: null, listInstance: 0, blockquote: 0, contentWidthPx, st };
   let children = blocks(body.childNodes, ctx);
   if (!children.length || !(children[children.length - 1] instanceof Paragraph)) children = [...children, new Paragraph({ children: [] })];
@@ -751,12 +806,18 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
   const bytes = base64ToBytes(b64);
   const needToc = review.tocs.length > 0;
   const needExt = commentList.some((c) => c.parentId || c.done);
-  if (!needToc && !needExt && !st.trackedImgs.length) return bytes;
-  return postProcess(bytes, { tocs: review.tocs, comments: needExt ? commentList : [], num: review.num, imgs: st.trackedImgs });
+  const done = !needToc && !needExt && !st.trackedImgs.length ? bytes : await postProcess(bytes, { tocs: review.tocs, comments: needExt ? commentList : [], num: review.num, imgs: st.trackedImgs });
+  const merged = source
+    ? await mergeIntoSource(done, source, { page: { pageSize: opts.pageSize ?? "A4", landscape: !!opts.landscape, margins }, comments: (opts.comments ?? []).map((c) => c.id) })
+    : done;
+  const final = opts.headerFooter && hasChanges(opts.headerFooter) ? await applyHeaderFooter(merged, opts.headerFooter) : merged;
+  // Không bao giờ ghi tệp có phần XML hỏng: lỗi ở đây làm thao tác lưu thất bại, tệp gốc không bị đụng.
+  if (source || (opts.headerFooter && hasChanges(opts.headerFooter))) await assertWellFormedPackage(final);
+  return final;
 }
 
 /** Chuẩn bị phạm vi nhận xét: phần tử đầu/cuối theo thứ tự tài liệu cho mỗi id; trả lời gắn vào phạm vi của nhận xét gốc. */
-function prepareReview(body: HTMLElement, comments: CommentInfo[]): ReviewState {
+function prepareReview(body: HTMLElement, comments: CommentInfo[], keepIds = false, reservedMax = -1): ReviewState {
   const st: ReviewState = { firstEl: new Map(), lastEl: new Map(), num: new Map(), replies: new Map(), revCounter: 0, tocs: [] };
   const known = new Set(comments.map((c) => c.id));
   for (const el of body.querySelectorAll("[data-comment-ids]")) {
@@ -766,13 +827,24 @@ function prepareReview(body: HTMLElement, comments: CommentInfo[]): ReviewState 
       st.lastEl.set(id, el);
     }
   }
-  let n = 0;
+  // Lưu đè vào gói gốc: giữ số nhận xét gốc (đoạn chưa đổi vẫn tham chiếu số cũ); nhận xét mới lấy số sau cùng.
+  const numeric = keepIds ? comments.filter((c) => /^\d+$/.test(c.id)).map((c) => Number(c.id)) : [];
+  // Số mới không trùng nhận xét gốc nào (kể cả nhận xét trong header/footer mà trình soạn không thấy).
+  let n = keepIds ? Math.max(-1, reservedMax, ...numeric) + 1 : 0;
+  const taken = new Set<number>();
+  const numFor = (c: CommentInfo) => {
+    if (keepIds && /^\d+$/.test(c.id) && !taken.has(Number(c.id))) {
+      taken.add(Number(c.id));
+      return Number(c.id);
+    }
+    return n++;
+  };
   for (const c of comments) {
     const root = c.parentId && st.firstEl.has(c.parentId) ? c.parentId : null;
     if (root) {
-      st.num.set(c.id, n++);
+      st.num.set(c.id, numFor(c));
       st.replies.set(root, [...(st.replies.get(root) ?? []), c.id]);
-    } else if (st.firstEl.has(c.id)) st.num.set(c.id, n++);
+    } else if (st.firstEl.has(c.id)) st.num.set(c.id, numFor(c));
   }
   return st;
 }

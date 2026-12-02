@@ -1,4 +1,4 @@
-# Kiểm kê năng lực — TAKI Office Việt 0.3.0 (P0–P2)
+# Kiểm kê năng lực — TAKI Office Việt 0.4.0 (P0–P2)
 
 Trạng thái theo quy ước đặc tả: **Có và đã kiểm thử** · **Có, cần kiểm thử** · **Cần bổ sung** · **Không khả dụng trong build**.
 “Đã kiểm thử” ở đây chỉ nghĩa là đã chạy trên **Linux x64 (Electron 33, Xvfb)** bằng unit test, smoke CLI/MCP và E2E giao diện tự động. **Chưa** kiểm thử cài đặt Windows/macOS, chưa đo hiệu năng NFR-02, chưa kiểm thử trợ năng bằng screen reader, chưa mở tệp đầu ra bằng Microsoft Office.
@@ -7,7 +7,7 @@ Trạng thái theo quy ước đặc tả: **Có và đã kiểm thử** · **C�
 
 | Bộ kiểm thử | Lệnh | Kết quả (Linux x64) |
 | --- | --- | --- |
-| Unit test (67 tệp, bản 0.3.0) | `npm test` | 896/896 đạt |
+| Unit test (79 tệp, bản 0.4.0) | `npm test` | 1005/1005 đạt |
 | Typecheck + lint (biến thừa) | `npm run typecheck && npm run lint` | sạch |
 | Smoke CLI + MCP stdio | `node taki/smoke.mjs` | 16/16 đạt |
 | E2E Electron — luồng chung | `xvfb-run -a npm run test:e2e` | 26/26 đạt, ảnh tại `tests/e2e/.tmp/screenshots` |
@@ -42,8 +42,8 @@ Ba agent rà mã độc lập (shell/bảo mật; Word/Excel; PowerPoint/PDF/HTM
 
 | ID | Trạng thái | Ghi chú |
 | --- | --- | --- |
-| DOC-01..04, 06 | Có, cần kiểm thử | Tiptap + mammoth/docx. **Hạn chế:** mở DOCX có sẵn rồi lưu chỉ giữ cấu trúc (đề mục, danh sách, bảng, ảnh, đậm/nghiêng); phông/cỡ/màu/khoảng cách gốc có thể mất — có banner cảnh báo và gợi ý Lưu bản sao |
-| DOC-05 Header/footer | Không khả dụng trong build | Cảnh báo trước khi lưu tệp có header/footer |
+| DOC-01..04, 06 | Có, cần kiểm thử | Tiptap + mammoth/docx. Lưu đè tệp DOCX có sẵn ghép vào **gói gốc**: khối chưa sửa chép nguyên XML; đoạn đã sửa giữ pPr/rPr gốc (căn theo ký tự); styles/theme/numbering/header/footer/section/chú thích giữ nguyên (xem mục "Lưu đè giữ định dạng" bên dưới). **Còn mất khi sửa đúng đoạn đó:** trường khác PAGE/NUMPAGES/TOC, hộp văn bản, SmartArt, biểu đồ, công thức; hàng/ô thêm vào bảng dùng định dạng mặc định |
+| DOC-05 Header/footer | Có, cần kiểm thử | Sửa đầu/chân trang theo section: mặc định, khác ở trang đầu, chẵn/lẻ; chữ + căn lề/đậm/nghiêng/cỡ; trường PAGE/NUMPAGES; phần có ảnh/bảng/hình giữ nguyên, chỉ đọc. Xuất PDF có đầu/chân trang (printToPDF + ghép trang đầu/chẵn bằng pdf-lib). **Chưa:** In trực tiếp không in đầu/chân trang |
 | XLS-01..06 | Có, cần kiểm thử | Lưới ảo, công thức (fast-formula-parser + hàm bổ sung), định dạng vi-VN, lọc/sắp xếp, nhập CSV 3 bước (FLOW-02 unit test). Biểu đồ/pivot có thể mất khi lưu — có cảnh báo |
 | PPT-01..04 | Có, cần kiểm thử | Vá XML tại chỗ; slide không sửa giữ nguyên byte và ID. Nhóm/bảng/biểu đồ chỉ hiển thị khung giữ chỗ và được giữ nguyên |
 | PDF-01..03 | Có, cần kiểm thử | pdf.js xem/tìm; chú thích PDF thật (pdf-lib); tổ chức trang. Trang không có lớp chữ được báo rõ |
@@ -92,7 +92,7 @@ Tất cả mục dưới đây ở trạng thái **Có, cần kiểm thử** (đ
 | DOC-07/08 | Nhận xét, theo dõi thay đổi, so sánh, mục lục, trộn thư | unit (LibreOffice đọc lại) + E2E |
 | XLS-07/08/09 | Biểu đồ thật, định dạng có điều kiện, xác thực, công cụ dữ liệu, tên vùng, truy vết | unit (LibreOffice hiển thị biểu đồ) + E2E |
 | PPT-05/06 | Theme, cỡ slide, nền, chuyển tiếp, ghi chú, người thuyết trình, biểu đồ, bảng, media | unit (LibreOffice/python-pptx) + E2E |
-| PDF-05 | OCR tiếng Việt/Anh offline (tesseract.js đóng gói), PDF sang Word | unit + E2E nhận dạng đúng “CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM” trong app |
+| PDF-05 | OCR tiếng Việt/Anh offline (tesseract.js đóng gói), PDF sang Word, **PDF tìm kiếm được** (lớp chữ vô hình theo từng từ, phông JetBrains Mono subset có ToUnicode) | unit + E2E nhận dạng đúng “CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM” trong app; `ocr-layer.test.ts` (xoay 0/90/180/270, CropBox lệch, `cm` chưa đóng, chữ ký, tesseract thật) và E2E `pdf-searchable.mjs` đọc lại bằng **pdftotext** (poppler) — chưa thử Acrobat/trình đọc trên Windows/macOS |
 | PDF-06/07 | Biểu mẫu, chữ ký ảnh, che dữ liệu thật, PDF có mật khẩu | unit (chữ bị che không còn trong tệp) |
 | MD-04, HTML-04 | KaTeX, Mermaid không CDN; tài nguyên/liên kết, đóng gói | unit + E2E |
 | AG-04/05/06 | Trợ lý AI: Ollama/OpenAI-compatible/Anthropic, khóa mã hóa, duyệt diff | unit với phản hồi giả lập; **chưa gọi model thật** |
@@ -142,3 +142,62 @@ Bốn agent rà mã P2 độc lập, mỗi lỗi đều tái hiện bằng test 
 - **COLLAB-01:** khóa sống lại sau khi đóng tài liệu; Lưu thành ghi đè tệp người khác đang khóa; heartbeat tương lai khóa vĩnh viễn và đồng hồ chậm làm khóa sống bị chiếm (nay xét theo mtime của tệp khóa); hai máy cùng giành khóa; tên khóa chứa ký tự điều khiển/đảo chiều; tên LibreOffice có dấu phẩy; “Tìm vị trí” và khôi phục bỏ qua khóa.
 
 Giới hạn còn lại: chưa chống DNS rebinding cho kho mẫu; máy offline quá 90 ngày vẫn có thể làm mục đã xóa sống lại; RunAsNode còn bật; khóa với tên tệp quá dài bị bỏ qua không báo; “Tìm vị trí” hỏi bằng hộp thoại hệ thống.
+
+## Nhập định dạng cũ/ODF/có macro — CORE-13 (02/12/2026)
+
+**Có, cần kiểm thử.** Mở DOC/DOT, XLS/XLT, PPT/POT/PPS, ODT/ODS/ODP (+ mẫu OTT/OTS/OTP), DOCM/XLSM/PPTM thành bản sao OOXML chưa đặt tên; tệp gốc chỉ được đọc (`packages/legacy-import`, chạy trong worker của Main, giới hạn 2 GB heap/120 giây).
+- Bộ chuyển có sẵn, **không thêm thư viện mới**: bộ đọc CFB/OLE2 riêng (kiểm biên, chống vòng lặp FAT), Word 97 (bảng mảnh + PAPX để dựng hàng bảng), BIFF8 (SST/CONTINUE, RK/MULRK, định dạng số, ô gộp, công thức RPN → A1 kể cả SHRFMLA), PPT (CurrentUser → UserEdit → PersistDirectory → SlideListWithText, ghi chú), ODF qua zip-gate + fast-xml-parser (từ chối DOCTYPE/ENTITY); ghi OOXML bằng `docx`, `exceljs`, `pptxgenjs` có sẵn. Không dùng `xlsx@0.18.5` (lỗi bảo mật đã biết).
+- Mức chuyển: ODT/ODS/ODP/XLS giữ cấu trúc; **DOC/PPT chỉ chữ**; DOCM/XLSM/PPTM gỡ macro (XLM 4.0 bị từ chối). RTF/Excel 95 chỉ qua LibreOffice.
+- Tùy chọn LibreOffice trên máy (không bắt buộc): chép tệp vào thư mục tạm, hồ sơ LibreOffice tạm, giới hạn thời gian, kiểm đầu ra bằng sniff.
+- Bằng chứng: `packages/legacy-import/test` (23 test: nhận diện theo nội dung, mật khẩu DOC/XLS/ODF, zip bomb ODF, DOCTYPE, lặp hàng khổng lồ, tệp cắt ngắn và 75 tệp đảo byte ngẫu nhiên, công thức OpenFormula), `apps/shell/test/legacy.test.ts` (LibreOffice nếu có), `packages/agent-core/test/convert-legacy.test.ts` (CLI convert, không ghi đè), E2E `tests/e2e/legacy-import.mjs` (6 định dạng mở trong đúng trình, dải thông báo, Lưu tạo tệp mới, tệp gốc không đổi theo SHA-256, chuyển lại bằng LibreOffice). Đầu ra mở lại được bằng LibreOffice.
+- Giới hạn: fixture được tạo bằng LibreOffice, **chưa thử với tệp do Microsoft Office 97–2003 tạo ra**; DOC/PPT mất định dạng khi không có LibreOffice; ô bảng DOC nhiều đoạn có thể bị tách; biểu đồ/hình/định dạng có điều kiện XLS/ODS không chuyển; phông thiếu dò bằng đo chữ trên canvas (có thể sót); không thêm liên kết tệp (Open With) cho đuôi cũ trong bộ cài.
+
+## Lưu đè giữ định dạng DOCX + DOC-05 (02/12/2026)
+
+- **Cách làm:** trước khi đưa document.xml cho mammoth, mỗi đoạn được gắn bookmark mang mã khối; HTML trong trình soạn giữ `data-tk-id`/`data-tk-table`; ảnh HTML từng khối chụp ngay sau khi mở. Khi lưu, `exportDocx` đánh dấu khối và `mergeIntoSource` dựng document.xml mới trong gói gốc (`packages/docx-engine/src/fidelity.ts`). Quan hệ ảnh/liên kết, đánh số, style, nhận xét của phần sinh ra được ánh xạ vào gói gốc; thuộc tính có tiền tố không khai báo (w14/w15) bị bỏ khi chép sang gói LibreOffice.
+- **Bằng chứng:** `packages/docx-engine/test/fidelity.test.ts` (12: mở-lưu không sửa giữ mọi khối/sectPr/styles/numbering/footnotes; sửa một chữ giữ rPr/pPr; tách đoạn thừa hưởng pPr; xóa đoạn mang ngắt section vẫn giữ section; thêm danh sách/ảnh; bảng cùng/khác cấu trúc; nhận xét + thay đổi theo dõi; đổi lề; căn lề; tệp do LibreOffice lưu; LibreOffice dựng PDF có phông Times và số trang), `apps/docs/test/fidelity-editor.test.ts` (qua Tiptap thật), `headerfooter.test.ts` (5, LibreOffice hiện "Trang 1/N", trang đầu riêng, chẵn/lẻ), `apps/docs/test/header-footer-ui.test.ts` (hộp thoại), E2E `tests/e2e/docx-hf.mjs` (16 kiểm tra trong app: mở tệp có header/footer, sửa chữ + header, lưu đè: 70 đoạn không sửa y nguyên XML, đoạn sửa giữ màu đỏ/Times 13/giãn dòng; PDF xuất có đầu trang và "Trang X/N" mỗi trang; tài liệu mới với trang đầu riêng).
+- **Giới hạn:** chưa thử với tệp do Microsoft Word thật tạo (chỉ docx-lib + biến thể kiểu Word và tệp LibreOffice lưu); trình soạn hiển thị phông/cỡ/màu gốc giản lược (chỉ căn lề trực tiếp được hiển thị); thiết lập trang trong trình soạn chỉ đổi section cuối; In trực tiếp không in đầu/chân trang; tên tệp/kiểu theo ngôn ngữ (styleId bản địa hóa) được ánh xạ theo tên style khi thiếu.
+
+### Rà soát độc lập lưu đè DOCX + DOC-05 (02/12/2026)
+
+Đã sửa, mỗi mục có test hồi quy (`packages/docx-engine/test/fidelity-review.test.ts`, `headerfooter-review.test.ts`, `apps/docs/test/fidelity-review-editor.test.ts`, bước mới trong E2E `docx-hf.mjs`):
+- **Nghiêm trọng:** `<w:p/>` tự đóng (ô gộp dọc, ô trống) bị ghép thành `<w:p/></w:p>` → LibreOffice không mở được. Nay chuẩn hóa thẻ tự đóng ở mọi chỗ ghép; mọi phần XML được kiểm tra hợp lệ trước khi lưu — lỗi thì từ chối lưu, không ghi tệp hỏng.
+- rId trùng sau nhiều vòng mở/lưu (cấp mã theo tập mã đã có); không thêm comments.xml rỗng; nhận xét gắn trong header/footer/chú thích được giữ; ảnh trùng nội dung dùng lại tệp media, ảnh bị xóa không để lại quan hệ/tệp mồ côi.
+- Dời đoạn lên trên qua ngắt section từng nhân đôi ngắt section (nay tính trước khối nào còn dùng); dán bản sao đoạn mang ngắt section từng "cướp" ngắt section (trình soạn bỏ mã khối khi dán, trừ kéo-thả di chuyển; bộ ghép ưu tiên bản ở đúng vị trí cũ); tách đoạn: ngắt section thuộc nửa sau; xóa hết nội dung không để lại đoạn ngắt section trống.
+- Đổi loại/cấp danh sách, bật/tắt trích dẫn từng bị bỏ qua (nay ảnh khối gồm ngữ cảnh danh sách/trích dẫn).
+- Hộp văn bản: chữ trong hộp hiện khối chỉ đọc; sửa đoạn chứa hộp/biểu đồ/OLE giữ đối tượng; bookmark và phạm vi nhận xét lạ của đoạn đã sửa được đặt lại theo vị trí ký tự; bảng lồng có mã riêng, giữ định dạng; khối mã (style Code) giữ style khi sửa.
+- Đầu/chân trang: ngắt dòng/gạch nối không ngắt khứ hồi; ptab, ký hiệu, liên kết, chữ xóa theo dõi, nhiều kiểu chữ trong một đoạn → chỉ đọc; hộp thoại sửa từng đoạn với định dạng riêng; phần dùng chung giữa section → tạo bản riêng; bỏ ký tự điều khiển; tạo settings.xml khi bật chẵn/lẻ trên gói thiếu nó.
+- Esc trong lúc gõ bộ gõ (IME) không đóng hộp thoại; xuất PDF chỉ dựng lại trang đầu/trang chẵn cần mẫu riêng (pageRanges).
+
+Còn lại: PDF của tài liệu nhiều section có đầu/chân trang khác nhau dùng đầu/chân trang của section 1 (có cảnh báo khi xuất); In trực tiếp không in đầu/chân trang; trường tự động khác PAGE/NUMPAGES/TOC và công thức trong đoạn bị sửa vẫn mất; chưa thử với tệp do Microsoft Word thật tạo.
+
+### Rà soát + fuzz CORE-13 (02/12/2026)
+
+Rà soát độc lập + fuzz (≈9.000 tệp đột biến) tìm ra 15 lỗi; đã sửa, mỗi lỗi có test hồi quy sinh đầu vào nhỏ lúc chạy (`packages/legacy-import/test/review.test.ts`, `build.ts`).
+- **Bộ nhớ/thời gian:**
+  - Vùng gộp khổng lồ: kẹp theo giới hạn Excel, ngân sách 250.000 ô; ODS ô có nội dung lặp hàng triệu lần: ngân sách 200.000 ô lặp.
+  - DOC: PAPX tra nhị phân, bỏ trang FKP trùng; trường lồng có bộ đếm + giới hạn độ sâu.
+  - PPT: nhớ container theo offset, giới hạn 4 triệu ký tự.
+  - ODF: giải nén ảnh một lần theo href, ngân sách ảnh 100 MB; giới hạn giải nén ODF 256 MB; phân loại chỉ đọc mimetype/manifest; chỉ mục kiểu danh sách dựng một lần.
+- **Cách ly:** CLI/MCP chạy chuyển đổi trong worker (heap 2 GB, 120 giây) — dùng chung `runIsolated` với ứng dụng.
+- **Đầu ra hợp lệ:** một bộ làm sạch chung (ký tự XML cấm, U+FFFE/FFFF, surrogate lẻ, NaN) và tự kiểm mọi phần XML trước khi trả tệp. Fuzz lại sau khi sửa (6 định dạng × 1.500 tệp, seed 7): **0 đầu ra hỏng, 0 lỗi lọt ra ngoài TakiError**, 0 quá hạn sau khi chỉnh ngân sách.
+- **Bảo mật công thức:** ODS chỉ giữ công thức dùng hàm trong danh sách cho phép, không có DDE `|`; WEBSERVICE/HYPERLINK/DDE/INFO… bị bỏ, giữ giá trị và báo số lượng. Tên sheet bị đổi (quá 31 ký tự, trùng, ký tự cấm) được viết lại trong công thức.
+- **Gỡ macro:** DOTM/XLTM/POTM thành tài liệu thường; bỏ `vbaProject.bin.rels`, customUI, phím tắt/thanh công cụ gắn macro, liên kết **mẫu đính kèm bên ngoài** (chống tải mẫu từ xa).
+- **LibreOffice:** chạy trong nhóm tiến trình riêng, quá hạn thì giết cả cây (Windows: `taskkill /T /F`) và chờ thoát hẳn mới xóa thư mục tạm (0700). Hồ sơ tạm đặt proxy chết không có ngoại lệ, chặn liên kết từ tài liệu không tin cậy, tắt kiểm tra cập nhật — thử với ảnh từ xa trong ODT, RTF/HTML, ODS WEBSERVICE/nguồn bảng: 0 yêu cầu mạng.
+- **Khác:** XLS có biểu đồ nhúng không còn cắt ngắn sheet; mọi sheet ẩn thì hiện sheet đầu; ô gộp ODT kẹp theo số cột thật (lưới bảng khớp); mã hóa ODF nhận ra với mọi tiền tố namespace; XLS được mã hóa/"chống sửa" báo cụ thể và thử LibreOffice nếu có; Word 6/95, `.doc` thực chất là HTML → LibreOffice hoặc báo rõ; `.doc` thực chất là DOCX mở thẳng; ngày ODS trước 1900 giữ dạng chữ, trước 01/03/1900 đúng sê-ri Excel, thời lượng âm.
+- Còn lại: chưa giải mã RC4 (XLS "VelvetSweatshop") trong bộ có sẵn; chặn mạng của LibreOffice dựa vào cấu hình của chính LibreOffice, không phải tường lửa.
+
+## Bản 0.4.0 — giữ định dạng DOCX, đầu/chân trang, mở tệp cũ, PDF tìm kiếm được (02/12/2026)
+
+Ba nhánh làm song song; mỗi nhánh được một agent rà mã độc lập (tái hiện lỗi bằng test, fuzz 15.000 tệp hỏng cho bộ đọc tệp cũ) rồi sửa: Word 12 lỗi (có lỗi làm hỏng tệp khi sửa bảng có ô gộp dọc), tệp cũ 15 lỗi (có lỗi tràn bộ nhớ từ tệp 2 KB, CLI/MCP chưa cách ly, công thức ODS thành DDE), PDF 4 lỗi (ligature làm chép sai `http://`, lỗi trang > 11.000 từ). Đã chạy: typecheck, lint, `npm test` 1005/1005, `build:all`, smoke, 10 bộ E2E (`run`, `editors`, `p1`, `p2-org`, `p2-templates`, `p2-collab`, `docx-hf`, `legacy-import`, `pdf-searchable` đạt; `p2-sync` chập chờn — xem dưới).
+
+| ID | Nội dung | Trạng thái |
+| --- | --- | --- |
+| DOC-05 | Đầu/chân trang theo section (mặc định, trang đầu, chẵn/lẻ), số trang “Trang 1/N”, PDF xuất có đầu/chân trang | Có, cần kiểm thử |
+| DOC (lưu đè) | Đoạn/bảng không sửa chép nguyên văn; đoạn sửa giữ pPr/rPr gốc; kiểm XML trước khi ghi | Có, cần kiểm thử — chưa thử tệp do Word thật tạo |
+| CORE-13 | DOC/XLS/PPT, ODT/ODS/ODP, DOCM/XLSM/PPTM → bản sao OOXML; LibreOffice (nếu có) cho chất lượng cao hơn | Có, cần kiểm thử — DOC/PPT không có LibreOffice chỉ chuyển chữ |
+| PDF-05 | PDF tìm kiếm được sau OCR (lớp chữ ẩn, phông nhúng có ToUnicode) | Có, cần kiểm thử — kiểm bằng pdf.js/poppler |
+
+Lỗi phát hiện khi chạy cổng cuối: `p2-sync` chập chờn (khoảng 3/10 lần) — máy B đọc `kv profiles` = null ngay sau khi đã nhận đủ hồ sơ, rồi về lại bình thường. Mã đồng bộ không đổi trong đợt này nên đây là lỗi có sẵn; đang sửa ở đợt kế tiếp.
+
+Giới hạn còn lại: PDF nhiều section dùng đầu/chân trang của section 1 (có cảnh báo); in trực tiếp chưa có đầu/chân trang; sửa đoạn chứa trường đặc biệt/công thức làm mất đối tượng đó; OCR chưa tự nhận hướng trang; XLS khóa chống sửa (RC4) chưa giải mã; chặn mạng của LibreOffice dựa vào cấu hình của LibreOffice.

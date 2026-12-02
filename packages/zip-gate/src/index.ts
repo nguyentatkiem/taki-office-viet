@@ -94,9 +94,8 @@ export async function sniff(bytes: Uint8Array, fileName: string): Promise<SniffR
   const warnings: string[] = [];
 
   if (LEGACY_EXTENSIONS.some((e) => lower.endsWith(e))) {
-    if (/\.(docm|xlsm|pptm)$/.test(lower)) {
-      return { format: null, status: "unsupported", reasonKey: "sniff.macroFormat", warnings };
-    }
+    // Chi tiết (mật khẩu, BIFF5, RTF…) do @taki/legacy-import kiểm ở tiến trình Main khi phân loại/mở.
+    if (/\.(docm|dotm|xlsm|xltm|pptm|potm)$/.test(lower)) return { format: null, status: "needsConversion", reasonKey: "sniff.macroFormat", warnings: ["macro"] };
     return { format: null, status: "needsConversion", reasonKey: "sniff.legacy", warnings };
   }
 

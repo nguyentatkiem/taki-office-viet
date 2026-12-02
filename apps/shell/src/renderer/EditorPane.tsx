@@ -2,6 +2,7 @@ import { Component, useEffect, useState, type ReactNode } from "react";
 import { t } from "@taki/i18n";
 import { Banner, Button, type EditorHandle, type EditorHost, type EditorModule } from "@taki/ui";
 import { lockText } from "./collab";
+import { ConvertedBanner } from "./ConvertedBanner";
 import { loadEditor } from "./editors";
 import type { Tab } from "./state";
 
@@ -26,7 +27,7 @@ class Boundary extends Component<{ children: ReactNode; name: string }, { error:
   }
 }
 
-export function EditorPane({ tab, active, host, onHandle, onReload, onSaveCopy, onDismissExternal }: {
+export function EditorPane({ tab, active, host, onHandle, onReload, onSaveCopy, onDismissExternal, onReconvert, onDismissConverted }: {
   tab: Tab;
   active: boolean;
   host: EditorHost;
@@ -34,6 +35,8 @@ export function EditorPane({ tab, active, host, onHandle, onReload, onSaveCopy, 
   onReload: () => void;
   onSaveCopy: () => void;
   onDismissExternal: () => void;
+  onReconvert?: () => void;
+  onDismissConverted?: () => void;
 }) {
   const [mod, setMod] = useState<EditorModule | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -70,6 +73,9 @@ export function EditorPane({ tab, active, host, onHandle, onReload, onSaveCopy, 
             </>
           )}
         </Banner>
+      )}
+      {tab.converted && (
+        <ConvertedBanner info={tab.converted} format={tab.ref.format} busy={tab.reconverting} onReconvert={onReconvert} onClose={() => onDismissConverted?.()} />
       )}
       {tab.doc.readOnly &&
         (tab.lockReadOnly ? (

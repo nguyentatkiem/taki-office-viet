@@ -14,6 +14,9 @@ export const SaveRequestSchema = z.object({
   force: z.boolean().optional(),
 });
 
+/** Mẫu đầu/chân trang cho printToPDF (HTML do trình soạn dựng; cửa sổ in không chạy script, chặn mạng). */
+const hfPair = z.object({ header: z.string().max(50000), footer: z.string().max(50000) }).strict();
+
 export const ExportRequestSchema = z.object({
   docId: z.string().max(100).nullable(),
   format: exportFormat,
@@ -24,6 +27,14 @@ export const ExportRequestSchema = z.object({
     .object({
       landscape: z.boolean().optional(),
       pageSize: z.union([z.enum(["A4", "A3", "Letter"]), z.object({ width: z.number().positive(), height: z.number().positive() })]).optional(),
+      headerFooter: z
+        .object({
+          default: hfPair,
+          first: hfPair.optional(),
+          even: hfPair.optional(),
+        })
+        .strict()
+        .optional(),
     })
     .optional(),
 });

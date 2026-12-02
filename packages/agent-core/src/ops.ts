@@ -8,6 +8,7 @@ import { pptxSummary, pptxToText } from "@taki/pptx-engine";
 import { csvToModel, loadXlsx, modelSheetToCsv, readSummary, saveXlsx } from "@taki/xlsx-gateway";
 import { decodeText, type Delimiter } from "@taki/vn-tools";
 import { sniff } from "@taki/zip-gate";
+import { convertLegacy, FIDELITY, legacyKindFromName, TARGET_OF } from "@taki/legacy-import";
 import { readBytes, writeAtomic } from "./io";
 import type { PathScope } from "./scope";
 
@@ -116,6 +117,12 @@ export function conversionRoutes() {
   return ROUTES;
 }
 
+/** Bộ chạy chuyển đổi tệp cũ: mặc định trong tiến trình (test); CLI/MCP thay bằng worker có giới hạn heap/thời gian. */
+let legacyRunner: (bytes: Uint8Array, name: string) => Promise<Awaited<ReturnType<typeof convertLegacy>>> = (b, n) => convertLegacy(b, n);
+export function setLegacyRunner(fn: typeof legacyRunner): void {
+  legacyRunner = fn;
+}
+
 /** Chuyển đổi luôn tạo tệp mới (Save As), không ghi đè tệp nguồn. */
 export async function convert(scope: PathScope, input: string, output: string, opts: { overwrite?: boolean; sheet?: string; delimiter?: Delimiter; bom?: boolean } = {}, progress: Progress = noop) {
   const src = await scope.forRead(input);
@@ -124,6 +131,15 @@ export async function convert(scope: PathScope, input: string, output: string, o
   const dst = await scope.forWrite(output, opts.overwrite);
   if (path.resolve(src) === path.resolve(dst)) throw new TakiError("FILE_EXISTS", "sameAsInput");
   const bytes = await readBytes(src);
+  // Định dạng cũ/ODF/có macro → chỉ sang đúng định dạng OOXML tương ứng (bộ chuyển có sẵn, không cần LibreOffice).
+  const legacy = legacyKindFromName(src);
+  if (legacy) {
+    if (TARGET_OF[legacy] !== outFmt) throw new TakiError("FORMAT_UNSUPPORTED", `${legacy}->${outFmt}`);
+    progress(`Đang chuyển ${legacy.toUpperCase()} → ${outFmt.toUpperCase()}…`);
+    const r = await legacyRunner(bytes, baseName(src));
+    await writeAtomic(dst, r.bytes);
+    return { output: dst, format: outFmt, bytes: r.bytes.byteLength, warnings: [`Chuyển được: ${FIDELITY[legacy]}`, ...r.notes] };
+  }
   const inFmt = requireSupported(await sniff(bytes, baseName(src)));
   if (!ROUTES[inFmt]?.includes(outFmt)) throw new TakiError("FORMAT_UNSUPPORTED", `${inFmt}->${outFmt}`);
   progress(`Đang chuyển ${inFmt.toUpperCase()} → ${outFmt.toUpperCase()}…`);

@@ -68,9 +68,15 @@ await a.app.close();
 const b = await launch("b");
 await openSyncSettings(b);
 await b.page.getByRole("button", { name: "Chọn thư mục…" }).click();
-await b.page.waitForFunction(async () => ((await window.taki.kv.get("profiles"))?.profiles ?? []).length === 1, null, { timeout: 15000 });
+// Hồ sơ và "hồ sơ mặc định" là hai mục đồng bộ riêng: đợi cả hai về (có thể khác lượt).
+await b.page
+  .waitForFunction(async () => {
+    const s = await window.taki.kv.get("profiles");
+    return (s?.profiles ?? []).length === 1 && s?.defaultId === "p-e2e";
+  }, null, { timeout: 20000 })
+  .catch(async () => console.log("Trạng thái B khi hết giờ:", JSON.stringify(await b.page.evaluate(() => window.taki.kv.get("profiles")))));
 const prof = await b.page.evaluate(() => window.taki.kv.get("profiles"));
-check("B: nhận hồ sơ doanh nghiệp từ A", prof?.profiles?.[0]?.name === "Công ty TNHH Hư Cấu Đồng Bộ" && prof.defaultId === "p-e2e");
+{ const ok = prof?.profiles?.[0]?.name === "Công ty TNHH Hư Cấu Đồng Bộ" && prof.defaultId === "p-e2e"; if (!ok) console.log("B nhận được:", JSON.stringify(prof)); check("B: nhận hồ sơ doanh nghiệp từ A", ok); }
 await b.page.waitForFunction(() => document.documentElement.getAttribute("data-theme") === "dark", null, { timeout: 10000 });
 check("B: chủ đề tối áp dụng ngay sau khi nhận", true);
 const rows = await b.page.getByRole("table", { name: "Các máy đã đồng bộ" }).locator("tr").count();

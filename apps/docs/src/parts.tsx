@@ -58,6 +58,8 @@ const P: Record<string, string> = {
   next: "M9 6l6 6-6 6",
   compare: "M4 4h7v16H4zM13 4h7v16h-7zM6 8h3M6 11h3M15 8h3M15 11h3",
   toc: "M4 6h2M9 6h11M6 11h2M11 11h9M6 16h2M11 16h9",
+  headerFooter: "M5 3h14v18H5zM5 7h14M5 17h14M9 5h6M9 19h3",
+  pageNumber: "M5 3h14v18H5zM10 17l2-1v-5l-2 1M14 13h1",
   mail: "M3 6h18v12H3zM3 7l9 6 9-6",
   field: "M5 8l-3 4 3 4M19 8l3 4-3 4M9 12h6",
   spell: "M3 15l3-9 3 9M4 12h4M11 6h3a2 2 0 0 1 0 4h-3V6zm0 4h4a2 2 0 0 1 0 4h-4v-4M16 19l2 2 4-4",

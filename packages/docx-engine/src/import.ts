@@ -2,6 +2,8 @@ import JSZip from "jszip";
 import mammoth from "mammoth";
 import type { PageSetup } from "./html-to-docx";
 import { applyReviewMarkers, parseComments, preprocessReviewXml, type CommentInfo } from "./review";
+import { annotateHtml, directAlignments, markDocumentXml, newPrefix, type DocxSource } from "./fidelity";
+import { readHeaderFooter, type HeaderFooterModel } from "./headerfooter";
 
 /** Ánh xạ style Word → HTML. Title/Subtitle mang class để editor nhận diện. */
 export const STYLE_MAP = [
@@ -22,7 +24,7 @@ export const STYLE_MAP = [
 ];
 
 /** Khóa cảnh báo (i18n ở editor): phần tệp không được giữ khi lưu lại. */
-export type ImportWarning = "headerFooter" | "trackChanges" | "formatChanges" | "comments" | "sections" | "unsupportedObjects" | "footnotes" | "fields" | "macro";
+export type ImportWarning = "headerFooter" | "trackChanges" | "formatChanges" | "comments" | "sections" | "unsupportedObjects" | "footnotes" | "fields" | "macro" | "fieldsKept" | "objectsKept";
 
 export interface ImportResult {
   html: string;
@@ -30,6 +32,18 @@ export interface ImportResult {
   /** Nhận xét (DOC-07); vị trí nằm trong HTML dạng <span data-comment-ids>. */
   comments: CommentInfo[];
   page?: PageSetup & { pageSize?: "A4" | "Letter" };
+  /** Gói gốc để lưu đè giữ định dạng (chỉ khi `fidelity`). */
+  source?: DocxSource;
+  /** Đầu trang/chân trang của các section (chỉ khi `fidelity`). */
+  headerFooter?: HeaderFooterModel;
+}
+
+export interface ImportOptions {
+  /**
+   * Gắn mã khối vào HTML (`data-tk-id`) và trả `source` để `exportDocx` ghép vào gói gốc khi lưu.
+   * Tham chiếu chú thích cuối trang thành phần tử giữ chỗ; danh sách chú thích không còn nối cuối HTML.
+   */
+  fidelity?: boolean;
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -88,25 +102,37 @@ export async function inspectDocx(bytes: Uint8Array): Promise<{ warnings: Import
 }
 
 /** DOCX → HTML (ảnh nội tuyến dạng data URI) kèm cảnh báo năng lực. */
-export async function importDocx(bytes: Uint8Array): Promise<ImportResult> {
+export async function importDocx(bytes: Uint8Array, opts: ImportOptions = {}): Promise<ImportResult> {
   const info = await inspectDocx(bytes);
   const zip = await JSZip.loadAsync(bytes);
-  const docXml = (await zip.file("word/document.xml")?.async("string")) ?? "";
+  const original = (await zip.file("word/document.xml")?.async("string")) ?? "";
+  const prefix = opts.fidelity ? newPrefix() : "";
+  const marked = prefix ? markDocumentXml(original, prefix) : null;
+  let docXml = marked ?? original;
   const hasReview = /<w:(ins|del|moveFrom|moveTo)\b[^/>]*>|<w:commentRangeStart\b/.test(docXml);
-  let input = bytes;
   let revisions: ReturnType<typeof preprocessReviewXml>["revisions"] = [];
   if (hasReview) {
     const pre = preprocessReviewXml(docXml);
     revisions = pre.revisions;
-    zip.file("word/document.xml", pre.xml);
+    docXml = pre.xml;
+  }
+  let input = bytes;
+  if (docXml !== original) {
+    zip.file("word/document.xml", docXml);
     input = await zip.generateAsync({ type: "uint8array" });
   }
   const res = await mammoth.convertToHtml(mammothInput(input), { styleMap: STYLE_MAP, includeDefaultStyleMap: true, ignoreEmptyParagraphs: false });
-  const html = hasReview ? applyReviewMarkers(res.value, revisions) : res.value;
+  let html = hasReview ? applyReviewMarkers(res.value, revisions) : res.value;
   const commentsXml = await zip.file("word/comments.xml")?.async("string");
   const extXml = await zip.file("word/commentsExtended.xml")?.async("string");
   const comments = commentsXml ? parseComments(commentsXml, extXml) : [];
-  return { html, warnings: info.warnings, page: info.page, comments };
+  if (!marked) return { html, warnings: info.warnings, page: info.page, comments };
+  html = annotateHtml(html, prefix, directAlignments(original));
+  // Lưu đè vào gói gốc giữ header/footer, nhiều section, chú thích cuối trang; trường/đối tượng lạ giữ nếu đoạn chứa nó không bị sửa.
+  const warnings = info.warnings
+    .filter((w) => w !== "headerFooter" && w !== "sections" && w !== "footnotes")
+    .map((w): ImportWarning => (w === "fields" ? "fieldsKept" : w === "unsupportedObjects" ? "objectsKept" : w));
+  return { html, warnings, page: info.page, comments, source: { bytes, prefix, page: info.page }, headerFooter: await readHeaderFooter(bytes) };
 }
 
 export async function docxToText(bytes: Uint8Array): Promise<string> {

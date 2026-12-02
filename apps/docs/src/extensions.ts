@@ -2,7 +2,7 @@ import { Extension, Mark, Node, mergeAttributes, type Editor } from "@tiptap/rea
 import Image from "@tiptap/extension-image";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import type { Node as PMNode } from "@tiptap/pm/model";
+import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
 import { foldForSearch, removeDiacritics } from "@taki/vn-tools";
 import { trackDelAttrs } from "./review";
 
@@ -314,5 +314,115 @@ export const FindHighlight = Extension.create({
         },
       }),
     ];
+  },
+});
+
+/**
+ * Mã khối nguồn (lưu đè DOCX giữ định dạng): giữ `data-tk-id` trên khối và `data-tk-table` trên bảng.
+ * Tách đoạn sao chép mã sang nửa sau — khi lưu, nửa sau thừa hưởng định dạng đoạn gốc (không chép nguyên).
+ */
+export const SourceId = Extension.create({
+  name: "sourceId",
+  addProseMirrorPlugins() {
+    // Dán (kể cả bản sao của chính tài liệu) là nội dung MỚI: bỏ mã khối để bản dán không "chiếm" định dạng,
+    // ngắt section, bookmark… của khối gốc. Kéo-thả di chuyển trong trình soạn thì giữ mã (khối gốc đã rời chỗ cũ).
+    return [
+      new Plugin({
+        key: new PluginKey("dxSourceIdPaste"),
+        props: {
+          transformPasted(slice, view) {
+            if (view.dragging?.move) return slice;
+            return new Slice(stripSourceIds(slice.content), slice.openStart, slice.openEnd);
+          },
+        },
+      }),
+    ];
+  },
+  addGlobalAttributes() {
+    return [
+      {
+        types: ["paragraph", "heading", "listItem", "taskItem", "codeBlock"],
+        attributes: {
+          tkId: {
+            default: null,
+            parseHTML: (el) => (el as HTMLElement).getAttribute("data-tk-id"),
+            renderHTML: (a) => (a.tkId ? { "data-tk-id": a.tkId } : {}),
+          },
+        },
+      },
+      {
+        types: ["table"],
+        attributes: {
+          tkTable: {
+            default: null,
+            keepOnSplit: false,
+            parseHTML: (el) => (el as HTMLElement).getAttribute("data-tk-table"),
+            renderHTML: (a) => (a.tkTable ? { "data-tk-table": a.tkTable } : {}),
+          },
+        },
+      },
+    ];
+  },
+});
+
+/** Bỏ thuộc tính mã khối nguồn trong một đoạn nội dung (dùng khi dán). */
+export function stripSourceIds(f: Fragment): Fragment {
+  const nodes: PMNode[] = [];
+  f.forEach((n) => {
+    const attrs = n.attrs && ("tkId" in n.attrs || "tkTable" in n.attrs) ? { ...n.attrs, ...("tkId" in n.attrs ? { tkId: null } : {}), ...("tkTable" in n.attrs ? { tkTable: null } : {}) } : n.attrs;
+    nodes.push(n.isText ? n : n.type.create(attrs, stripSourceIds(n.content), n.marks));
+  });
+  return Fragment.fromArray(nodes);
+}
+
+/**
+ * Chữ trong hộp văn bản của tệp DOCX: hiển thị chỉ đọc kèm ghi chú; nội dung thật được giữ nguyên trong tệp
+ * (sửa trong trình soạn sẽ không vào được hộp văn bản nên không cho sửa).
+ */
+export const LockedBlock = Node.create({
+  name: "lockedBlock",
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: false,
+  addAttributes() {
+    return {
+      kind: { default: "textbox", parseHTML: (el) => (el as HTMLElement).getAttribute("data-tk-locked") ?? "textbox", renderHTML: (a) => ({ "data-tk-locked": a.kind }) },
+      text: { default: "", parseHTML: (el) => (el as HTMLElement).getAttribute("data-text") ?? "", renderHTML: (a) => ({ "data-text": a.text }) },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "div[data-tk-locked]" }];
+  },
+  renderHTML({ HTMLAttributes, node }) {
+    return ["div", { ...HTMLAttributes, class: "dx-locked", contenteditable: "false", title: "Chữ trong hộp văn bản — giữ nguyên khi lưu, hãy sửa bằng Word" }, String(node.attrs.text)];
+  },
+  renderText({ node }) {
+    return String(node.attrs.text);
+  },
+});
+
+/** Tham chiếu chú thích cuối trang/cuối tài liệu: giữ chỗ, khi lưu được thay bằng run gốc. */
+export const NoteRef = Node.create({
+  name: "noteRef",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      key: { default: "", parseHTML: (el) => (el as HTMLElement).getAttribute("data-tk-opaque") ?? "", renderHTML: (a) => ({ "data-tk-opaque": a.key }) },
+      label: { default: "", parseHTML: (el) => (el as HTMLElement).getAttribute("data-label") ?? "", renderHTML: (a) => ({ "data-label": a.label }) },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-tk-opaque]" }];
+  },
+  renderHTML({ HTMLAttributes, node }) {
+    const kind = String(node.attrs.key).startsWith("en:") ? "chú thích cuối tài liệu" : "chú thích cuối trang";
+    return ["span", { ...HTMLAttributes, class: "dx-noteref", title: `Tham chiếu ${kind} ${node.attrs.label} (nội dung giữ nguyên trong tệp)` }, String(node.attrs.label)];
+  },
+  renderText({ node }) {
+    return `[${node.attrs.label}]`;
   },
 });

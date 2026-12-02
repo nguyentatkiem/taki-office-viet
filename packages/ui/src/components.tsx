@@ -44,7 +44,8 @@ export function Modal({ title, children, onClose, footer, wide }: { title: strin
     const first = el?.querySelector<HTMLElement>("input,select,textarea,button:not([data-close])");
     (first ?? el)?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      // Esc trong lúc gõ bộ gõ (IME) chỉ hủy phần đang soạn, không đóng hộp thoại.
+      if (e.key === "Escape" && !e.isComposing) {
         e.stopPropagation();
         onClose();
       }

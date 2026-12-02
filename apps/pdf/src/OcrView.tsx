@@ -2,6 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { TakiError, stripExt } from "@taki/core";
 import { exportDocx } from "@taki/docx-engine";
 import {
+  addOcrTextLayer,
+  invertAffine,
+  ocrLayerPreflight,
+  ocrLayerWords,
+  MAX_WORDS_PER_PAGE,
+  type Affine,
+  type OcrLayerPage,
   groupLines,
   groupParagraphs,
   OCR_LANGS,
@@ -13,12 +20,12 @@ import {
   type TextItem,
 } from "@taki/pdf-ops";
 import { Banner, Button, Icon, ToolButton, escapeHtml, type EditorHost } from "@taki/ui";
-import { OcrSession } from "./ocr";
+import { OcrSession, ocrLayerFont } from "./ocr";
 import { rasterize, type PDFDocumentProxy, type PageSize, type PdfPermissions } from "./pdfjs";
 
 type Mode = "ocr" | "convert";
 type Range = "all" | "current" | "notext" | "custom";
-type Out = "docx" | "md" | "txt";
+type Out = "docx" | "md" | "txt" | "pdf";
 
 const OCR_DPI = 200;
 
@@ -43,8 +50,11 @@ function u8(text: string): Uint8Array {
 }
 
 /** UI-14 · OCR và chuyển đổi PDF. Không sửa tệp PDF; kết quả luôn là tệp mới qua hộp thoại Lưu. */
-export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, host, onClose, initialMode }: {
+export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, host, onClose, initialMode, getBytes, encrypted }: {
   initialMode?: Mode;
+  /** Bytes PDF hiện tại (để ghép lớp chữ OCR thành bản sao tìm kiếm được). */
+  getBytes?: () => Uint8Array | null;
+  encrypted?: boolean;
   pdf: PDFDocumentProxy;
   sizes: PageSize[];
   current: number;
@@ -63,6 +73,11 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<{ label: string; value: number } | null>(null);
   const [results, setResults] = useState<OcrPage[]>([]);
+  /** Ma trận ảnh OCR → không gian PDF của từng trang (nghịch đảo viewport của pdf.js lúc dựng ảnh). */
+  const xforms = useRef<Record<number, Affine>>({});
+  const [reocrText, setReocrText] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [stale, setStale] = useState(false);
   const [edited, setEdited] = useState<Record<number, string>>({});
   const [converted, setConverted] = useState<{ page: number; paras: Paragraph[]; empty: boolean }[]>([]);
   const [view, setView] = useState(0);
@@ -80,6 +95,18 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
   }, [range, custom, n, current, noTextPages]);
 
   useEffect(() => () => session.current?.cancel(), []);
+  // Tài liệu đổi (Hoàn tác/Làm lại, thao tác khác) khi đang mở OCR: kết quả cũ không còn khớp trang → bỏ.
+  const firstPdf = useRef(pdf);
+  useEffect(() => {
+    if (firstPdf.current === pdf) return;
+    firstPdf.current = pdf;
+    session.current?.cancel();
+    setResults([]);
+    setEdited({});
+    setConverted([]);
+    xforms.current = {};
+    setStale(true);
+  }, [pdf]);
   useEffect(() => {
     host.setStatus(running ? progress?.label ?? "Đang xử lý…" : mode === "ocr" ? `OCR · ${results.length} trang đã nhận dạng` : `PDF sang Word · ${converted.length} trang`);
   }, [host, running, progress, mode, results.length, converted.length]);
@@ -113,6 +140,7 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
     setRunning(true);
     setResults([]);
     setEdited({});
+    setStale(false);
     setView(0);
     const s = new OcrSession(lang, (p) => setProgress((cur) => ({ label: cur?.label.startsWith("Trang") ? cur.label : statusLabel(p.status), value: p.progress })));
     session.current = s;
@@ -123,7 +151,9 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
       for (let k = 0; k < pages.length; k++) {
         if (s.isCancelled) throw new TakiError("CANCELED");
         setProgress({ label: `Trang ${pages[k] + 1} (${k + 1}/${pages.length})`, value: k / pages.length });
-        const { canvas } = await rasterize(pdf, pages[k], OCR_DPI);
+        // Dựng ảnh không kèm chú thích/giá trị biểu mẫu: chỉ nội dung trang được nhận dạng vào lớp chữ.
+        const { canvas, viewport } = await rasterize(pdf, pages[k], OCR_DPI, { annotations: false });
+        xforms.current[pages[k]] = invertAffine(viewport.transform as Affine);
         // recognize() tự ném CANCELED nếu đã hủy trong lúc dựng ảnh trang.
         const r = await s.recognize(pages[k], canvas);
         done.push(r);
@@ -180,9 +210,64 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
 
   const ocrParas = (): Paragraph[][] => results.map((r) => plainTextToParagraphs(edited[r.page] ?? r.text));
   const outParas = (): Paragraph[][] => (mode === "ocr" ? ocrParas() : converted.map((c) => c.paras));
+  useEffect(() => {
+    if (mode === "convert" && out === "pdf") setOut("docx");
+  }, [mode, out]);
   const hasOutput = mode === "ocr" ? results.length > 0 : converted.some((c) => !c.empty);
 
+  const pdfBlocked = encrypted ? "PDF có mật khẩu — chưa hỗ trợ ghép lớp chữ OCR vào tệp mã hóa." : !getBytes ? "Không có dữ liệu PDF để ghép lớp chữ." : undefined;
+
+  const saveSearchable = async () => {
+    const src = getBytes?.();
+    if (!src) return host.notify("PDF chưa sẵn sàng.", "error");
+    const chosen = results.filter((r) => reocrText || noTextPages.has(r.page));
+    const skipped = results.length - chosen.length;
+    if (!chosen.length) return host.notify("Các trang đã nhận dạng đều có sẵn lớp chữ. Đánh dấu “OCR lại cả trang đã có lớp chữ” nếu vẫn muốn thêm.", "info");
+    const pre = await ocrLayerPreflight(src);
+    if (pre.encrypted) return host.notify(pdfBlocked ?? "PDF có mật khẩu — chưa hỗ trợ.", "error");
+    if (pre.signed && !(await host.confirm("Tệp có chữ ký số. Thêm lớp chữ sẽ làm chữ ký không còn hợp lệ trên bản sao (tệp gốc giữ nguyên). Tiếp tục?", { title: "PDF có chữ ký số", okLabel: "Tạo bản sao", danger: true }))) return;
+    let partial = 0;
+    let kept = 0;
+    const layer: OcrLayerPage[] = [];
+    for (const r of chosen) {
+      const m = xforms.current[r.page];
+      if (!m) continue;
+      const lw = ocrLayerWords(r, edited[r.page]);
+      if (lw.editIgnored) partial++;
+      kept += lw.kept;
+      layer.push({ page: r.page, words: lw.words, imageToPdf: m });
+    }
+    setProgress({ label: "Đang tạo PDF tìm kiếm được…", value: 0.5 });
+    const res = await addOcrTextLayer(src, layer, await ocrLayerFont());
+    setProgress(null);
+    if (res.wordsWritten === 0) {
+      return host.notify("Không có chữ nào để thêm vào PDF (trang trống, hoặc các trang đã có lớp chữ OCR). Không tạo tệp.", "info");
+    }
+    const ok = await host.saveOutput("pdf", res.bytes, `${stripExt(fileName)}-tim-kiem-duoc.pdf`);
+    if (!ok) return;
+    const warn: string[] = [];
+    if (skipped) warn.push(`${skipped} trang đã có lớp chữ được giữ nguyên.`);
+    if (res.alreadyLayered.length) warn.push(`${res.alreadyLayered.length} trang đã có lớp OCR của TAKI — không thêm lần hai.`);
+    if (partial) warn.push(`${partial} trang có phần sửa thêm/bớt từ không ghép được với vị trí chữ — ${kept} từ giữ chữ nhận dạng gốc.`);
+    if (res.truncatedPages.length) warn.push(`Trang ${res.truncatedPages.map((i) => i + 1).join(", ")} có quá nhiều từ — chỉ ${MAX_WORDS_PER_PAGE.toLocaleString("vi-VN")} từ đầu được thêm.`);
+    if (res.droppedChars.length) warn.push(`Bỏ ${res.droppedChars.length} loại ký tự phông không hỗ trợ (${res.droppedChars.slice(0, 5).join(" ")}).`);
+    host.notify(`Đã thêm lớp chữ cho ${res.pagesWritten} trang (${res.wordsWritten} từ).${warn.length ? " " + warn.join(" ") : ""}`, warn.length ? "warning" : "success");
+  };
+
   const save = async () => {
+    if (out === "pdf") {
+      if (saving) return;
+      setSaving(true);
+      try {
+        await saveSearchable();
+      } catch (e) {
+        host.notify(`Không tạo được PDF tìm kiếm được: ${(e as Error).message}`, "error");
+      } finally {
+        setSaving(false);
+        setProgress(null);
+      }
+      return;
+    }
     const paras = outParas();
     const base = `${stripExt(fileName)}${mode === "ocr" ? "-ocr" : ""}`;
     try {
@@ -245,8 +330,19 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
             <option value="docx">DOCX</option>
             <option value="md">Markdown</option>
             <option value="txt">Văn bản thuần (TXT)</option>
+            {mode === "ocr" && (
+              <option value="pdf" disabled={!!pdfBlocked} title={pdfBlocked}>
+                PDF tìm kiếm được (bản sao)
+              </option>
+            )}
           </select>
         </label>
+        {mode === "ocr" && out === "pdf" && (
+          <label className="pf-ocr-check">
+            <input type="checkbox" checked={reocrText} onChange={(e) => setReocrText(e.target.checked)} disabled={running} />
+            OCR lại cả trang đã có lớp chữ
+          </label>
+        )}
         <span className="pf-spacer" />
         {running ? (
           <Button icon="close" onClick={() => session.current?.cancel()} disabled={mode !== "ocr"}>
@@ -262,6 +358,7 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
       {mode === "ocr" && <Banner kind="warning">Kết quả nhận dạng có thể chưa hoàn toàn chính xác, vui lòng kiểm tra và chỉnh sửa lại trước khi lưu. Từ được đánh dấu là từ bộ nhận dạng báo độ tin cậy thấp (&lt; 60).</Banner>}
       {mode === "convert" && <Banner kind="info">Chuyển từ lớp chữ có sẵn: giữ đoạn, đề mục và gạch đầu dòng; bố cục chỉ gần đúng, bảng và cột không được dựng lại. Trang scan không có lớp chữ cần dùng OCR.</Banner>}
       {error && <Banner kind="error">{error}</Banner>}
+      {stale && !results.length && !running && <Banner kind="info">Tài liệu vừa thay đổi nên kết quả nhận dạng cũ đã được bỏ — hãy chạy lại.</Banner>}
       {progress && (
         <div className="pf-ocr-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress.value * 100)} aria-label="Tiến độ">
           <span>{progress.label}</span>
@@ -347,8 +444,8 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
       </div>
       <footer className="pf-ocr-foot">
         <Button onClick={() => { session.current?.cancel(); onClose(); }}>Hủy</Button>
-        <Button variant="primary" icon="save" disabled={!hasOutput || running || !!copyBlocked} onClick={() => void save()}>
-          Lưu thành {out === "docx" ? "DOCX" : out === "md" ? "Markdown" : "TXT"}…
+        <Button variant="primary" icon="save" disabled={!hasOutput || running || saving || !!copyBlocked} onClick={() => void save()}>
+          {out === "pdf" ? "Lưu PDF tìm kiếm được…" : `Lưu thành ${out === "docx" ? "DOCX" : out === "md" ? "Markdown" : "TXT"}…`}
         </Button>
       </footer>
     </div>

@@ -12,7 +12,27 @@ import TableRow from "@tiptap/extension-table-row";
 import TableCell from "@tiptap/extension-table-cell";
 import TableHeader from "@tiptap/extension-table-header";
 import { AiPanel, Banner, orgOff, Button, Field, FindBar, Modal, escapeHtml, isComposing, printDocument, type AiStatus, type EditorHandle, type EditorHost, type EditorProps, type ExportPayload } from "@taki/ui";
-import { DEFAULT_MARGINS, exportDocx, htmlToMarkdown, importDocx, initialsOf, PAGE_SIZES, resolveRevisions, type CommentInfo, type PageSetup } from "@taki/docx-engine";
+import {
+  DEFAULT_MARGINS,
+  emptyHeaderFooter,
+  exportDocx,
+  htmlToMarkdown,
+  importDocx,
+  initialsOf,
+  PAGE_SIZES,
+  partForPage,
+  partHtml,
+  resolveRevisions,
+  snapshotBlocks,
+  type BlockSnapshot,
+  type CommentInfo,
+  type DocxSource,
+  type HeaderFooterModel,
+  type HFKind,
+  type HFPart,
+  type PageSetup,
+} from "@taki/docx-engine";
+import { HeaderFooterDialog } from "./HeaderFooter";
 import { CompareDialog } from "./CompareDialog";
 import { MailMergeDialog, MergeSourceDialog, type MergeData } from "./MailMerge";
 import {
@@ -41,7 +61,7 @@ import {
 import { ReviewPanel } from "./ReviewPanel";
 import { suggest } from "./spell";
 import { applyTextDiff, rangeTouched } from "./aiApply";
-import { DocImage, DocLink, FindHighlight, FontSize, Indent, PageBreak, ParagraphStyle, findInDoc, findKey, type Match } from "./extensions";
+import { DocImage, DocLink, FindHighlight, FontSize, Indent, LockedBlock, NoteRef, PageBreak, ParagraphStyle, SourceId, findInDoc, findKey, type Match } from "./extensions";
 import { BigBtn, Dropdown, DxIcon, Group, HRuler, MenuItem, Swatches, TBtn, VRuler } from "./parts";
 import { DEFAULT_FONT, DEFAULT_SIZE_PT, FONTS, HIGHLIGHTS, MARGIN_PRESETS, SAVE_HINT, SIZES, STYLES, TEXT_COLORS, WARNING_TEXT, type StyleId } from "./strings";
 
@@ -90,13 +110,16 @@ const DOC_TYPO = `
 .dx-doc .dx-toc-row.lvl-2{padding-left:18pt}
 .dx-doc .dx-toc-row.lvl-3{padding-left:36pt}
 .dx-doc .dx-toc-update{display:none}
+.dx-doc .dx-noteref{vertical-align:super;font-size:72%;color:#1f4e9c;cursor:default}
+.dx-doc .dx-locked{margin:0 0 6pt;padding:4pt 6pt;border:1px dashed #b8b8b0;border-radius:3px;background:#fafaf7;color:#444}
+.dx-page .dx-locked::before{content:"Hộp văn bản · chỉ đọc";display:block;font:10px var(--font-ui,sans-serif);color:#888;margin-bottom:2px}
 `;
 
 const WARNING_KEYS = Object.keys(WARNING_TEXT);
 
 export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref: ForwardedRef<EditorHandle>) {
   const { doc, host } = props;
-  const [loaded, setLoaded] = useState<{ html: string; warnings: string[]; setup: FullSetup; comments: CommentInfo[] } | null>(null);
+  const [loaded, setLoaded] = useState<{ html: string; warnings: string[]; setup: FullSetup; comments: CommentInfo[]; source?: DocxSource; hf?: HeaderFooterModel } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -108,14 +131,15 @@ export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref
           if (alive) setLoaded({ html: "<p></p>", warnings: fromDoc, setup: { ...DEFAULT_SETUP, margins: { ...DEFAULT_MARGINS } }, comments: [] });
           return;
         }
-        const r = await importDocx(doc.bytes);
+        // Giữ gói gốc: lưu đè chỉ thay phần đã sửa, giữ phông/cỡ/màu/khoảng cách, header/footer, section…
+        const r = await importDocx(doc.bytes, { fidelity: true });
         const setup: FullSetup = {
           pageSize: r.page?.pageSize ?? "A4",
           landscape: r.page?.landscape ?? false,
           margins: r.page?.margins ?? { ...DEFAULT_MARGINS },
         };
-        const warnings = [...new Set(["formattingSimplified", ...r.warnings, ...fromDoc])];
-        if (alive) setLoaded({ html: r.html || "<p></p>", warnings, setup, comments: r.comments });
+        const warnings = [...new Set([...(r.source ? [] : ["formattingSimplified"]), ...r.warnings, ...fromDoc])];
+        if (alive) setLoaded({ html: r.html || "<p></p>", warnings, setup, comments: r.comments, source: r.source, hf: r.headerFooter });
       } catch (e) {
         console.error(e);
         if (alive) setError("Không đọc được nội dung DOCX. Tệp có thể bị hỏng hoặc dùng cấu trúc chưa hỗ trợ.");
@@ -142,10 +166,23 @@ export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref
       </div>
     );
   }
-  return <DocsInner {...props} ref={ref} initialHtml={loaded.html} initialWarnings={loaded.warnings} initialSetup={loaded.setup} initialComments={loaded.comments} host={host} />;
+  return <DocsInner {...props} ref={ref} initialHtml={loaded.html} initialWarnings={loaded.warnings} initialSetup={loaded.setup} initialComments={loaded.comments} source={loaded.source} initialHf={loaded.hf} host={host} />;
 });
 
-type InnerProps = EditorProps & { initialHtml: string; initialWarnings: string[]; initialSetup: FullSetup; initialComments: CommentInfo[] };
+type InnerProps = EditorProps & { initialHtml: string; initialWarnings: string[]; initialSetup: FullSetup; initialComments: CommentInfo[]; source?: DocxSource; initialHf?: HeaderFooterModel };
+
+/** Đầu/chân trang hiển thị trong khung trang (chỉ đọc, bấm đúp để sửa). */
+function HfBand({ part, kind, page, total, onOpen }: { part: HFPart | undefined; kind: HFKind; page: number; total: number; onOpen: () => void }) {
+  const label = kind === "header" ? "Đầu trang" : "Chân trang";
+  return (
+    <div
+      className={`dx-hf-band is-${kind} ${part ? "" : "is-empty"}`}
+      title={`${label} — bấm đúp để sửa`}
+      onDoubleClick={onOpen}
+      dangerouslySetInnerHTML={{ __html: part ? partHtml(part, { fields: "values", page, total }) : `<span class="dx-hf-ph">${label}</span>` }}
+    />
+  );
+}
 
 type RibbonTab = "home" | "insert" | "layout" | "references" | "review" | "view";
 
@@ -158,7 +195,29 @@ function storedAuthor(): string | null {
   }
 }
 
-const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml, initialWarnings, initialSetup, initialComments }: InnerProps, ref: ForwardedRef<EditorHandle>) {
+/** Các section có đầu/chân trang hiệu lực khác section 1 (bản PDF chỉ dùng của section 1). */
+function sectionsDiffer(m: HeaderFooterModel): boolean {
+  if (m.sections.length < 2) return false;
+  const sig = (i: number) =>
+    (["header", "footer"] as HFKind[]).map((k) => [1, 2, 3].map((pg) => partHtml(partForPage(m, k, pg, i), { fields: "chromium" })).join("|")).join("#");
+  const first = sig(0);
+  return m.sections.some((_, i) => i > 0 && sig(i) !== first);
+}
+
+/** Mẫu đầu/chân trang cho printToPDF: căn theo lề trang, phông tài liệu. */
+function pdfHeaderFooter(m: HeaderFooterModel, s: FullSetup) {
+  const any = m.sections[0]?.parts.length || m.sections.some((x) => x.parts.length);
+  if (!any) return undefined;
+  const cm = (t: number) => `${(t / 567).toFixed(2)}cm`;
+  const wrap = (part: HFPart | undefined) =>
+    part
+      ? `<div style="width:100%;box-sizing:border-box;padding:0 ${cm(s.margins.right)} 0 ${cm(s.margins.left)};font-family:'${DEFAULT_FONT}','Noto Serif','DejaVu Serif',serif;font-size:10pt;color:#000">${partHtml(part, { fields: "chromium" })}</div>`
+      : "<span></span>";
+  const pair = (page: number) => ({ header: wrap(partForPage(m, "header", page)), footer: wrap(partForPage(m, "footer", page)) });
+  return { default: pair(3), first: m.sections[0]?.titlePg ? pair(1) : undefined, even: m.evenAndOdd ? pair(2) : undefined };
+}
+
+const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml, initialWarnings, initialSetup, initialComments, source, initialHf }: InnerProps, ref: ForwardedRef<EditorHandle>) {
   const readOnly = doc.readOnly;
   const [setup, setSetup] = useState<FullSetup>(initialSetup);
   const setupRef = useRef(setup);
@@ -170,7 +229,11 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
   const [bannerOpen, setBannerOpen] = useState(initialWarnings.length > 0);
   const [find, setFind] = useState<{ open: boolean; replace: boolean }>({ open: false, replace: false });
   const [findState, setFindState] = useState<{ query: string; matches: Match[]; current: number }>({ query: "", matches: [], current: -1 });
-  const [modal, setModal] = useState<null | "margins" | "link" | "imageAlt" | "imageInsert" | "compare" | "mergeSource" | "merge" | "author" | "comment">(null);
+  const [modal, setModal] = useState<null | "margins" | "link" | "imageAlt" | "imageInsert" | "compare" | "mergeSource" | "merge" | "author" | "comment" | "header" | "footer">(null);
+  /** Đầu/chân trang (DOC-05). */
+  const [hf, setHf] = useState<HeaderFooterModel>(() => initialHf ?? emptyHeaderFooter());
+  const hfRef = useRef(hf);
+  hfRef.current = hf;
   const [comments, setComments] = useState<CommentInfo[]>(initialComments);
   const commentsRef = useRef(comments);
   commentsRef.current = comments;
@@ -205,7 +268,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
     extensions: [
       StarterKit.configure({ heading: { levels: [1, 2, 3, 4, 5, 6] } }),
       Underline,
-      TextAlign.configure({ types: ["heading", "paragraph"], alignments: ["left", "center", "right", "justify"] }),
+      // Mặc định "start" (không ghi): chọn "Trái" được ghi rõ ra HTML để lưu đè thay được căn lề gốc.
+      TextAlign.configure({ types: ["heading", "paragraph"], alignments: ["left", "center", "right", "justify"], defaultAlignment: "start" }),
       TextStyle,
       Color,
       Highlight.configure({ multicolor: true }),
@@ -214,6 +278,9 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       Indent,
       ParagraphStyle,
       PageBreak,
+      SourceId,
+      NoteRef,
+      LockedBlock,
       DocLink,
       DocImage,
       Table.configure({ resizable: !readOnly, HTMLAttributes: { class: "dx-table" } }),
@@ -245,6 +312,12 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       if (transaction.docChanged) hostRef.current.changed();
     },
   });
+
+  /** Ảnh HTML từng khối ngay sau khi mở (trước mọi chỉnh sửa) — khối nào còn khớp được chép nguyên XML gốc khi lưu. */
+  const snapshotRef = useRef<BlockSnapshot | null>(null);
+  useEffect(() => {
+    if (editor && source && !snapshotRef.current) snapshotRef.current = snapshotBlocks(editor.getHTML());
+  }, [editor, source]);
 
   /* ------------ Dàn ý, đếm từ, số trang ------------ */
   const recompute = useCallback(() => {
@@ -673,7 +746,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
   /** Bản để xuất PDF/HTML/MD: khi ẩn đánh dấu thì coi như đã chấp nhận thay đổi. */
   const exportHtml = useCallback(() => {
     // Vùng nhận xét (span.dx-cmt) không có kiểu trong bản in nên để nguyên.
-    const html = contentHtml();
+    // Mã khối nguồn chỉ dùng khi lưu DOCX; không đưa vào HTML/MD/PDF xuất ra.
+    const html = contentHtml().replace(/\sdata-tk-(?:id|table)="[^"]*"/g, "");
     const final = editor ? !!trackKey.getState(editor.state)?.final : false;
     return final ? resolveRevisions(html, "accept") : html;
   }, [contentHtml, editor]);
@@ -723,16 +797,27 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
     (): EditorHandle => ({
       async serialize() {
         const s = setupRef.current;
-        return exportDocx(contentHtml(), { title: doc.displayName.replace(/\.docx$/i, ""), pageSize: s.pageSize, landscape: s.landscape, margins: s.margins, comments: commentsRef.current });
+        const snap = snapshotRef.current ?? undefined;
+        return exportDocx(contentHtml(), {
+          title: doc.displayName.replace(/\.docx$/i, ""),
+          pageSize: s.pageSize,
+          landscape: s.landscape,
+          margins: s.margins,
+          comments: commentsRef.current,
+          source: snap ? source : undefined,
+          snapshot: snap,
+          headerFooter: hfRef.current,
+        });
       },
       async exportAs(format): Promise<ExportPayload> {
         const title = doc.displayName.replace(/\.[^.]+$/, "");
         if (format === "pdf") {
           warnMissingFonts();
+          if (sectionsDiffer(hfRef.current)) host.notify("Tài liệu có nhiều section với đầu/chân trang khác nhau; bản PDF dùng đầu/chân trang của section 1 cho mọi trang.", "warning");
           const s = setupRef.current;
           return {
             printHtml: printDocument(`<div class="dx-doc">${exportHtml()}</div>`, { title, css: `${DOC_TYPO}${pageCss()}`, page: `${s.pageSize} ${s.landscape ? "landscape" : "portrait"}` }),
-            pdfOptions: { pageSize: s.pageSize, landscape: s.landscape },
+            pdfOptions: { pageSize: s.pageSize, landscape: s.landscape, headerFooter: pdfHeaderFooter(hfRef.current, s) },
           };
         }
         if (format === "html") return { bytes: new TextEncoder().encode(standaloneHtml(title)) };
@@ -747,7 +832,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       zoom: (dir) => zoomBy(dir),
       focus: () => editor?.commands.focus(),
     }),
-    [editor, contentHtml, exportHtml, doc.displayName, pageCss, standaloneHtml, saveWarnings, warnMissingFonts, zoomBy, readOnly],
+    [editor, contentHtml, exportHtml, doc.displayName, pageCss, standaloneHtml, saveWarnings, warnMissingFonts, zoomBy, readOnly, source],
   );
 
   const changeSetup = (next: FullSetup) => {
@@ -1028,7 +1113,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
                       icon={`align${a[0].toUpperCase()}${a.slice(1)}`}
                       label={{ left: "Căn trái", center: "Căn giữa", right: "Căn phải", justify: "Căn đều hai bên" }[a]}
                       shortcut={{ left: "Ctrl+Shift+L", center: "Ctrl+Shift+E", right: "Ctrl+Shift+R", justify: "Ctrl+Shift+J" }[a]}
-                      active={editor.isActive({ textAlign: a })}
+                      active={editor.isActive({ textAlign: a }) || (a === "left" && editor.isActive({ textAlign: "start" }))}
                       disabled={disabled}
                       onClick={() => editor.chain().focus().setTextAlign(a).run()}
                     />
@@ -1142,6 +1227,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
             </Group>
             <Group label="Trang">
               <BigBtn icon="pageBreak" label="Ngắt trang" shortcut="Ctrl+Enter" disabled={disabled} onClick={() => editor.chain().focus().setPageBreak().run()} />
+              <BigBtn icon="headerFooter" label="Đầu trang/Chân trang" disabled={!!orgOff("DOC-05")} title={orgOff("DOC-05") ?? "Sửa đầu trang, chân trang (bấm đúp vào vùng đầu/chân trang cũng mở)"} onClick={() => setModal("header")} />
+              <BigBtn icon="pageNumber" label="Số trang" disabled={disabled || !!orgOff("DOC-05")} title={orgOff("DOC-05") ?? "Thêm số trang vào chân trang"} onClick={() => setModal("footer")} />
             </Group>
             <Group label="Liên kết">
               <BigBtn icon="link" label="Liên kết" disabled={disabled} onClick={() => setModal("link")} />
@@ -1457,12 +1544,21 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
                   }
                 }}
               >
+                <div className="dx-hf-slot is-header" style={{ top: 0, left: dims.ml, right: dims.mr, height: dims.mt }}>
+                  <HfBand part={partForPage(hf, "header", 1)} kind="header" page={1} total={pages.count} onOpen={() => setModal("header")} />
+                </div>
                 <EditorContent editor={editor} />
                 {Array.from({ length: pages.count - 1 }, (_, i) => (
                   <div key={i} className="dx-pageline" style={{ top: (i + 1) * dims.h }} aria-hidden="true">
                     <span>Trang {i + 2}</span>
+                    {/* Chân trang của trang trước và đầu trang của trang sau (xem trước, mờ). */}
+                    <div className="dx-hf-mini is-footer" style={{ left: dims.ml, right: dims.mr }} dangerouslySetInnerHTML={{ __html: partHtml(partForPage(hf, "footer", i + 1), { fields: "values", page: i + 1, total: pages.count }) }} />
+                    <div className="dx-hf-mini is-header" style={{ left: dims.ml, right: dims.mr }} dangerouslySetInnerHTML={{ __html: partHtml(partForPage(hf, "header", i + 2), { fields: "values", page: i + 2, total: pages.count }) }} />
                   </div>
                 ))}
+                <div className="dx-hf-slot is-footer" style={{ bottom: 0, left: dims.ml, right: dims.mr, height: dims.mb }}>
+                  <HfBand part={partForPage(hf, "footer", pages.count)} kind="footer" page={pages.count} total={pages.count} onOpen={() => setModal("footer")} />
+                </div>
               </div>
             </div>
           </div>
@@ -1604,6 +1700,18 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
         />
       )}
 
+      {(modal === "header" || modal === "footer") && (
+        <HeaderFooterDialog
+          model={hf}
+          readOnly={readOnly}
+          focus={modal}
+          onClose={() => setModal(null)}
+          onApply={(m) => {
+            setHf(m);
+            host.changed();
+          }}
+        />
+      )}
       {modal === "margins" && <MarginsModal setup={setup} onClose={() => setModal(null)} onApply={(m) => (changeSetup({ ...setup, margins: m }), setModal(null))} />}
       {modal === "link" && (
         <LinkModal

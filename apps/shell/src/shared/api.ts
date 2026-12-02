@@ -35,7 +35,21 @@ export interface CollabCheck {
   enforce: boolean;
 }
 
+/** Tài liệu được chuyển từ định dạng cũ/ODF/có macro (bản sao chưa đặt tên; tệp gốc không đổi). */
+export interface ConversionInfo {
+  from: string;
+  sourceName: string;
+  engine: "builtin" | "libreoffice";
+  fidelity: string;
+  notes: string[];
+  fonts: string[];
+  legacyVnFonts: string[];
+  libreOffice: boolean;
+}
+
 export interface OpenedDocument {
+  /** Có khi tài liệu là bản sao chuyển từ tệp định dạng cũ/ODF/có macro. */
+  converted?: ConversionInfo;
   /** COLLAB-01: tài liệu mở chỉ đọc vì đang có người khác sửa. */
   lockedBy?: ForeignLock;
   /** COLLAB-01: mở chỉ đọc theo lựa chọn khi tệp đang bị khóa (khác với thiếu quyền ghi). */
@@ -104,7 +118,12 @@ export interface ExportRequest {
   /** Bytes đã tuần tự hóa sẵn (html/md/docx/csv) hoặc html in để main chuyển PDF. */
   bytes?: Uint8Array;
   printHtml?: string;
-  pdfOptions?: { landscape?: boolean; pageSize?: "A4" | "A3" | "Letter" | { width: number; height: number } };
+  pdfOptions?: {
+    landscape?: boolean;
+    pageSize?: "A4" | "A3" | "Letter" | { width: number; height: number };
+    /** Mẫu HTML đầu/chân trang (DOC-05) theo loại trang; span.pageNumber / span.totalPages là số trang. */
+    headerFooter?: { default: { header: string; footer: string }; first?: { header: string; footer: string }; even?: { header: string; footer: string } };
+  };
 }
 
 export interface ExportResult {
@@ -193,6 +212,10 @@ export interface TakiBridge {
   classify(paths: string[]): Promise<ClassifiedFile[]>;
   /** `modes` (COLLAB-01): cách mở theo từng đường dẫn; thiếu → "edit". */
   openPaths(paths: string[], modes?: Record<string, OpenMode>): Promise<Result<OpenedDocument | null>[]>;
+  legacy: {
+    /** Chuyển lại tài liệu đã chuyển bằng LibreOffice trên máy (chất lượng cao hơn) → tài liệu mới. */
+    reconvertWithLibreOffice(docId: string): Promise<Result<OpenedDocument>>;
+  };
   collab: {
     /** Kiểm khóa của người khác trước khi mở (COLLAB-01). */
     check(paths: string[]): Promise<CollabCheck[]>;
@@ -288,6 +311,7 @@ export interface TakiBridge {
 export const IPC = {
   info: "taki:info",
   policyGet: "taki:policy-get",
+  legacyReconvert: "taki:legacy-reconvert",
   pickFiles: "taki:pick-files",
   kvGet: "taki:kv-get",
   syncStatus: "taki:sync-status",

@@ -19,7 +19,7 @@ import { Toasts, toast } from "./toasts";
 
 export function errorText(e: ErrorPayload): string {
   const base = t(e.messageKey);
-  if (e.detail && e.detail.startsWith("sniff.")) return t(e.detail, { actual: "" });
+  if (e.detail && (e.detail.startsWith("sniff.") || e.detail.startsWith("legacy."))) return t(e.detail, { actual: "" });
   return base;
 }
 
@@ -134,7 +134,7 @@ export function App() {
       return;
     }
     const warn = warningMessages(d.sniff.warnings);
-    setTabs((list) => [...list, makeTab(d.ref, d.bytes, d.sniff.warnings, d.lockedBy || d.collabReadOnly ? { collab: d.lockedBy ?? null, lockReadOnly: true } : {})]);
+    setTabs((list) => [...list, makeTab(d.ref, d.bytes, d.sniff.warnings, { ...(d.lockedBy || d.collabReadOnly ? { collab: d.lockedBy ?? null, lockReadOnly: true } : {}), ...(d.converted ? { converted: d.converted } : {}) })]);
     setActive(d.ref.id);
     warn.forEach((w) => toast(w, "warning"));
   }, []);
@@ -381,6 +381,21 @@ export function App() {
       });
     },
     [confirm, saveTab],
+  );
+
+  /** Chuyển lại bản sao từ tệp cũ bằng LibreOffice: mở tab mới; tab cũ chưa sửa thì đóng. */
+  const reconvertTab = useCallback(
+    async (tabId: string) => {
+      update(tabId, (x) => ({ ...x, reconverting: true }));
+      const r = await taki.legacy.reconvertWithLibreOffice(tabId);
+      update(tabId, (x) => ({ ...x, reconverting: false }));
+      if (!r.ok) return toast(errorText(r.error), "error");
+      const old = tabsRef.current.find((x) => x.id === tabId);
+      addOpened(r.value);
+      if (old && !isDirty(old)) await closeTab(tabId);
+      toast("Đã chuyển lại bằng LibreOffice — tệp gốc vẫn giữ nguyên.");
+    },
+    [update, addOpened, closeTab],
   );
 
   const reloadTab = useCallback(
@@ -849,6 +864,8 @@ export function App() {
               onReload={() => void reloadTab(tab.id)}
               onSaveCopy={() => void saveTab(tab.id, "saveCopy")}
               onDismissExternal={() => update(tab.id, (x) => ({ ...x, external: undefined }))}
+              onReconvert={() => void reconvertTab(tab.id)}
+              onDismissConverted={() => update(tab.id, (x) => ({ ...x, converted: null }))}
             />
           </section>
         ))}

@@ -1,4 +1,26 @@
-export { importDocx, inspectDocx, docxToText, STYLE_MAP, type ImportResult, type ImportWarning } from "./import";
+export { importDocx, inspectDocx, docxToText, STYLE_MAP, type ImportResult, type ImportWarning, type ImportOptions } from "./import";
+export {
+  applyHeaderFooter,
+  effectivePart,
+  emptyHeaderFooter,
+  FIELD_TOKENS,
+  hasChanges as headerFooterChanged,
+  partForPage,
+  partHtml,
+  partToText,
+  paragraphFromText,
+  paragraphText,
+  readHeaderFooter,
+  textToParagraphs,
+  type HeaderFooterModel,
+  type HFAlign,
+  type HFKind,
+  type HFParagraph,
+  type HFPart,
+  type HFSection,
+  type HFType,
+} from "./headerfooter";
+export { snapshotBlocks, mergeIntoSource, annotateHtml, markDocumentXml, modelSource, mergeRPr, type DocxSource, type BlockSnapshot } from "./fidelity";
 export { exportDocx, tocXml, stripXmlInvalid, cssColorToHex, cssSizeToHalfPoints, PAGE_SIZES, DEFAULT_MARGINS, DEFAULT_FONT, DEFAULT_FONT_PT, type ExportOptions, type PageSetup, type PageMargins } from "./html-to-docx";
 export { htmlToMarkdown } from "./markdown";
 export { base64ToBytes, bytesToBase64, imageSize } from "./bytes";

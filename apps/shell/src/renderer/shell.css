@@ -356,3 +356,8 @@
 .ot-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .ot-probe p { margin: 6px 0; }
 .ot-ack { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-weight: 500; }
+
+/* Bản sao chuyển từ định dạng cũ/ODF */
+.lg-banner { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.lg-fidelity { color: var(--text-2); font-size: 13px; }
+.lg-notes { margin: 0; padding-left: 18px; font-size: 13px; }

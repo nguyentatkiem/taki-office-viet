@@ -38,6 +38,8 @@ export interface CollabCheck {
 export interface OpenedDocument {
   /** COLLAB-01: tài liệu mở chỉ đọc vì đang có người khác sửa. */
   lockedBy?: ForeignLock;
+  /** COLLAB-01: mở chỉ đọc theo lựa chọn khi tệp đang bị khóa (khác với thiếu quyền ghi). */
+  collabReadOnly?: boolean;
   ref: DocumentRef;
   bytes: Uint8Array;
   sniff: SniffResult;

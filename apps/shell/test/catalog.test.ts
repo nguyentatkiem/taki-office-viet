@@ -52,11 +52,19 @@ describe("catalog-core", () => {
     const bad = async (tweak: (c: Record<string, unknown>) => void) => code(Promise.resolve().then(async () => parseCatalog((await signedCatalog(k, { tweak })).json)));
     const tpl = (c: Record<string, unknown>) => (c.templates as Record<string, unknown>[])[0];
     expect(await bad((c) => (c.templates as unknown[]).push((c.templates as unknown[])[0]))).toContain("catalogDuplicate");
-    expect(await bad((c) => (tpl(c).kind = "docm"))).toContain("catalogSchema");
-    expect(await bad((c) => (tpl(c).sha256 = "abc"))).toContain("catalogSchema");
-    expect(await bad((c) => (tpl(c).size = 21 * 1024 * 1024))).toContain("catalogSchema");
-    expect(await bad((c) => (tpl(c).id = "../x"))).toContain("catalogSchema");
+    // Mục sai cấu trúc bị bỏ riêng (kèm lý do), các mục còn lại vẫn dùng được.
+    const skip = async (tweak: (c: Record<string, unknown>) => void) => parseCatalog((await signedCatalog(k, { tweak })).json);
+    for (const tw of [(c: Record<string, unknown>) => (tpl(c).kind = "docm"), (c: Record<string, unknown>) => (tpl(c).sha256 = "abc"), (c: Record<string, unknown>) => (tpl(c).size = 21 * 1024 * 1024), (c: Record<string, unknown>) => (tpl(c).version = "mới nhất")]) {
+      const r = await skip(tw);
+      expect(r.templates.map((t) => t.id)).toEqual(["bang-luong"]);
+      expect(r.skipped).toHaveLength(1);
+      expect(r.skipped[0].id).toBe("cong-van");
+    }
+    const traversal = await skip((c) => (tpl(c).id = "../x"));
+    expect(traversal.templates.map((t) => t.id)).toEqual(["bang-luong"]);
+    expect(traversal.skipped[0].reason).toContain("id");
     expect(await bad((c) => (c.schemaVersion = 2))).toContain("catalogSchema");
+    expect(await bad((c) => (c.templates = "x"))).toContain("catalogSchema");
     expect(await code(Promise.resolve().then(() => parseCatalog(new TextEncoder().encode("{"))))).toContain("catalogJson");
     expect(await code(Promise.resolve().then(() => parseCatalog(new Uint8Array(1024 * 1024 + 1))))).toContain("catalogTooLarge");
   });
@@ -338,6 +346,12 @@ describe("CatalogService (máy chủ loopback)", () => {
     expect(await svc.catalogs()).toEqual([]);
     await kv.set(KV_CATALOGS, { v: 1, catalogs: [{ url, name: "Đồng bộ" }] });
     setPolicy(parsePolicy(JSON.stringify({ templates: { trustedKeys: [key.pub] } })));
+    // Khóa tổ chức chỉ làm danh mục DO TỔ CHỨC chỉ định được tin; danh mục người dùng (có thể đến từ đồng bộ)
+    // vẫn phải xác nhận trên máy này — probe báo "khóa của tổ chức" để người dùng xác nhận nhanh.
+    expect((await svc.catalogs())[0].trusted).toBe(false);
+    expect(await code(svc.fetchCatalog(url))).toBe("INVALID_FILE:catalogUntrusted");
+    expect((await svc.probe(url)).trustedByPolicy).toBe(true);
+    await svc.add(url, key.pub);
     expect((await svc.catalogs())[0].trusted).toBe(true);
     expect((await svc.fetchCatalog(url)).templates).toHaveLength(2);
   });

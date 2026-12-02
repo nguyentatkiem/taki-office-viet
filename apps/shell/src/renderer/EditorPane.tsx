@@ -74,7 +74,9 @@ export function EditorPane({ tab, active, host, onHandle, onReload, onSaveCopy, 
       {tab.doc.readOnly &&
         (tab.lockReadOnly ? (
           <Banner kind="info">
-            Mở chỉ đọc vì {tab.collab ? lockText(tab.collab).replace(/^Đang được/, "tệp đang được") : "tệp đang được người khác sửa"}. Lưu (Ctrl+S) sẽ mở Lưu thành để lưu thành tệp khác.
+            {tab.collab
+              ? `Mở chỉ đọc vì ${lockText(tab.collab).replace(/^Đang được/, "tệp đang được")}. Lưu (Ctrl+S) sẽ mở Lưu thành để lưu thành tệp khác.`
+              : "Mở chỉ đọc. Hiện không còn ai giữ khóa sửa tệp này — đóng tab rồi mở lại để sửa, hoặc dùng Lưu thành để lưu thành tệp khác."}
           </Banner>
         ) : (
           <Banner kind="info">Tệp chỉ đọc (không có quyền ghi). Bạn vẫn có thể xem, xuất hoặc Lưu bản sao.</Banner>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NATIVE_SAVE, replaceExt, type DocFormat, type ErrorPayload, type ExportFormat, type RecoverySnapshotMeta, type UserSettings } from "@taki/core";
 import { setLocale, t } from "@taki/i18n";
 import { Icon, isComposing, mod, nextAiRequestId, type AiService, type EditorHandle, type EditorHost, type ToolHost } from "@taki/ui";
-import type { ClassifiedFile, MenuCommand, OpenedDocument, Result, SaveMode } from "../shared/api";
+import type { ClassifiedFile, ForeignLock, MenuCommand, OpenedDocument, Result, SaveMode } from "../shared/api";
 import { taki } from "./bridge";
 import { CommandBar } from "./CommandBar";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette";
@@ -44,6 +44,8 @@ const AI_DETAIL: Record<string, string> = {
   aiOrgBlocked: "Tổ chức của bạn không cho phép nhà cung cấp hoặc máy chủ này",
   orgProfilesLocked: "Hồ sơ doanh nghiệp do tổ chức quản lý — không sửa được",
   orgMcpBlocked: "Tổ chức của bạn không cho phép đăng ký MCP",
+  orgFeatureDisabled: "Tổ chức của bạn đã tắt chức năng này",
+  aiRedirect: "Máy chủ AI trả về chuyển hướng — ứng dụng không theo chuyển hướng để tránh gửi nội dung/khóa sang máy khác; hãy nhập đúng địa chỉ cuối",
 };
 
 export function aiErrorText(e: ErrorPayload): string {
@@ -132,7 +134,7 @@ export function App() {
       return;
     }
     const warn = warningMessages(d.sniff.warnings);
-    setTabs((list) => [...list, makeTab(d.ref, d.bytes, d.sniff.warnings, d.lockedBy ? { collab: d.lockedBy, lockReadOnly: true } : {})]);
+    setTabs((list) => [...list, makeTab(d.ref, d.bytes, d.sniff.warnings, d.lockedBy || d.collabReadOnly ? { collab: d.lockedBy ?? null, lockReadOnly: true } : {})]);
     setActive(d.ref.id);
     warn.forEach((w) => toast(w, "warning"));
   }, []);
@@ -569,10 +571,22 @@ export function App() {
       const r = await taki.recovery.read(meta.docId);
       if (!r.ok) return toast(errorText(r.error), "error");
       let ref;
+      let lockedBy: ForeignLock | undefined;
+      let collabReadOnly = false;
       if (meta.sourcePath) {
-        const opened = await taki.openPaths([meta.sourcePath]);
-        const o = opened[0];
-        if (o?.ok && o.value) ref = o.value.ref;
+        // COLLAB-01: cùng hộp thoại khóa như khi mở tệp; chọn "bản sao" → khôi phục vào tài liệu chưa đặt tên.
+        const checks = await taki.collab.check([meta.sourcePath]).catch(() => []);
+        const chosen = await chooseOpenModes([meta.sourcePath], checks, confirm);
+        if (!chosen.paths.length) return; // hủy: bản khôi phục vẫn được giữ, hỏi lại lần mở ứng dụng sau
+        if (chosen.modes[meta.sourcePath] !== "copy") {
+          const opened = await taki.openPaths([meta.sourcePath], chosen.modes);
+          const o = opened[0];
+          if (o?.ok && o.value) {
+            ref = o.value.ref;
+            lockedBy = o.value.lockedBy;
+            collabReadOnly = !!o.value.collabReadOnly;
+          }
+        }
       }
       if (!ref) ref = await taki.registerUntitled(meta.format, `${meta.displayName} (khôi phục)`);
       const a = meta.sourceFingerprint;
@@ -587,6 +601,7 @@ export function App() {
         mountKey: (existing?.mountKey ?? 0) + 1,
         staleSource: sourceChanged,
         external: sourceChanged ? { deleted: false } : undefined,
+        ...(lockedBy || collabReadOnly ? { collab: lockedBy ?? null, lockReadOnly: true } : {}),
       });
       tab.state = "dirty";
       setTabs((list) => [...list.filter((x) => x.id !== ref!.id), tab]);
@@ -594,7 +609,7 @@ export function App() {
       setActive(ref.id);
       toast("Đã mở bản khôi phục. Hãy lưu để giữ thay đổi.", "info");
     },
-    [openPaths],
+    [openPaths, confirm],
   );
 
   // ---------- Host for editors ----------

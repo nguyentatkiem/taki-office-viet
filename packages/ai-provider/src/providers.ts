@@ -12,9 +12,10 @@ export interface ProviderConfig {
   timeoutMs?: number;
 }
 
-export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{
+export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: "manual" }) => Promise<{
   ok: boolean;
   status: number;
+  type?: string;
   json(): Promise<unknown>;
   text(): Promise<string>;
 }>;
@@ -133,12 +134,15 @@ async function call(fetchFn: FetchLike, url: string, init: { method: string; hea
   try {
     let res;
     try {
-      res = await fetchFn(url, { ...init, signal: w.signal });
+      // Không theo chuyển hướng: origin đã kiểm (khóa, đồng ý, chính sách tổ chức) là origin duy nhất
+      // nhận yêu cầu; theo redirect thì nội dung và khóa (x-api-key) có thể tới origin khác.
+      res = await fetchFn(url, { ...init, signal: w.signal, redirect: "manual" });
     } catch (e) {
       if (w.timedOut()) throw new TakiError("PROCESS_FAILED", "aiTimeout", { retryable: true });
       if (signal?.aborted) throw new TakiError("CANCELED");
       throw new TakiError("PROCESS_FAILED", "aiConnect", { retryable: true, cause: e });
     }
+    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) throw new TakiError("PROCESS_FAILED", "aiRedirect");
     if (!res.ok) throw mapHttpError(res.status);
     try {
       return await res.json();

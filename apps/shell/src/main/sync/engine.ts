@@ -19,6 +19,8 @@ export const SYNC_DIR_NAME = "TAKI Office Sync";
 export const SYNC_FORMAT_VERSION = 1;
 export const MAX_ITEM_BYTES = 1024 * 1024;
 export const TOMBSTONE_TTL_MS = 90 * 24 * 3600 * 1000;
+/** seq lớn hơn mức này bị coi là mục hỏng/giả: số thực lớn làm `seq + 1 === seq`, phá thứ tự Lamport. */
+export const MAX_SEQ = 2 ** 40;
 
 export interface Rev {
   time: number;
@@ -83,11 +85,24 @@ export const nodeSyncFs: SyncFs = {
   rm: (p) => fsp.rm(p, { force: true }),
 };
 
+/** Một thay đổi cần áp vào dữ liệu cục bộ. `expectHash` = băm giá trị cục bộ lúc `read()` (để phát hiện sửa giữa lượt). */
+export interface ApplyChange {
+  id: string;
+  data: unknown | undefined;
+  expectHash?: string;
+}
+export interface ApplyResult {
+  /** Mục cục bộ đã đổi kể từ `read()` (người dùng sửa giữa lượt): không áp, giữ cơ sở cũ để lượt sau xử lý như xung đột. */
+  deferred?: string[];
+  /** Dữ liệu từ thư mục không hợp lệ: không áp (giá trị cục bộ sẽ được đẩy lại). */
+  rejected?: string[];
+}
+
 /** Dữ liệu cục bộ theo namespace: đọc tất cả mục, áp thay đổi (data undefined = xóa). */
 export interface SyncAdapter {
   ns: string;
   read(): Promise<Map<string, unknown>>;
-  apply(changes: { id: string; data: unknown | undefined }[]): Promise<void>;
+  apply(changes: ApplyChange[]): Promise<ApplyResult | void>;
   /** Giá trị cục bộ chỉ là mặc định → lần nối đầu không cần lưu vào conflicts/. */
   isDefault?(id: string, data: unknown): boolean;
   /** Mục tạm thời không đồng bộ theo cả hai chiều (ví dụ cài đặt bị chính sách tổ chức ép). */
@@ -102,12 +117,16 @@ export interface SyncState {
   version: 1;
   /** Thư mục mà các cơ sở bên dưới thuộc về; đổi thư mục → xóa cơ sở. */
   root: string | null;
+  /** Định danh ngẫu nhiên của thư mục đồng bộ (format.json). Khác → thư mục đã bị thay: coi như nối lần đầu. */
+  folderId?: string;
   maxSeq: number;
   items: Record<string, BaseEntry>;
+  /** Thời điểm (đồng hồ máy này) lần đầu thấy tombstone — dùng để thu gom, không tin đồng hồ máy đã xóa. */
+  tombSeen?: Record<string, number>;
 }
-export const emptyState = (root: string | null = null): SyncState => ({ version: 1, root, maxSeq: 0, items: {} });
+export const emptyState = (root: string | null = null): SyncState => ({ version: 1, root, maxSeq: 0, items: {}, tombSeen: {} });
 
-export type SkipReason = "conflictCopy" | "tooLarge" | "invalidJson" | "invalidItem" | "foreign";
+export type SkipReason = "conflictCopy" | "tooLarge" | "invalidJson" | "invalidItem" | "foreign" | "unreadable" | "invalidData";
 export interface SyncReport {
   pushed: number;
   pulled: number;
@@ -118,6 +137,10 @@ export interface SyncReport {
   gcRemoved: number;
   changedNamespaces: string[];
   devices: DeviceInfo[];
+  /** Có mục bị hoãn (người dùng sửa giữa lượt) → nên chạy thêm một lượt. */
+  retry: boolean;
+  /** Thư mục đã bị thay bằng thư mục đồng bộ khác (folderId khác) → cơ sở đã được đặt lại. */
+  folderReplaced: boolean;
 }
 export interface DeviceInfo {
   deviceId: string;
@@ -167,7 +190,18 @@ export function encodeId(id: string): string {
 
 function validRev(r: unknown): r is Rev {
   const x = r as Rev;
-  return !!x && typeof x === "object" && Number.isFinite(x.time) && Number.isInteger(x.seq) && x.seq >= 0 && typeof x.device === "string" && x.device.length > 0 && x.device.length <= 128;
+  return (
+    !!x &&
+    typeof x === "object" &&
+    Number.isFinite(x.time) &&
+    Math.abs(x.time) < 1e14 &&
+    Number.isSafeInteger(x.seq) &&
+    x.seq >= 0 &&
+    x.seq <= MAX_SEQ &&
+    typeof x.device === "string" &&
+    x.device.length > 0 &&
+    x.device.length <= 128
+  );
 }
 
 export interface EngineOptions {
@@ -178,6 +212,11 @@ export interface EngineOptions {
   adapters: SyncAdapter[];
   fs?: SyncFs;
   now?: () => number;
+  /**
+   * Thời điểm/seq Lamport của lần sửa cục bộ gần nhất trong namespace (ghi lúc sửa, không phải lúc đồng bộ),
+   * để "revision lớn hơn = bản sửa mới hơn" kể cả khi máy đồng bộ muộn.
+   */
+  localChange?: (ns: string) => { time: number; seq: number } | undefined;
 }
 
 /** Một lượt đồng bộ. Trả về trạng thái mới (caller tự lưu) và báo cáo. Không ném lỗi vì tệp hỏng; ném khi thư mục không truy cập được. */
@@ -185,24 +224,54 @@ export async function syncOnce(opts: EngineOptions, prev: SyncState): Promise<{ 
   const fs = opts.fs ?? nodeSyncFs;
   const now = opts.now ?? Date.now;
   const root = path.join(opts.folder, SYNC_DIR_NAME);
-  const state: SyncState = prev.root === root ? structuredClone(prev) : emptyState(root);
-  const report: SyncReport = { pushed: 0, pulled: 0, conflicts: [], skipped: [], tooLargeLocal: [], gcRemoved: 0, changedNamespaces: [], devices: [] };
+  let state: SyncState = prev.root === root ? structuredClone(prev) : emptyState(root);
+  state.tombSeen ??= {};
+  const report: SyncReport = { pushed: 0, pulled: 0, conflicts: [], skipped: [], tooLargeLocal: [], gcRemoved: 0, changedNamespaces: [], devices: [], retry: false, folderReplaced: false };
 
-  await ensureFormat(fs, root);
+  const folderId = await ensureFormat(fs, root, now);
+  if (folderId) {
+    if (state.folderId && state.folderId !== folderId) {
+      // Cùng đường dẫn nhưng là thư mục đồng bộ khác (liên kết lại ứng dụng đám mây…): bỏ cơ sở, xử lý như lần nối đầu.
+      state = { ...emptyState(root), maxSeq: state.maxSeq };
+      report.folderReplaced = true;
+    }
+    state.folderId = folderId;
+  }
 
   for (const ad of opts.adapters) {
     const local = await ad.read();
-    const { items: remote, unreadable } = await readRemote(fs, root, ad.ns, report);
+    const known = new Set<string>(local.keys());
+    for (const k of Object.keys(state.items)) if (k.startsWith(`${ad.ns}/`)) known.add(k.slice(ad.ns.length + 1));
+    const { items: remote, unreadable } = await readRemote(fs, root, ad.ns, report, known);
     for (const it of remote.values()) state.maxSeq = Math.max(state.maxSeq, it.rev.seq);
     const keys = new Set<string>([...local.keys(), ...remote.keys()]);
     for (const k of Object.keys(state.items)) if (k.startsWith(`${ad.ns}/`)) keys.add(k.slice(ad.ns.length + 1));
-    const applyLocal: { id: string; data: unknown | undefined }[] = [];
+    const applyLocal: ApplyChange[] = [];
+    /** Cơ sở trước khi áp (để khôi phục nếu adapter hoãn mục). */
+    const prevBase = new Map<string, BaseEntry | undefined>();
+    const pull = (id: string, data: unknown | undefined, L: unknown) => {
+      applyLocal.push({ id, data, expectHash: hashData(L) });
+      report.pulled++;
+    };
+    const setBase = (key: string, e: BaseEntry) => {
+      if (!prevBase.has(key)) prevBase.set(key, state.items[key]);
+      state.items[key] = e;
+    };
 
     const mint = (): Rev => ({ time: now(), device: opts.deviceId, seq: ++state.maxSeq });
+    /** Revision cho bản sửa cục bộ: thời điểm và seq Lamport lúc SỬA (nếu biết), luôn lớn hơn cơ sở của mục. */
+    const lc = opts.localChange?.(ad.ns);
+    const mintLocal = (base: Rev | undefined): Rev => {
+      if (!lc) return mint();
+      const seq = Math.max(lc.seq, (base?.seq ?? 0) + 1);
+      state.maxSeq = Math.max(state.maxSeq, seq);
+      return { time: lc.time, device: opts.deviceId, seq };
+    };
     const push = async (id: string, data: unknown | undefined, rev: Rev) => {
       const item: SyncItem = data === undefined ? { ns: ad.ns, id, rev, deleted: true } : { ns: ad.ns, id, rev, data };
       await fs.writeFile(itemPath(root, ad.ns, id), JSON.stringify(item));
       state.items[`${ad.ns}/${id}`] = { rev, hash: hashData(data) };
+      if (data === undefined) state.tombSeen![`${ad.ns}/${id}`] ??= now();
       report.pushed++;
     };
     const saveConflict = async (item: SyncItem) => {
@@ -212,7 +281,7 @@ export async function syncOnce(opts: EngineOptions, prev: SyncState): Promise<{ 
 
     for (const id of keys) {
       if (ad.skip?.(id)) continue;
-      if (unreadable.has(id)) continue; // tệp đang tải dở/hỏng: không đoán, đợi lượt sau
+      if (unreadable.has(id)) continue; // tệp đang tải dở/hỏng/quá lớn/không đọc được: không đoán, không ghi đè — đợi lượt sau
       const key = `${ad.ns}/${id}`;
       const L = local.get(id);
       const R = remote.get(id);
@@ -228,7 +297,7 @@ export async function syncOnce(opts: EngineOptions, prev: SyncState): Promise<{ 
 
       if (!B) {
         if (!R) {
-          if (L !== undefined) await push(id, L, mint());
+          if (L !== undefined) await push(id, L, mintLocal(undefined));
           continue;
         }
         // Lần đầu thấy mục này: bản trong thư mục thắng; bản cục bộ khác (và không phải mặc định) vào conflicts/.
@@ -236,11 +305,8 @@ export async function syncOnce(opts: EngineOptions, prev: SyncState): Promise<{ 
           await saveConflict({ ns: ad.ns, id, rev: { time: now(), device: opts.deviceId, seq: 0 }, data: L });
           report.conflicts.push({ ns: ad.ns, id, winner: "remote" });
         }
-        if (lHash !== rHash && !(L === undefined && R.deleted)) {
-          applyLocal.push({ id, data: rData });
-          report.pulled++;
-        }
-        state.items[key] = { rev: R.rev, hash: rHash! };
+        if (lHash !== rHash && !(L === undefined && R.deleted)) pull(id, rData, L);
+        setBase(key, { rev: R.rev, hash: rHash! });
         continue;
       }
 
@@ -249,28 +315,30 @@ export async function syncOnce(opts: EngineOptions, prev: SyncState): Promise<{ 
       const remoteChanged = !!R && !sameRev(R.rev, B.rev);
 
       if (!localChanged && !remoteChanged) {
-        if (!R && L !== undefined) await push(id, L, B.rev); // khôi phục tệp bị mất trong thư mục
-        else if (!R && L === undefined) delete state.items[key];
+        // Tệp thật sự không có trong thư mục (đã loại các tệp không đọc được ở trên). Cơ sở là tombstone
+        // (đã được thu gom) → chỉ quên mục; ngược lại → khôi phục tệp bị mất.
+        if (!R && L !== undefined) await push(id, L, B.rev);
+        else if (!R && L === undefined) {
+          delete state.items[key];
+          delete state.tombSeen![key];
+        }
         continue;
       }
       if (localChanged && !remoteChanged) {
-        await push(id, L, mint());
+        await push(id, L, mintLocal(B.rev));
         continue;
       }
       if (!localChanged && remoteChanged) {
-        if (lHash !== rHash) {
-          applyLocal.push({ id, data: rData });
-          report.pulled++;
-        }
-        state.items[key] = { rev: R!.rev, hash: rHash! };
+        if (lHash !== rHash) pull(id, rData, L);
+        setBase(key, { rev: R!.rev, hash: rHash! });
         continue;
       }
       // Cả hai cùng đổi.
       if (lHash === rHash) {
-        state.items[key] = { rev: R!.rev, hash: rHash };
+        setBase(key, { rev: R!.rev, hash: rHash });
         continue;
       }
-      const localRev = mint();
+      const localRev = mintLocal(B.rev);
       let localWins: boolean;
       if (L === undefined && !R!.deleted) localWins = false; // sửa thắng xóa
       else if (L !== undefined && R!.deleted) localWins = true;
@@ -286,24 +354,47 @@ export async function syncOnce(opts: EngineOptions, prev: SyncState): Promise<{ 
           await saveConflict({ ns: ad.ns, id, rev: localRev, data: L });
           report.conflicts.push({ ns: ad.ns, id, winner: "remote" });
         }
-        applyLocal.push({ id, data: rData });
-        report.pulled++;
-        state.items[key] = { rev: R!.rev, hash: rHash! };
+        pull(id, rData, L);
+        setBase(key, { rev: R!.rev, hash: rHash! });
       }
     }
 
-    // Thu gom tombstone quá hạn (chỉ khi cục bộ cũng không còn mục đó).
+    // Thu gom tombstone quá hạn (chỉ khi cục bộ cũng không còn mục đó). Hạn tính từ lúc MÁY NÀY thấy tombstone
+    // lần đầu — không dùng rev.time của máy đã xóa (đồng hồ máy đó có thể chậm hàng tháng).
     for (const [id, it] of remote) {
-      if (it.deleted && now() - it.rev.time > TOMBSTONE_TTL_MS && !local.has(id) && !applyLocal.some((c) => c.id === id && c.data !== undefined)) {
+      const key = `${ad.ns}/${id}`;
+      if (!it.deleted) {
+        // (Bản đọc đầu lượt; nếu lượt này vừa đẩy tombstone thì cơ sở đã là tombstone — giữ mốc.)
+        if (state.items[key]?.hash !== ABSENT) delete state.tombSeen![key];
+        continue;
+      }
+      const seen = (state.tombSeen![key] ??= now());
+      if (now() - seen > TOMBSTONE_TTL_MS && !local.has(id) && !applyLocal.some((c) => c.id === id && c.data !== undefined)) {
         await fs.rm(itemPath(root, ad.ns, id));
-        delete state.items[`${ad.ns}/${id}`];
+        // Giữ cơ sở là tombstone: máy này sẽ không "khôi phục" mục khi tệp không còn trong thư mục.
+        state.items[key] = { rev: it.rev, hash: ABSENT };
         report.gcRemoved++;
       }
     }
 
     if (applyLocal.length) {
-      await ad.apply(applyLocal);
-      report.changedNamespaces.push(ad.ns);
+      const res = (await ad.apply(applyLocal)) || {};
+      const deferred = new Set(res.deferred ?? []);
+      for (const id of deferred) {
+        const key = `${ad.ns}/${id}`;
+        // Không áp: trả cơ sở về như trước để lượt sau thấy "cả hai cùng đổi" → xử lý xung đột, không mất bản nào.
+        const pb = prevBase.get(key);
+        if (pb) state.items[key] = pb;
+        else delete state.items[key];
+        report.pulled--;
+        report.retry = true;
+      }
+      for (const id of res.rejected ?? []) {
+        if (deferred.has(id)) continue;
+        report.pulled--;
+        report.skipped.push({ file: path.join("items", encodeId(ad.ns), `${encodeId(id)}.json`), reason: "invalidData" });
+      }
+      if (applyLocal.length > deferred.size + (res.rejected?.filter((x) => !deferred.has(x)).length ?? 0)) report.changedNamespaces.push(ad.ns);
     }
   }
 
@@ -318,33 +409,46 @@ function itemPath(root: string, ns: string, id: string) {
   return path.join(root, "items", encodeId(ns), `${encodeId(id)}.json`);
 }
 
-async function ensureFormat(fs: SyncFs, root: string) {
+/** Kiểm/tạo format.json. Trả về folderId (null nếu không xác định được — tệp cũ không có id hoặc đang tải dở). */
+async function ensureFormat(fs: SyncFs, root: string, now: () => number): Promise<string | null> {
   const f = path.join(root, "format.json");
   let raw: string | null = null;
   try {
     raw = await fs.readFile(f);
-  } catch {
+  } catch (e) {
+    // Chỉ "không tồn tại" mới được tạo mới. EACCES, tệp giữ chỗ chưa tải của ứng dụng đám mây… → báo lỗi, không ghi đè.
+    if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
     raw = null;
   }
   if (raw === null) {
+    const folderId = `${now().toString(36)}-${randomBytes(8).toString("hex")}`;
     await fs.mkdirp(root);
-    await fs.writeFile(f, JSON.stringify({ format: "taki-sync", version: SYNC_FORMAT_VERSION }));
-    return;
+    await fs.writeFile(f, JSON.stringify({ format: "taki-sync", version: SYNC_FORMAT_VERSION, folderId }));
+    return folderId;
   }
-  let j: { format?: unknown; version?: unknown };
+  let j: { format?: unknown; version?: unknown; folderId?: unknown };
   try {
     j = JSON.parse(raw);
   } catch {
-    return; // đang tải dở — các tệp mục vẫn được kiểm từng cái
+    return null; // đang tải dở — các tệp mục vẫn được kiểm từng cái
   }
-  if (j.format !== "taki-sync") throw new SyncFormatError("formatForeign");
+  if (!j || typeof j !== "object" || j.format !== "taki-sync") throw new SyncFormatError("formatForeign");
   if (typeof j.version === "number" && j.version > SYNC_FORMAT_VERSION) throw new SyncFormatError("formatNewer");
+  return typeof j.folderId === "string" && /^[a-z0-9-]{8,80}$/.test(j.folderId) ? j.folderId : null;
 }
 
-async function readRemote(fs: SyncFs, root: string, ns: string, report: SyncReport) {
+async function readRemote(fs: SyncFs, root: string, ns: string, report: SyncReport, known: Iterable<string> = []) {
   const dir = path.join(root, "items", encodeId(ns));
   const items = new Map<string, SyncItem>();
   const unreadable = new Set<string>();
+  // Tên tệp → id: giải mã trực tiếp, hoặc tra bảng id đã biết (cơ sở + cục bộ) cho tên băm "h-…".
+  const byStem = new Map<string, string>();
+  for (const id of known) byStem.set(encodeId(id), id);
+  /** Tệp đúng tên của một mục nhưng không dùng được (dở, hỏng, quá lớn, stat lỗi) → chặn id đó cả lượt. */
+  const block = (stem: string) => {
+    const id = byStem.get(stem) ?? decodeId(stem);
+    if (id !== null) unreadable.add(id);
+  };
   for (const name of await fs.readdir(dir)) {
     if (name.startsWith(".")) continue; // tệp tạm của ta / tệp ẩn
     const rel = path.join("items", encodeId(ns), name);
@@ -353,11 +457,17 @@ async function readRemote(fs: SyncFs, root: string, ns: string, report: SyncRepo
       continue;
     }
     const p = path.join(dir, name);
-    const size = await fs.size(p);
-    if (size === null) continue;
     const stem = name.slice(0, -5);
+    const size = await fs.size(p);
+    if (size === null) {
+      // Có trong danh sách thư mục nhưng stat lỗi (tệp giữ chỗ, đang thay thế…): không coi là "đã mất".
+      report.skipped.push({ file: rel, reason: "unreadable" });
+      block(stem);
+      continue;
+    }
     if (size > MAX_ITEM_BYTES) {
       report.skipped.push({ file: rel, reason: "tooLarge" });
+      block(stem);
       continue;
     }
     let it: SyncItem;
@@ -365,18 +475,18 @@ async function readRemote(fs: SyncFs, root: string, ns: string, report: SyncRepo
       it = JSON.parse(await fs.readFile(p));
     } catch {
       report.skipped.push({ file: rel, reason: "invalidJson" });
-      // Không biết id thật; nếu tên tệp là id mã hóa trực tiếp thì đánh dấu id đó để không ghi đè.
-      const id = decodeId(stem);
-      if (id !== null) unreadable.add(id);
+      block(stem);
       continue;
     }
     if (!it || typeof it !== "object" || it.ns !== ns || typeof it.id !== "string" || !validRev(it.rev) || (!it.deleted && !("data" in it))) {
       report.skipped.push({ file: rel, reason: "invalidItem" });
+      block(stem);
       continue;
     }
     if (encodeId(it.id) !== stem) {
-      // "x-conflict-…": tên tệp không khớp id bên trong
+      // "x-conflict-…": tên tệp không khớp id bên trong. Nếu tên tệp là của một mục đã biết thì cũng không ghi đè.
       report.skipped.push({ file: rel, reason: /conflict/i.test(name) ? "conflictCopy" : "invalidItem" });
+      block(stem);
       continue;
     }
     items.set(it.id, it);

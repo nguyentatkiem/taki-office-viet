@@ -9,6 +9,7 @@ import {
   catalogKey,
   checkContentTypes,
   checkFetchUrl,
+  checkRef,
   compareVersions,
   installedTemplateId,
   keyFingerprint,
@@ -18,6 +19,7 @@ import {
   RawKeySchema,
   resolveRef,
   sha256Hex,
+  sigUrlOf,
   verifyCatalogSignature,
   type Catalog,
   type CatalogEntry,
@@ -38,6 +40,8 @@ export type FetchFn = (url: string, init: { redirect: "manual"; signal: AbortSig
 interface KvLike {
   get(ns: string): Promise<unknown>;
   set(ns: string, v: unknown): Promise<void>;
+  /** Đọc-sửa-ghi giữ khóa của KvStore suốt quá trình (nếu có) — cùng khóa với đồng bộ. */
+  update?(ns: string, fn: (cur: unknown) => unknown): Promise<void>;
 }
 
 const CatalogItemSchema = z.object({ url: z.string().max(2048), name: z.string().min(1).max(200), addedAt: z.number().finite().optional() }).strip();
@@ -72,6 +76,9 @@ export interface CatalogRef {
   /** Dấu vân tay của khóa người dùng đã xác nhận trên máy này. */
   fingerprint?: string;
 }
+
+/** Thời gian giữ danh mục đã xác thực trong bộ nhớ cho xem trước/cài (tránh tải lại danh mục cho mỗi ảnh). */
+export const VERIFIED_CACHE_MS = 60_000;
 
 export interface CatalogAccess {
   allowed: boolean;
@@ -111,6 +118,8 @@ export interface CatalogView {
   /** Lý do không tải được bản mới (khi fromCache). */
   offlineReason?: string;
   templates: CatalogTemplateView[];
+  /** Mục sai cấu trúc bị bỏ qua (danh mục vẫn dùng được). */
+  skipped: { id?: string; reason: string }[];
 }
 
 export interface CatalogProbe {
@@ -122,6 +131,8 @@ export interface CatalogProbe {
   fingerprint: string;
   /** Khóa nằm trong danh sách khóa tin cậy của tổ chức. */
   trustedByPolicy: boolean;
+  /** Máy này đã ghim một khóa KHÁC cho URL này → khóa đã thay đổi, người dùng phải xác nhận rõ. */
+  previousFingerprint?: string;
 }
 
 export interface InstalledRecord extends TemplateRecord {
@@ -146,6 +157,7 @@ const err = (code: "PERMISSION_DENIED" | "INVALID_FILE" | "PROCESS_FAILED" | "FE
  */
 export async function fetchCapped(input: string, cap: number, fetchImpl: FetchFn, timeoutMs: number = CATALOG_LIMITS.timeoutMs, tooLarge = "catalogTooLarge"): Promise<{ bytes: Uint8Array; finalUrl: string }> {
   let url = checkFetchUrl(input);
+  const first = url;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -169,7 +181,13 @@ export async function fetchCapped(input: string, cap: number, fetchImpl: FetchFn
           throw err("PERMISSION_DENIED", "catalogBadUrl");
         }
         if (url.protocol === "https:" && next.protocol !== "https:") throw err("PERMISSION_DENIED", "catalogRedirectInsecure");
-        url = checkFetchUrl(next);
+        try {
+          url = checkRef(first, next);
+        } catch (e) {
+          if (e instanceof TakiError && e.detail === "catalogRefPrivate") throw err("PERMISSION_DENIED", "catalogRedirectPrivate");
+          if (e instanceof TakiError && e.detail === "catalogRefInsecure") throw err("PERMISSION_DENIED", "catalogRedirectInsecure");
+          throw e;
+        }
         continue;
       }
       if (res.status !== 200) {
@@ -215,8 +233,27 @@ export async function fetchCapped(input: string, cap: number, fetchImpl: FetchFn
   }
 }
 
-/** Lỗi do mạng/máy chủ (được phép dùng bản đệm); lỗi chữ ký/lược đồ thì KHÔNG. */
-const isTransport = (e: unknown) => e instanceof TakiError && e.code === "PROCESS_FAILED";
+/**
+ * Lỗi tạm thời do mạng/máy chủ (mất mạng, hết giờ, HTTP 5xx/429) → được dùng bản đệm.
+ * HTTP 4xx (danh mục bị gỡ/cấm), lỗi chữ ký/lược đồ, chuyển hướng hỏng → KHÔNG.
+ */
+export const isTransport = (e: unknown): boolean => {
+  if (!(e instanceof TakiError) || e.code !== "PROCESS_FAILED") return false;
+  const d = e.detail ?? "";
+  if (d === "catalogNetwork" || d === "catalogTimeout") return true;
+  const m = /^catalogHttp:(\d{3})$/.exec(d);
+  return !!m && (Number(m[1]) >= 500 || Number(m[1]) === 429);
+};
+
+interface Loaded {
+  catalog: Catalog;
+  key: string;
+  /** Vị trí cuối của catalog.json sau chuyển hướng — gốc để giải tham chiếu tương đối. */
+  base: string;
+  fetchedAt: number;
+  fromCache: boolean;
+  offlineReason?: string;
+}
 
 export class CatalogService {
   readonly installedDir: string;
@@ -224,6 +261,8 @@ export class CatalogService {
   private manifestFile: string;
   private fetchImpl: FetchFn;
   private timeoutMs: number;
+  /** Danh mục đã xác thực gần đây theo URL (khóa đi kèm để bỏ khi tập khóa tin cậy đổi). */
+  private verified = new Map<string, { at: number; keys: string; value: Loaded }>();
 
   constructor(private o: { dir: string; kv: KvLike; policy: () => PolicyState; fetch?: FetchFn; timeoutMs?: number; now?: () => number }) {
     this.installedDir = path.join(o.dir, "installed");
@@ -256,6 +295,15 @@ export class CatalogService {
     return readItems(await this.o.kv.get(KV_TRUST), "keys", TrustItemSchema);
   }
 
+  /** Đọc-sửa-ghi một namespace kv dưới đúng khóa của KvStore (khi có) để không mất ghi đồng thời với đồng bộ. */
+  private async rmw(ns: string, fn: (cur: unknown) => unknown): Promise<void> {
+    // Cùng thứ tự khóa với bộ đồng bộ (sync/adapters.ts): `kv#<ns>` rồi khóa tệp của KvStore.
+    await withFileLock(`kv#${ns}`, async () => {
+      if (this.o.kv.update) return this.o.kv.update(ns, fn);
+      await this.o.kv.set(ns, fn(await this.o.kv.get(ns)));
+    });
+  }
+
   async catalogs(): Promise<CatalogRef[]> {
     const acc = this.access();
     const policyKeys = this.o.policy().policy.templates?.trustedKeys ?? [];
@@ -264,7 +312,10 @@ export class CatalogService {
     const push = (url: string, name: string, source: CatalogRef["source"]) => {
       if (out.some((x) => x.url === url)) return;
       const pinned = trust.find((t) => t.url === url);
-      out.push({ url, name, source, trusted: policyKeys.length > 0 || !!pinned, ...(pinned ? { fingerprint: keyFingerprint(pinned.key) } : {}) });
+      // Danh mục người dùng (có thể đến từ đồng bộ) chỉ được tin khi MÁY NÀY đã ghim khóa cho đúng URL đó.
+      // Danh mục do tổ chức chỉ định được tin bằng khóa của tổ chức.
+      const trusted = !!pinned || (source === "org" && policyKeys.length > 0);
+      out.push({ url, name, source, trusted, ...(pinned ? { fingerprint: keyFingerprint(pinned.key) } : {}) });
     };
     for (const c of this.o.policy().policy.templates?.catalogs ?? []) {
       try {
@@ -281,12 +332,13 @@ export class CatalogService {
     return { ...this.access(), catalogs: this.access().allowed ? await this.catalogs() : [] };
   }
 
-  private async keysFor(url: string): Promise<string[]> {
-    const keys = [...(this.o.policy().policy.templates?.trustedKeys ?? [])];
-    if (this.access().allowUserCatalogs) {
-      const pinned = (await this.trust()).find((c) => c.url === url);
-      if (pinned) keys.push(pinned.key);
-    }
+  /** Khóa dùng để xác thực một danh mục: danh mục tổ chức → khóa tổ chức (+ khóa đã ghim); danh mục người dùng → chỉ khóa đã ghim. */
+  private async keysFor(ref: CatalogRef): Promise<string[]> {
+    const keys = ref.source === "org" ? [...(this.o.policy().policy.templates?.trustedKeys ?? [])] : [];
+    // Tổ chức cấm danh mục riêng → khóa người dùng tự ghim cũng không còn được tin.
+    if (!this.access().allowUserCatalogs) return keys;
+    const pinned = (await this.trust()).find((c) => c.url === ref.url);
+    if (pinned && !keys.includes(pinned.key)) keys.push(pinned.key);
     return keys;
   }
 
@@ -302,27 +354,39 @@ export class CatalogService {
     return { json: path.join(this.cacheDir, `${k}.json`), sig: path.join(this.cacheDir, `${k}.sig`), meta: path.join(this.cacheDir, `${k}.meta.json`) };
   }
 
-  private async download(url: string) {
-    const cat = await fetchCapped(url, CATALOG_LIMITS.catalogBytes, this.fetchImpl, this.timeoutMs);
-    const sig = await fetchCapped(url + ".sig", CATALOG_LIMITS.sigBytes, this.fetchImpl, this.timeoutMs, "catalogSignature");
-    return { cat: cat.bytes, sig: sig.bytes };
+  /** Thư mục đệm ảnh xem trước của một danh mục (xóa cùng danh mục). */
+  private previewDir(url: string) {
+    return path.join(this.cacheDir, "previews", catalogKey(url));
   }
 
-  /** Tải + xác thực danh mục (rơi về bản đệm đã xác thực khi lỗi mạng). */
-  private async load(url: string): Promise<{ catalog: Catalog; key: string; fetchedAt: number; fromCache: boolean; offlineReason?: string }> {
-    const keys = await this.keysFor(url);
+  /** Tải catalog.json rồi chữ ký ở CÙNG vị trí cuối (sau chuyển hướng), giữ query. */
+  private async download(url: string) {
+    const cat = await fetchCapped(url, CATALOG_LIMITS.catalogBytes, this.fetchImpl, this.timeoutMs);
+    const sig = await fetchCapped(sigUrlOf(cat.finalUrl), CATALOG_LIMITS.sigBytes, this.fetchImpl, this.timeoutMs, "catalogSignature");
+    // Chữ ký bị chuyển hướng sang nơi khác vẫn được kiểm bằng khóa; nhưng không cho đổi máy chủ sang máy nội bộ.
+    checkRef(new URL(url), new URL(sig.finalUrl));
+    return { cat: cat.bytes, sig: sig.bytes, finalUrl: cat.finalUrl };
+  }
+
+  /** Tải + xác thực danh mục (rơi về bản đệm đã xác thực khi lỗi mạng tạm thời). */
+  private async load(ref: CatalogRef): Promise<Loaded> {
+    const url = ref.url;
+    const keys = await this.keysFor(ref);
     const cp = this.cachePaths(url);
     try {
-      const { cat, sig } = await this.download(url);
+      if (!keys.length) throw err("INVALID_FILE", "catalogUntrusted");
+      const { cat, sig, finalUrl } = await this.download(url);
       const key = verifyCatalogSignature(cat, sig, keys);
-      if (!key) throw err("INVALID_FILE", keys.length ? "catalogSignature" : "catalogUntrusted");
+      if (!key) throw err("INVALID_FILE", "catalogSignature");
       const catalog = parseCatalog(cat);
       const fetchedAt = this.now();
       await fsp.mkdir(this.cacheDir, { recursive: true });
       await atomicWrite(cp.json, cat);
       await atomicWrite(cp.sig, sig);
-      await atomicWrite(cp.meta, new TextEncoder().encode(JSON.stringify({ url, fetchedAt })));
-      return { catalog, key, fetchedAt, fromCache: false };
+      await atomicWrite(cp.meta, new TextEncoder().encode(JSON.stringify({ url, base: finalUrl, fetchedAt })));
+      const value: Loaded = { catalog, key, base: finalUrl, fetchedAt, fromCache: false };
+      this.verified.set(url, { at: this.now(), keys: keys.join(","), value });
+      return value;
     } catch (e) {
       if (!isTransport(e)) throw e;
       const cached = await this.loadCache(url, keys).catch(() => null);
@@ -331,20 +395,33 @@ export class CatalogService {
     }
   }
 
+  /** Bản đã xác thực trong bộ nhớ (≤60 giây, cùng tập khóa) — cho xem trước/cài; hết hạn thì tải lại. */
+  private async loadRecent(ref: CatalogRef): Promise<Loaded> {
+    const hit = this.verified.get(ref.url);
+    if (hit && this.now() - hit.at < VERIFIED_CACHE_MS && hit.keys === (await this.keysFor(ref)).join(",")) return hit.value;
+    return this.load(ref);
+  }
+
   private async loadCache(url: string, keys: string[]) {
     const cp = this.cachePaths(url);
     const [cat, sig, meta] = await Promise.all([fsp.readFile(cp.json), fsp.readFile(cp.sig), fsp.readFile(cp.meta, "utf8")]);
-    const m = JSON.parse(meta) as { url?: string; fetchedAt?: number };
+    const m = JSON.parse(meta) as { url?: string; base?: string; fetchedAt?: number };
     if (m.url !== url) return null;
     const key = verifyCatalogSignature(new Uint8Array(cat), new Uint8Array(sig), keys);
     if (!key) return null;
-    return { catalog: parseCatalog(new Uint8Array(cat)), key, fetchedAt: Number(m.fetchedAt) || 0 };
+    let base = url;
+    try {
+      if (m.base) base = checkRef(new URL(url), new URL(m.base)).toString();
+    } catch {
+      base = url;
+    }
+    return { catalog: parseCatalog(new Uint8Array(cat)), key, base, fetchedAt: Number(m.fetchedAt) || 0 };
   }
 
   async fetchCatalog(url: string): Promise<CatalogView> {
     this.assertAllowed();
     const ref = await this.requireKnown(url);
-    const r = await this.load(ref.url);
+    const r = await this.load(ref);
     const installed = (await this.listInstalled()).filter((t) => t.catalogUrl === ref.url);
     return {
       url: ref.url,
@@ -371,6 +448,7 @@ export class CatalogService {
           updateAvailable: !!inst && compareVersions(t.version, inst.version) > 0,
         };
       }),
+      skipped: r.catalog.skipped.map((x) => ({ ...(x.id ? { id: x.id } : {}), reason: x.reason })),
     };
   }
 
@@ -385,7 +463,17 @@ export class CatalogService {
     const byPolicy = verifyCatalogSignature(cat, sig, policyKeys);
     const key = byPolicy ?? (catalog.publicKey ? verifyCatalogSignature(cat, sig, [catalog.publicKey]) : null);
     if (!key) throw err("INVALID_FILE", catalog.publicKey ? "catalogSignature" : "catalogNoKey");
-    return { url: u, name: catalog.name, publisher: catalog.publisher, templates: catalog.templates.length, key, fingerprint: keyFingerprint(key), trustedByPolicy: !!byPolicy };
+    const pinned = (await this.trust()).find((t) => t.url === u);
+    return {
+      url: u,
+      name: catalog.name,
+      publisher: catalog.publisher,
+      templates: catalog.templates.length,
+      key,
+      fingerprint: keyFingerprint(key),
+      trustedByPolicy: !!byPolicy,
+      ...(pinned && pinned.key !== key ? { previousFingerprint: keyFingerprint(pinned.key) } : {}),
+    };
   }
 
   /**
@@ -395,29 +483,28 @@ export class CatalogService {
   async add(url: string, key: string): Promise<CatalogState> {
     const p = await this.probe(url);
     if (p.key !== key) throw err("INVALID_FILE", "catalogKeyChanged");
-    await withFileLock(`kv#${KV_CATALOGS}`, async () => {
-      const list = await this.userCatalogs();
-      const isOrg = (await this.catalogs()).some((c) => c.url === p.url && c.source === "org");
-      if (!isOrg && !list.some((c) => c.url === p.url)) {
+    const isOrg = (await this.catalogs()).some((c) => c.url === p.url && c.source === "org");
+    if (!isOrg)
+      await this.rmw(KV_CATALOGS, (cur) => {
+        const list = readItems(cur, "catalogs", CatalogItemSchema);
+        if (list.some((c) => c.url === p.url)) return { v: 1, catalogs: list };
         if (list.length >= MAX_USER_CATALOGS) throw err("PERMISSION_DENIED", "catalogTooMany");
-        await this.o.kv.set(KV_CATALOGS, { v: 1, catalogs: [...list, { url: p.url, name: p.name, addedAt: this.now() }] });
-      }
-      // Khóa do tổ chức tin thì không cần ghim.
-      if (!p.trustedByPolicy) {
-        const trust = (await this.trust()).filter((t) => t.url !== p.url);
-        await this.o.kv.set(KV_TRUST, { v: 1, keys: [...trust, { url: p.url, key: p.key, addedAt: this.now() }].slice(-MAX_USER_CATALOGS) });
-      }
-    });
+        return { v: 1, catalogs: [...list, { url: p.url, name: p.name, addedAt: this.now() }] };
+      });
+    // Luôn ghim khóa đã xác nhận cho URL này trên máy này (kể cả khóa của tổ chức) — đây là bằng chứng
+    // người dùng đã đối chiếu, và là khóa duy nhất dùng cho danh mục người dùng.
+    await this.rmw(KV_TRUST, (cur) => ({ v: 1, keys: [...readItems(cur, "keys", TrustItemSchema).filter((t) => t.url !== p.url), { url: p.url, key: p.key, addedAt: this.now() }].slice(-MAX_USER_CATALOGS) }));
+    this.verified.clear();
     return this.state();
   }
 
   async remove(url: string): Promise<CatalogState> {
     const u = normalizeCatalogUrl(url);
-    await withFileLock(`kv#${KV_CATALOGS}`, async () => {
-      await this.o.kv.set(KV_CATALOGS, { v: 1, catalogs: (await this.userCatalogs()).filter((c) => c.url !== u) });
-      await this.o.kv.set(KV_TRUST, { v: 1, keys: (await this.trust()).filter((t) => t.url !== u) });
-    });
+    await this.rmw(KV_CATALOGS, (cur) => ({ v: 1, catalogs: readItems(cur, "catalogs", CatalogItemSchema).filter((c) => c.url !== u) }));
+    await this.rmw(KV_TRUST, (cur) => ({ v: 1, keys: readItems(cur, "keys", TrustItemSchema).filter((t) => t.url !== u) }));
+    this.verified.delete(u);
     await Promise.all(Object.values(this.cachePaths(u)).map((f) => fsp.rm(f, { force: true })));
+    await fsp.rm(this.previewDir(u), { recursive: true, force: true });
     return this.state();
   }
 
@@ -425,11 +512,12 @@ export class CatalogService {
   async preview(url: string, entryId: string): Promise<string | null> {
     this.assertAllowed();
     const ref = await this.requireKnown(url);
-    const r = await this.load(ref.url);
+    const r = await this.loadRecent(ref);
     const e = r.catalog.templates.find((t) => t.id === entryId);
     if (!e?.preview) return null;
-    const target = resolveRef(ref.url, e.preview);
-    const file = path.join(this.cacheDir, "previews", `${catalogKey(target.toString())}.img`);
+    const target = resolveRef(r.base, e.preview);
+    // Tên tệp đệm gồm URL ảnh + phiên bản + sha mẫu → danh mục đổi phiên bản thì ảnh được tải lại.
+    const file = path.join(this.previewDir(ref.url), `${catalogKey(`${target}|${e.version}|${e.sha256}`)}.img`);
     try {
       const b = new Uint8Array(await fsp.readFile(file));
       const d = previewDataUrl(b);
@@ -449,10 +537,10 @@ export class CatalogService {
   async install(url: string, entryId: string): Promise<InstalledRecord> {
     this.assertAllowed();
     const ref = await this.requireKnown(url);
-    const r = await this.load(ref.url);
+    const r = await this.loadRecent(ref);
     const e = r.catalog.templates.find((t) => t.id === entryId);
     if (!e) throw err("NOT_FOUND", "templateNotInCatalog");
-    const fileUrl = resolveRef(ref.url, e.file);
+    const fileUrl = resolveRef(r.base, e.file);
     const { bytes } = await fetchCapped(fileUrl.toString(), e.size, this.fetchImpl, this.timeoutMs, "templateSize");
     if (bytes.byteLength !== e.size) throw err("INVALID_FILE", "templateSize");
     if (sha256Hex(bytes) !== e.sha256) throw err("INVALID_FILE", "templateHash");
@@ -468,7 +556,7 @@ export class CatalogService {
     let previewBytes: Uint8Array | null = null;
     if (e.preview) {
       try {
-        const p = await fetchCapped(resolveRef(ref.url, e.preview).toString(), CATALOG_LIMITS.previewBytes, this.fetchImpl, this.timeoutMs, "previewTooLarge");
+        const p = await fetchCapped(resolveRef(r.base, e.preview).toString(), CATALOG_LIMITS.previewBytes, this.fetchImpl, this.timeoutMs, "previewTooLarge");
         if (previewDataUrl(p.bytes)) previewBytes = p.bytes;
       } catch {
         previewBytes = null;
@@ -476,7 +564,8 @@ export class CatalogService {
     }
 
     const id = installedTemplateId(ref.url, e.id);
-    const stem = `${e.id}-${catalogKey(ref.url)}`;
+    // Tên tệp gồm sha → bản mới ghi sang tệp khác, đổi manifest, rồi mới xóa bản cũ (người đang đọc không gặp tệp nửa cũ nửa mới).
+    const stem = `${e.id}-${catalogKey(ref.url)}-${e.sha256.slice(0, 12)}`;
     const file = `${stem}.${e.kind}`;
     await fsp.mkdir(this.installedDir, { recursive: true });
     const rec: InstalledRecord = {
@@ -502,9 +591,12 @@ export class CatalogService {
       if (previewBytes) {
         await atomicWrite(path.join(this.installedDir, pf), previewBytes);
         rec.previewFile = pf;
-      } else await fsp.rm(path.join(this.installedDir, pf), { force: true });
-      const all = (await this.readManifest()).filter((t) => t.id !== id);
-      await this.writeManifest([...all, rec]);
+      }
+      const before = await this.readManifest();
+      const old = before.find((t) => t.id === id);
+      await this.writeManifest([...before.filter((t) => t.id !== id), rec]);
+      // Manifest đã trỏ sang tệp mới → giờ mới xóa tệp cũ (nếu khác tên).
+      for (const f of [old?.file, old?.previewFile]) if (f && f !== rec.file && f !== rec.previewFile) await fsp.rm(this.inside(f), { force: true }).catch(() => undefined);
     });
     return rec;
   }
@@ -552,11 +644,14 @@ export class CatalogService {
   }
 
   async readInstalled(id: string): Promise<{ record: InstalledRecord; bytes: Uint8Array } | null> {
-    const rec = (await this.readManifest()).find((t) => t.id === id);
-    if (!rec) return null;
-    const bytes = new Uint8Array(await fsp.readFile(this.inside(rec.file)));
-    // Tệp trên đĩa bị sửa sau khi cài → không dùng.
-    if (sha256Hex(bytes) !== rec.sha256) throw new TakiError("INVALID_FILE", "templateHash");
-    return { record: rec, bytes };
+    // Đọc manifest + tệp dưới cùng khóa với cài/gỡ → luôn thấy trọn bản cũ hoặc trọn bản mới.
+    return withFileLock(this.manifestFile + "#rmw", async () => {
+      const rec = (await this.readManifest()).find((t) => t.id === id);
+      if (!rec) return null;
+      const bytes = new Uint8Array(await fsp.readFile(this.inside(rec.file)));
+      // Tệp trên đĩa bị sửa sau khi cài → không dùng.
+      if (sha256Hex(bytes) !== rec.sha256) throw new TakiError("INVALID_FILE", "templateHash");
+      return { record: rec, bytes };
+    });
   }
 }

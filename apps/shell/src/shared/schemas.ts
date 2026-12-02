@@ -78,7 +78,11 @@ export const SettingsPatchSchema = z
     autosaveRecoverySeconds: z.number().int().min(5).max(600),
     aiConfig: AiConfigSchema,
     /** COLLAB-01: tên hiển thị trong khóa sửa; rỗng = tên người dùng hệ điều hành. */
-    displayName: z.string().max(100),
+    // COLLAB-01: tên hiện cho người khác — bỏ ký tự điều khiển/định hướng (giả tên), gộp khoảng trắng.
+    displayName: z
+      .string()
+      .max(400)
+      .transform((v) => v.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100).trim()),
   })
   .partial()
   .strict();

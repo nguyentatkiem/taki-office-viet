@@ -17,6 +17,7 @@ const view = (over: Record<string, unknown> = {}) => ({
     { id: "cong-van", name: "Công văn", category: "Hành chính", kind: "docx", description: "", version: "1.1", size: 2048, hasPreview: false, installedId: "cong-van@0123456789ab", installedVersion: "1.0", updateAvailable: true },
     { id: "bang-luong", name: "Bảng lương", category: "Kế toán", kind: "xlsx", description: "", version: "2", size: 4096, hasPreview: false, updateAvailable: false },
   ],
+  skipped: [],
   ...over,
 });
 
@@ -119,5 +120,66 @@ describe("Kho mẫu · Trực tuyến", () => {
     expect(b.catalog.add).not.toHaveBeenCalled();
     await act(async () => [...document.querySelectorAll("button")].find((x) => x.textContent === "Tin khóa này và thêm")!.click());
     expect(b.catalog.add).toHaveBeenCalledWith("https://kho.vd.local/catalog.json", "k".repeat(43) + "=");
+  });
+
+  it("lý do bản đệm là HTTP 503 → câu tiếng Việt, không phải mã thô; mục sai cấu trúc được báo", async () => {
+    const b = bridge({ allowed: true, allowUserCatalogs: true, catalogs: [{ url: URL1, name: "Kho", source: "user", trusted: true }] }, view({ fromCache: true, offlineReason: "catalogHttp:503", skipped: [{ id: "hong", reason: "version: x" }] }));
+    await mount(b);
+    expect(host.textContent).toContain("Máy chủ danh mục trả lỗi HTTP 503");
+    expect(host.textContent).not.toContain("catalogHttp:503");
+    expect(host.textContent).toContain("Bỏ qua 1 mẫu sai cấu trúc");
+    expect(host.textContent).toContain("hong");
+  });
+
+  it("mặc định mở danh mục đã tin, không tự tải danh mục chưa tin đứng đầu danh sách", async () => {
+    const URL0 = "https://la.vd.local/catalog.json";
+    const b = bridge({ allowed: true, allowUserCatalogs: true, catalogs: [{ url: URL0, name: "Kho lạ", source: "user", trusted: false }, { url: URL1, name: "Kho tin", source: "user", trusted: true }] });
+    await mount(b);
+    expect(b.catalog.fetch).toHaveBeenCalledWith(URL1);
+    expect(b.catalog.fetch).not.toHaveBeenCalledWith(URL0);
+  });
+
+  it("khóa ký đổi so với khóa đã ghim → cảnh báo đỏ, phải tích xác nhận mới tin được", async () => {
+    const b = bridge({ allowed: true, allowUserCatalogs: true, catalogs: [] });
+    b.catalog.probe = vi.fn(async (u: string) => ({ ok: true, value: { url: u, name: "Kho", templates: 1, key: "k".repeat(43) + "=", fingerprint: "1111 2222", trustedByPolicy: false, previousFingerprint: "9999 8888" } }));
+    await mount(b);
+    await act(async () => btn("Thêm danh mục")!.click());
+    const input = host.querySelector<HTMLInputElement>("input[type=url]")!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "https://kho.vd.local/catalog.json");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => btn("Kiểm tra")!.click());
+    for (let i = 0; i < 3; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(document.body.textContent).toContain("Khóa ký đã thay đổi");
+    expect(document.body.textContent).toContain("9999 8888");
+    const trust = () => [...document.querySelectorAll("button")].find((x) => x.textContent === "Tin khóa mới") as HTMLButtonElement;
+    expect(trust().disabled).toBe(true);
+    await act(async () => document.querySelector<HTMLInputElement>(".ot-ack input")!.click());
+    expect(trust().disabled).toBe(false);
+    await act(async () => trust().click());
+    expect(b.catalog.add).toHaveBeenCalled();
+  });
+});
+
+describe("Kho mẫu · Có sẵn", () => {
+  it("mẫu cài từ trực tuyến có nút Gỡ ngay ở thẻ Có sẵn (không cần danh mục còn tồn tại)", async () => {
+    const b = bridge({ allowed: false, reason: "orgPolicy", allowUserCatalogs: false, catalogs: [] });
+    const list = [
+      { id: "bao-gia", version: "1", format: "docx", locale: "vi", category: "K", title: "Báo giá", description: "", file: "bao-gia.docx" },
+      { id: "cong-van@0123456789ab", version: "1.0", format: "docx", locale: "vi", category: "Hành chính", title: "Công văn", description: "", file: "x.docx", source: "online", catalogName: "Kho cũ" },
+    ];
+    (window as unknown as { taki: unknown }).taki = b;
+    const { LocalTemplates } = await import("../src/renderer/Home");
+    const onReload = vi.fn();
+    await act(async () => {
+      root.render(createElement(LocalTemplates, { list: list as never, filter: "all", setFilter: vi.fn(), onTemplate: vi.fn(), onReload }));
+    });
+    expect(btn("Gỡ mẫu Báo giá")).toBeUndefined();
+    await act(async () => btn("Gỡ mẫu Công văn")!.click());
+    for (let i = 0; i < 3; i++) await act(async () => new Promise((r) => setTimeout(r, 0)));
+    expect(b.catalog.uninstall).toHaveBeenCalledWith("cong-van@0123456789ab");
+    expect(onReload).toHaveBeenCalled();
   });
 });

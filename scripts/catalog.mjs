@@ -50,6 +50,28 @@ async function keygen(out, force) {
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 
+/** Mã mẫu hợp lệ của ứng dụng: a-z, 0-9, "-", ≤64 ký tự. */
+export function slugId(name) {
+  return (
+    name
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/g, "d")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 60) || "mau"
+  );
+}
+
+/** Thêm -2, -3… khi mã đã dùng (ví dụ "Báo giá.docx" và "bao-gia.xlsx"). */
+export function uniqueId(base, used) {
+  let id = base;
+  for (let i = 2; used.has(id); i++) id = `${base}-${i}`;
+  used.add(id);
+  return id;
+}
+
 async function build(dir) {
   if (!dir) die("thiếu thư mục");
   const file = path.join(dir, "catalog.json");
@@ -57,30 +79,41 @@ async function build(dir) {
   if (existsSync(file)) cat = JSON.parse((await fsp.readFile(file, "utf8")).replace(/^﻿/, ""));
   else {
     const filesDir = path.join(dir, "files");
-    const names = existsSync(filesDir) ? (await fsp.readdir(filesDir)).filter((n) => KINDS.has(path.extname(n).slice(1).toLowerCase())) : [];
+    const names = existsSync(filesDir) ? (await fsp.readdir(filesDir)).filter((n) => KINDS.has(path.extname(n).slice(1).toLowerCase())).sort() : [];
+    const used = new Set();
     cat = {
       schemaVersion: 1,
       name: "Danh mục mẫu",
       publisher: "",
       updated: new Date().toISOString().slice(0, 10),
       templates: names.map((n) => ({
-        id: path.basename(n, path.extname(n)).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 64) || "mau",
+        id: uniqueId(slugId(path.basename(n, path.extname(n))), used),
         version: "1.0.0",
         name: path.basename(n, path.extname(n)),
         category: "Khác",
         kind: path.extname(n).slice(1).toLowerCase(),
         description: "",
-        file: `files/${n}`,
+        // Mã hóa từng đoạn đường dẫn: "#", "?", "%", khoảng trắng… trong tên tệp không bị hiểu thành fragment/query.
+        file: `files/${encodeURIComponent(n)}`,
       })),
     };
   }
   if (cat.schemaVersion !== 1 || !Array.isArray(cat.templates)) die("catalog.json phải có schemaVersion 1 và mảng templates");
+  const seenIds = new Set();
   for (const t of cat.templates) {
+    if (seenIds.has(t.id)) die(`mã mẫu trùng: ${t.id} — ứng dụng sẽ từ chối cả danh mục`);
+    seenIds.add(t.id);
     if (!t.file || /^[a-z]+:/i.test(t.file)) {
       console.error(`Bỏ qua ${t.id}: file là URL tuyệt đối — tự điền sha256/size.`);
       continue;
     }
-    const p = path.resolve(dir, t.file);
+    let rel;
+    try {
+      rel = t.file.split("/").map((seg) => decodeURIComponent(seg)).join("/");
+    } catch {
+      die(`${t.id}: đường dẫn file mã hóa sai`);
+    }
+    const p = path.resolve(dir, rel);
     if (!p.startsWith(path.resolve(dir) + path.sep)) die(`${t.id}: tệp nằm ngoài thư mục danh mục`);
     const b = await fsp.readFile(p);
     if (b.byteLength > 20 * 1024 * 1024) die(`${t.id}: tệp quá 20 MB`);
@@ -114,13 +147,16 @@ async function verifyCmd(catFile, pub) {
   process.exit(ok ? 0 : 2);
 }
 
-const [cmd, a, b] = process.argv.slice(2);
-const force = process.argv.includes("--force");
-if (cmd === "keygen") await keygen(a, force);
-else if (cmd === "build") await build(a);
-else if (cmd === "sign") await signCmd(a, b);
-else if (cmd === "verify") await verifyCmd(a, b);
-else {
-  console.log("Cách dùng: node scripts/catalog.mjs keygen <tệp-khóa> | build <thư-mục> | sign <catalog.json> <tệp-khóa> | verify <catalog.json> <khóa-công-khai>");
-  process.exit(cmd ? 1 : 0);
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+if (isMain) {
+  const [cmd, a, b] = process.argv.slice(2);
+  const force = process.argv.includes("--force");
+  if (cmd === "keygen") await keygen(a, force);
+  else if (cmd === "build") await build(a);
+  else if (cmd === "sign") await signCmd(a, b);
+  else if (cmd === "verify") await verifyCmd(a, b);
+  else {
+    console.log("Cách dùng: node scripts/catalog.mjs keygen <tệp-khóa> | build <thư-mục> | sign <catalog.json> <tệp-khóa> | verify <catalog.json> <khóa-công-khai>");
+    process.exit(cmd ? 1 : 0);
+  }
 }

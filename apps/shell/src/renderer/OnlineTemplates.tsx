@@ -14,6 +14,9 @@ const CATALOG_ERR: Record<string, string> = {
   catalogInsecureHttp: "Danh mục phải dùng https:// (http chỉ dùng được trên máy này).",
   catalogRedirectInsecure: "Máy chủ chuyển hướng sang địa chỉ không an toàn — đã dừng.",
   catalogRedirects: "Máy chủ chuyển hướng quá nhiều lần.",
+  catalogRedirectPrivate: "Máy chủ chuyển hướng vào mạng nội bộ — đã dừng.",
+  catalogRefInsecure: "Danh mục https trỏ tới tệp qua http — không tải.",
+  catalogRefPrivate: "Danh mục trỏ tới địa chỉ trong mạng nội bộ — không tải.",
   catalogNetwork: "Không kết nối được tới máy chủ danh mục.",
   catalogTimeout: "Hết thời gian chờ máy chủ danh mục.",
   catalogTooLarge: "Danh mục vượt quá 1 MB.",
@@ -61,7 +64,8 @@ export function OnlineTemplates({ onChanged, onUse }: { onChanged: () => void; o
   const refreshState = useCallback(async () => {
     const s = await taki.catalog.state();
     setState(s);
-    setUrl((cur) => (s.catalogs.some((c) => c.url === cur) ? cur : (s.catalogs[0]?.url ?? "")));
+    // Mặc định chọn danh mục đã tin đầu tiên — không tự mở danh mục chưa tin (có thể do người khác cài qua đồng bộ).
+    setUrl((cur) => (s.catalogs.some((c) => c.url === cur) ? cur : ((s.catalogs.find((c) => c.trusted) ?? s.catalogs[0])?.url ?? "")));
     return s;
   }, []);
 
@@ -87,7 +91,7 @@ export function OnlineTemplates({ onChanged, onUse }: { onChanged: () => void; o
     setCat("all");
   }, []);
 
-  const currentTrusted = state?.catalogs.find((c) => c.url === url)?.trusted ?? true;
+  const currentTrusted = state?.catalogs.find((c) => c.url === url)?.trusted ?? false;
   useEffect(() => {
     void load(url, currentTrusted);
   }, [url, currentTrusted, load]);
@@ -214,7 +218,7 @@ export function OnlineTemplates({ onChanged, onUse }: { onChanged: () => void; o
       {error && <Banner kind="error">{error}</Banner>}
       {view?.fromCache && (
         <Banner kind="warning">
-          Không tải được bản mới ({CATALOG_ERR[view.offlineReason ?? ""] ?? view.offlineReason ?? "lỗi mạng"}). Đang dùng danh mục lưu lúc {fmtTime(view.fetchedAt)}.
+          Không tải được bản mới ({view.offlineReason ? catalogErrorText({ code: "PROCESS_FAILED", messageKey: "errors.PROCESS_FAILED", retryable: true, detail: view.offlineReason }) : "lỗi mạng"}). Đang dùng danh mục lưu lúc {fmtTime(view.fetchedAt)}.
         </Banner>
       )}
       {view && !loading && (
@@ -232,6 +236,12 @@ export function OnlineTemplates({ onChanged, onUse }: { onChanged: () => void; o
                 </button>
               ))}
             </div>
+          )}
+          {view.skipped.length > 0 && (
+            <Banner kind="warning">
+              Bỏ qua {view.skipped.length} mẫu sai cấu trúc trong danh mục: {view.skipped.slice(0, 5).map((x) => x.id ?? "(không mã)").join(", ")}
+              {view.skipped.length > 5 ? "…" : ""}
+            </Banner>
           )}
           {!list.length && <div className="hm-empty">Danh mục chưa có mẫu.</div>}
           <div className="hm-templates">
@@ -299,11 +309,14 @@ function AddCatalogDialog({ initialUrl, onClose, onAdded }: { initialUrl: string
   const [probe, setProbe] = useState<CatalogProbe | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Khóa đã đổi so với khóa đã ghim → phải tích xác nhận rõ ràng. */
+  const [ackChange, setAckChange] = useState(false);
 
   const check = async () => {
     setBusy(true);
     setError(null);
     setProbe(null);
+    setAckChange(false);
     const r = await taki.catalog.probe(input.trim());
     setBusy(false);
     if (r.ok) setProbe(r.value);
@@ -330,8 +343,8 @@ function AddCatalogDialog({ initialUrl, onClose, onAdded }: { initialUrl: string
         <>
           <Button onClick={onClose}>Hủy</Button>
           {probe ? (
-            <Button variant="primary" disabled={busy} onClick={() => void trust()}>
-              Tin khóa này và thêm
+            <Button variant="primary" disabled={busy || (!!probe.previousFingerprint && !ackChange)} onClick={() => void trust()}>
+              {probe.previousFingerprint ? "Tin khóa mới" : "Tin khóa này và thêm"}
             </Button>
           ) : (
             <Button variant="primary" disabled={busy || input.trim().length < 9} onClick={() => void check()}>
@@ -366,6 +379,14 @@ function AddCatalogDialog({ initialUrl, onClose, onAdded }: { initialUrl: string
           <p>
             Dấu vân tay khóa ký: <code className="ot-fp">{probe.fingerprint}</code>
           </p>
+          {probe.previousFingerprint && (
+            <Banner kind="error">
+              <strong>Khóa ký đã thay đổi.</strong> Máy này đang tin khóa <code className="ot-fp">{probe.previousFingerprint}</code> cho danh mục này. Khóa đổi có thể do nhà phát hành thay khóa — hoặc danh mục đã bị kẻ khác thay thế. Chỉ tin khóa mới khi nhà phát hành xác nhận qua kênh khác.
+              <label className="ot-ack">
+                <input type="checkbox" checked={ackChange} onChange={(e) => setAckChange(e.target.checked)} /> Tôi đã xác nhận với nhà phát hành rằng khóa đã thay đổi
+              </label>
+            </Banner>
+          )}
           {probe.trustedByPolicy ? (
             <Banner kind="info">Khóa này do tổ chức của bạn cấp — đã được tin.</Banner>
           ) : (

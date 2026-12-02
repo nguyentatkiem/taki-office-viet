@@ -51,7 +51,8 @@ export function ProfileTool({ host, active, args }: ToolProps) {
   const orgList = useMemo(() => orgCompanyProfiles(org), [org]);
   const locked = profilesLocked(org);
   const all = useMemo(() => [...orgList, ...store.profiles], [orgList, store.profiles]);
-  const defaultId = store.defaultId ?? orgList[0]?.id ?? null;
+  // defaultId có thể trỏ tới hồ sơ chưa đồng bộ về (SYNC-01) → rơi về hồ sơ đầu tiên hiện có.
+  const defaultId = (store.defaultId && all.some((p) => p.id === store.defaultId) ? store.defaultId : null) ?? orgList[0]?.id ?? null;
 
   // SYNC-01: hồ sơ vừa nhận từ máy khác → nạp lại (tránh lần lưu sau ghi đè bằng danh sách cũ).
   useEffect(

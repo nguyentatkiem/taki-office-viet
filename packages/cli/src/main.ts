@@ -49,7 +49,7 @@ Cách dùng: taki-office <lệnh> [tham số] [--tùy-chọn]
   templates list                     Danh sách mẫu local
   templates create <id> <ra>         Tạo tài liệu từ mẫu (bản sao)
   capabilities                       Năng lực của bản build
-  policy check <tệp>                 Kiểm tra tệp chính sách tổ chức (ORG-01) trước khi triển khai
+  policy check <tệp> [--allow-warnings]  Kiểm tra tệp chính sách tổ chức (ORG-01); cảnh báo cũng là lỗi trừ khi có --allow-warnings
   policy show [--file TỆP]           Chính sách đang hiệu lực trên máy này
   mcp [--root THƯ_MỤC]... [--read-only]
                                      Chạy máy chủ MCP stdio (Claude Code/Codex)
@@ -156,9 +156,9 @@ export async function main(argv: string[]): Promise<number> {
       case "policy": {
         if (args[0] === "check") {
           need(2);
-          const r = await checkPolicyFile(args[1]);
+          const r = await checkPolicyFile(args[1], { allowWarnings: !!flags["allow-warnings"] });
           out(r);
-          // Tệp có lỗi → mã 3 (tệp không hợp lệ) để script triển khai dừng lại.
+          // Tệp có lỗi hoặc cảnh báo → mã 3 (tệp không hợp lệ) để script triển khai dừng lại.
           return r.ok ? EXIT.ok : EXIT.invalid;
         }
         if (args[0] === "show") {

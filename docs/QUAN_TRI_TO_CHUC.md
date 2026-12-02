@@ -8,7 +8,7 @@ Tệp ví dụ đầy đủ (tổ chức hư cấu): [`taki/policy.example.json`
 
 | Hệ điều hành | Đường dẫn | Ai ghi được |
 | --- | --- | --- |
-| Windows | `%ProgramData%\TAKI Office\policy.json` (thường là `C:\ProgramData\TAKI Office\policy.json`) | Administrators |
+| Windows | `C:\ProgramData\TAKI Office\policy.json` (cố định — xem lưu ý dưới) | Administrators |
 | macOS | `/Library/Application Support/TAKI Office/policy.json` | root/admin |
 | Linux | `/etc/taki-office/policy.json` | root |
 
@@ -16,6 +16,9 @@ Tệp ví dụ đầy đủ (tổ chức hư cấu): [`taki/policy.example.json`
 - Không có tệp: ứng dụng chạy như bình thường, mọi cài đặt do người dùng quyết định.
 - Biến môi trường `TAKI_POLICY_FILE` chỉ có tác dụng ở bản phát triển (chưa đóng gói). Bản cài đặt luôn đọc đúng vị trí hệ thống ở trên.
 - Hãy đặt quyền để người dùng **chỉ đọc** được tệp. Nếu người dùng ghi được tệp, họ tự nới được quyền.
+- **Windows:** bản cài đặt luôn đọc `C:\ProgramData\TAKI Office\policy.json` và **không** dùng biến `%ProgramData%`, vì người dùng tự đặt được biến này (`set ProgramData=%TEMP%`) để gỡ chính sách. Máy cài Windows trên ổ khác `C:` vẫn phải đặt tệp ở đúng đường dẫn này.
+- **Windows — tạo thư mục trước và đặt quyền:** mặc định, Users được tạo thư mục con trong `C:\ProgramData` và trở thành chủ sở hữu (CREATOR OWNER) của thư mục đó. Người dùng tạo sẵn `TAKI Office\` trước khi IT triển khai sẽ thay hoặc xóa được `policy.json` về sau. Vì vậy script triển khai phải **tạo thư mục, gỡ kế thừa và đặt lại chủ sở hữu/quyền** (xem mục 4), kể cả khi thư mục đã có sẵn.
+- Tệp có thể lưu UTF-8 (có hoặc không BOM) hoặc UTF-16 có BOM (mặc định của `Out-File`/`>` trong Windows PowerShell 5.1).
 
 ## 2. Quy tắc đọc tệp — “hỏng thì đóng”
 
@@ -23,9 +26,11 @@ Tệp ví dụ đầy đủ (tổ chức hư cấu): [`taki/policy.example.json`
 | --- | --- |
 | JSON hỏng, không đọc được, không phải đối tượng, hoặc lớn hơn 256 KB | Mọi mục có thể nới quyền bị đặt ở **mức hạn chế nhất** (bảng dưới). Lỗi hiện trong Cài đặt → Tổ chức |
 | Một mục sai kiểu (ví dụ `"ai": { "enabled": "không" }`) | Chỉ mục đó bị đặt ở mức hạn chế nhất; các mục khác vẫn áp dụng |
-| Khóa không biết (ví dụ do tệp viết cho bản mới hơn) | Bỏ qua và báo cảnh báo |
+| Mục cấp ngoài không biết (ví dụ `"AI"` thay vì `"ai"`, hoặc mục của bản mới hơn) | Bỏ qua và báo **cảnh báo**; `policy check` coi là thất bại (mục 5) |
+| Khóa không biết **bên trong** một mục (ví dụ `"ai": { "enable": false }` gõ nhầm `enabled`) | Mục đó bị coi là hỏng → đặt ở **mức hạn chế nhất**, lỗi nêu tên khóa. Gõ nhầm tên khóa hạn chế mà chỉ bỏ qua thì chính sách âm thầm mất tác dụng |
 | `schemaVersion` lớn hơn bản ứng dụng | Cảnh báo; vẫn áp dụng các mục đã biết |
-| `features` sai kiểu | Không tắt được năng lực nào — báo lỗi để IT sửa |
+| Phần tử sai trong `features.disabled` (ví dụ `5`, `"khong-hop-le"`) | Chỉ bỏ phần tử đó (báo lỗi); các ID hợp lệ khác vẫn bị tắt. ID viết thường (`"vn-06"`) được chuẩn hóa thành chữ hoa. ID không có trong bản này chỉ báo cảnh báo |
+| `features` sai cấu trúc hoàn toàn (không phải đối tượng, `disabled` không phải mảng) | Không tắt được năng lực nào — báo lỗi để IT sửa |
 
 Mức hạn chế nhất khi một mục hỏng:
 
@@ -60,10 +65,10 @@ Số nguyên, hiện là `1`.
 | --- | --- | --- | --- |
 | `enabled` | true/false | không giới hạn | `false`: tắt hẳn Trợ lý AI. Không gửi được gì, không lưu khóa API mới (xóa khóa cũ vẫn được), nút AI trong trình biên tập tắt kèm lý do |
 | `allowedProviders` | mảng `"ollama"`, `"openai-compatible"`, `"anthropic"` | mọi nhà cung cấp | Chỉ cho phép các nhà cung cấp này |
-| `allowedOrigins` | mảng origin `scheme://host[:port]` | mọi máy chủ | Chỉ gửi tới đúng các origin này. Không ghi đường dẫn (`/v1`) và không ghi tên đăng nhập |
+| `allowedOrigins` | mảng origin `scheme://host[:port]` | mọi máy chủ | Chỉ gửi tới đúng các origin này (khớp chính xác: `http://localhost:11434` khác `http://127.0.0.1:11434`). Không ghi đường dẫn (`/v1`) và không ghi tên đăng nhập. Mảng rỗng `[]` **chặn mọi** máy chủ |
 | `allowCloud` | true/false | `true` | `false`: chỉ cho phép máy chủ trên chính máy này (localhost, 127.0.0.1, ::1) |
 
-Các khóa này được kiểm tra ở tiến trình chính của ứng dụng mỗi lần gửi, kiểm tra kết nối, tải danh sách mô hình, lưu khóa API và lưu cài đặt AI. Giao diện chỉ phản ánh lại kết quả. Tắt năng lực `AG-04` hoặc `AG-05` trong `features.disabled` có tác dụng như `enabled: false`.
+Ứng dụng **không theo chuyển hướng HTTP** khi gọi AI: máy chủ trả 3xx thì yêu cầu bị dừng (lỗi “chuyển hướng”), để nội dung và khóa API không tới origin khác origin đã được cho phép. Các khóa này được kiểm tra ở tiến trình chính của ứng dụng mỗi lần gửi, kiểm tra kết nối, tải danh sách mô hình, lưu khóa API và lưu cài đặt AI. Giao diện chỉ phản ánh lại kết quả. Tắt năng lực `AG-04` hoặc `AG-05` trong `features.disabled` có tác dụng như `enabled: false`.
 
 ### `templates` — kho mẫu trực tuyến (TPL-01)
 
@@ -72,14 +77,14 @@ Các khóa này được kiểm tra ở tiến trình chính của ứng dụng 
 | `allowOnline` | true/false | `false`: tắt thẻ Trực tuyến của Kho mẫu |
 | `catalogs` | mảng `{ "name", "url" }` | Danh mục do tổ chức chỉ định (thay danh sách mặc định) |
 | `allowUserCatalogs` | true/false | `false`: người dùng không tự thêm được danh mục |
-| `trustedKeys` | mảng khóa công khai Ed25519, base64 (32 byte) | Khóa được tin để ký danh mục. Tạo bằng `node scripts/catalog.mjs keygen` |
+| `trustedKeys` | mảng khóa công khai Ed25519, base64 (32 byte) | Khóa ký các danh mục trong `catalogs`. Danh mục người dùng tự thêm vẫn phải xác nhận trên từng máy. Tạo bằng `node scripts/catalog.mjs keygen` |
 
 ### `sync` — đồng bộ qua thư mục (SYNC-01)
 
 | Khóa | Kiểu | Ý nghĩa |
 | --- | --- | --- |
 | `enabled` | true/false | `false`: tắt đồng bộ |
-| `folder` | chuỗi | Thư mục đồng bộ bắt buộc. Có thể dùng `%USERNAME%`, `%HOME%` hoặc `~` ở đầu. Ví dụ `%HOME%/OneDrive - Ví Dụ/TAKI` |
+| `folder` | chuỗi | Thư mục đồng bộ bắt buộc. Có thể dùng `%USERNAME%`, `%HOME%` hoặc `~` ở đầu. Ví dụ `%HOME%/OneDrive - Ví Dụ/TAKI` (xem “Biến trong đường dẫn” dưới) |
 | `allowUserFolder` | true/false | `false`: người dùng không chọn được thư mục khác |
 
 ### `collab` — cộng tác trên thư mục dùng chung (COLLAB-01)
@@ -107,6 +112,10 @@ Các khóa dưới đây được ép giá trị. Người dùng thấy biểu t
 | `outputFolder` | chuỗi (có thể dùng `%USERNAME%`, `%HOME%`, `~`) | Thư mục xuất mặc định |
 | `locale` | `"vi"` hoặc `"en"` | Ngôn ngữ giao diện |
 
+**Biến trong đường dẫn** (`sync.folder`, `settings.outputFolder`): `%USERNAME%` và `%HOME%`/`~` lấy từ tài khoản hệ điều hành đang đăng nhập, **không** từ biến môi trường `USERNAME`/`HOME`/`USERPROFILE` (người dùng tự đặt được). Tên người dùng chứa `\`, `/`, `:` hoặc `..`, hay đường dẫn kết quả chứa đoạn `..`, bị từ chối: thư mục đồng bộ khi đó bị tắt, thư mục xuất về mặc định — không rơi về thư mục người dùng tự chọn.
+
+Khi hồ sơ bị khóa (`profile.locked`) hoặc `VN-04` bị tắt, đồng bộ (SYNC-01) **bỏ hẳn** hồ sơ doanh nghiệp: không nhận hồ sơ từ thư mục đồng bộ, không xóa hồ sơ theo máy khác.
+
 ### `features.disabled` — tắt năng lực
 
 Mảng ID năng lực, ví dụ `["VN-06", "PDF-05"]`. Danh sách ID và tên xem bằng lệnh `taki-office capabilities` hoặc trong Cài đặt → Năng lực bản build. Năng lực bị tắt vẫn hiện nút, nhưng nút bị tắt kèm lý do “Tổ chức của bạn đã tắt chức năng này.”. Hiện ứng dụng áp dụng việc tắt cho:
@@ -116,6 +125,19 @@ Mảng ID năng lực, ví dụ `["VN-06", "PDF-05"]`. Danh sách ID và tên xe
 - Word: `DOC-07` (So sánh), `DOC-08` (Mục lục, trộn thư), `VN-08` (Chính tả);
 - Excel: `XLS-07` (Biểu đồ);
 - PDF: `PDF-05` (OCR, chuyển sang Word), `PDF-06` (Che dữ liệu, chữ ký ảnh).
+
+Các ID sau được chặn cả ở **tiến trình chính** (gọi thẳng IPC từ giao diện cũng bị từ chối), không chỉ tắt nút:
+
+| ID | Chặn ở tiến trình chính |
+| --- | --- |
+| `AG-04`, `AG-05` | Gửi AI, thử kết nối, tải mô hình, lưu khóa, bật AI trong cài đặt |
+| `AG-03` | Đăng ký MCP với Claude Code/Codex |
+| `TPL-01` | Tải, xem trước, cài danh mục mẫu trực tuyến |
+| `SYNC-01` | Mọi thao tác đồng bộ |
+| `COLLAB-01` | Không đọc, không ghi tệp khóa cộng tác (như `collab.enabled: false`) |
+| `VN-04`, `VN-06` | Ghi dữ liệu của công cụ (hồ sơ doanh nghiệp, ánh xạ đối soát) |
+
+Các ID còn lại (chức năng trong từng trình biên tập) chỉ tắt ở giao diện.
 
 ### `integrations`
 
@@ -135,17 +157,19 @@ Luôn kiểm tra tệp trước khi phát hành (xem mục 5).
    - **Action:** Replace.
    - **Source:** `\\fileserver\deploy\taki\policy.json`.
    - **Destination:** `%ProgramDataDir%\TAKI Office\policy.json`.
-4. GPO áp theo máy, tệp do SYSTEM ghi. Kiểm tra quyền NTFS của `C:\ProgramData\TAKI Office`: Users chỉ có quyền Read.
+4. GPO áp theo máy, tệp do SYSTEM ghi. Đặt quyền NTFS cho `C:\ProgramData\TAKI Office` bằng GPO (**Computer Configuration → Policies → Windows Settings → Security Settings → File System**): chủ sở hữu Administrators, Users chỉ Read & Execute, thay quyền trên mọi đối tượng con — để thư mục người dùng tạo sẵn cũng bị đặt lại (xem mục 1).
 
 ### Windows — Microsoft Intune
 
 Dùng một script PowerShell (Devices → Scripts, chạy với quyền SYSTEM) hoặc gói Win32 để chép tệp:
 
 ```powershell
-$dir = Join-Path $env:ProgramData "TAKI Office"
+$dir = "C:\ProgramData\TAKI Office"   # đường dẫn cố định, không dùng $env:ProgramData
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
+# Thư mục có thể do người dùng tạo sẵn: lấy lại chủ sở hữu và đặt lại quyền trước khi chép tệp.
+icacls $dir /setowner "*S-1-5-32-544" /T /C | Out-Null
+icacls $dir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /T /C | Out-Null
 Copy-Item -Force ".\policy.json" (Join-Path $dir "policy.json")
-icacls $dir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "Users:(OI)(CI)RX" | Out-Null
 ```
 
 ### macOS — MDM hoặc gói .pkg
@@ -178,11 +202,11 @@ taki-office policy check policy.json
 
 Lệnh in JSON gồm:
 
-- `ok`: true nếu không có lỗi;
+- `ok`: true nếu không có lỗi **và** không có cảnh báo (mục lạ, ID năng lực không có trong bản này). Thêm `--allow-warnings` nếu cố ý triển khai chính sách viết cho bản mới hơn;
 - `errors` và `warnings`;
 - `effective`: chính sách mà ứng dụng sẽ thực sự áp dụng, đã tính phần đóng cho mục hỏng.
 
-Mã thoát là `0` khi hợp lệ và `3` khi có lỗi, nên script triển khai có thể dừng lại khi tệp sai.
+Mã thoát là `0` khi hợp lệ và `3` khi có lỗi hoặc cảnh báo, nên script triển khai có thể dừng lại khi tệp sai.
 
 **Trên máy người dùng sau khi triển khai:**
 
@@ -206,6 +230,8 @@ ELECTRON_RUN_AS_NODE=1 "<đường dẫn ứng dụng>" "<thư mục cài đặt
 ## 6. Giới hạn hiện tại
 
 - Chính sách chỉ đọc lúc khởi động. Không có cơ chế đẩy thay đổi khi ứng dụng đang chạy.
+- **Dữ liệu người dùng không phải ranh giới bảo mật.** Các tệp trong thư mục dữ liệu ứng dụng của người dùng (ví dụ `kv/profiles.json`) do chính người dùng sở hữu; họ sửa trực tiếp được bằng trình soạn thảo khác. Chính sách chặn các đường sửa **trong ứng dụng** (giao diện, IPC, đồng bộ), không chặn được người dùng sửa tệp của chính họ. Chính sách là công cụ quản trị cấu hình, không thay cho phân quyền của hệ điều hành.
+- **Electron fuses** của bản cài đặt: tắt `NODE_OPTIONS` và tham số `--inspect`, chỉ nạp ứng dụng từ `app.asar` — để không chèn được mã vào tiến trình đang áp chính sách. `RunAsNode` **vẫn bật** vì CLI/MCP đi kèm chạy bằng `ELECTRON_RUN_AS_NODE=1`; chế độ này chạy một tiến trình Node riêng với quyền của người dùng, không chạm được vào ứng dụng đang chạy. Chưa bật kiểm tra toàn vẹn `app.asar`.
 - CLI và máy chủ MCP **chưa** áp `features.disabled` cho các lệnh của chúng. Lệnh `capabilities` vẫn liệt kê trạng thái của bản build.
 - Chưa có nhật ký kiểm toán tập trung, và chưa phân quyền theo từng người dùng. Các chức năng này cần máy chủ, nằm ngoài phạm vi P2 hiện tại.
 - Chưa kiểm thử trên máy Windows hoặc macOS được quản lý thật. Đường dẫn và quyền ở trên lấy theo tài liệu của từng hệ điều hành.

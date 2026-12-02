@@ -8,7 +8,7 @@ import { toast } from "./toasts";
 export const SYNC_NS_LABEL: Record<string, string> = {
   profiles: "Hồ sơ doanh nghiệp",
   "recon.mappings": "Ánh xạ cột đối soát",
-  "template-catalogs": "Danh mục mẫu trực tuyến và khóa đã tin",
+  "template-catalogs": "Danh sách danh mục mẫu trực tuyến (không gồm khóa đã tin)",
   settings: "Cài đặt giao diện (chủ đề, ngôn ngữ, chu kỳ bản nháp, mở lại phiên)",
 };
 

@@ -22,7 +22,8 @@
     "dist:linux": "npm run build:all && electron-builder --config apps/shell/electron-builder.cjs --linux",
     "dist:mac": "npm run build:all && electron-builder --config apps/shell/electron-builder.cjs --mac",
     "dist:win": "npm run build:all && electron-builder --config apps/shell/electron-builder.cjs --win",
-    "docs:screenshots": "node tests/e2e/screenshots.mjs"
+    "docs:screenshots": "node tests/e2e/screenshots.mjs",
+    "docs:screenshots:p2": "node tests/e2e/screenshots-p2.mjs"
   },
   "dependencies": {
     "@codemirror/lang-html": "6.4.9",

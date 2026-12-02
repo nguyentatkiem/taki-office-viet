@@ -275,6 +275,18 @@
 .ab-hero strong { font-size: 20px; }
 .ab-hero p { margin: 2px 0 0; color: var(--text-2); }
 
+/* Thanh lệnh co dần thay vì hiện thanh cuộn ngang: bỏ phím tắt, rồi bỏ nhãn chữ (tooltip vẫn còn). */
+@media (max-width: 1420px) {
+  .cb-kbd { display: none; }
+  .cb-search { min-width: 200px; }
+}
+@media (max-width: 1220px) {
+  .cb-btn span { display: none; }
+  .cb-btn { padding: 0 8px; }
+}
+.cb { scrollbar-width: none; }
+.cb::-webkit-scrollbar { display: none; }
+
 @media (max-width: 900px) {
   .hm-side { width: 64px; padding: 10px 6px; }
   .hm-nav span, .hm-side-title { display: none; }

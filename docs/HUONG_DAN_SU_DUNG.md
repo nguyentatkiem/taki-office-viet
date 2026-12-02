@@ -1,6 +1,6 @@
 # Hướng dẫn sử dụng TAKI Office Việt
 
-Phiên bản 0.3.0 (P0 + P1 + P2) · Ảnh chụp lấy trực tiếp từ ứng dụng thật bằng `tests/e2e/screenshots.mjs`; mọi dữ liệu trong ảnh là dữ liệu hư cấu.
+Phiên bản 0.3.0 (P0 + P1 + P2) · Ảnh chụp lấy trực tiếp từ ứng dụng thật bằng `tests/e2e/screenshots.mjs` và `tests/e2e/screenshots-p2.mjs`; mọi dữ liệu trong ảnh là dữ liệu hư cấu.
 
 TAKI Office Việt là bộ văn phòng **miễn phí, chạy hoàn toàn trên máy bạn, mặc định tiếng Việt**. Một cửa sổ có sáu trình biên tập: **Văn bản (DOCX), Bảng tính (XLSX/CSV), Trình chiếu (PPTX), PDF, Trang web (HTML) và Markdown**. Ứng dụng không cần đăng nhập, không gửi tài liệu lên mạng và vẫn dùng được khi mất kết nối.
 
@@ -23,7 +23,8 @@ TAKI Office Việt là bộ văn phòng **miễn phí, chạy hoàn toàn trên 
 13. [Cài đặt, chế độ tối và phím tắt](#13-cài-đặt-chế-độ-tối-và-phím-tắt)
 14. [Dùng với Claude Code / Codex (MCP) và dòng lệnh (CLI)](#14-dùng-với-claude-code--codex-mcp-và-dòng-lệnh-cli)
 15. [Tính năng nâng cao và giới hạn hiện tại](#15-tính-năng-nâng-cao-và-giới-hạn-hiện-tại)
-16. [Hỏi đáp và xử lý sự cố](#16-hỏi-đáp-và-xử-lý-sự-cố)
+16. [Dùng trong công ty: chính sách, kho mẫu, đồng bộ, cộng tác (P2)](#16-dùng-trong-công-ty-chính-sách-kho-mẫu-đồng-bộ-cộng-tác-p2)
+17. [Hỏi đáp và xử lý sự cố](#17-hỏi-đáp-và-xử-lý-sự-cố)
 
 ---
 
@@ -136,11 +137,18 @@ Bản P0 có ba mẫu: **Báo giá** (DOCX, có bảng tính tiền và thuế G
 Kho mẫu có hai thẻ: **Có sẵn** (mẫu trong bản cài và mẫu bạn đã cài thêm) và **Trực tuyến** (mẫu từ danh mục do đơn vị của bạn hoặc nhà phát hành tin cậy công bố). TAKI không có máy chủ mẫu riêng — danh mục là tệp tĩnh đặt trên GitHub Pages, web nội bộ…
 
 1. **Trực tuyến → Thêm danh mục**, dán địa chỉ `https://…/catalog.json`, bấm **Kiểm tra**.
-2. Ứng dụng hiện tên danh mục và **dấu vân tay khóa ký** (8 nhóm 4 ký tự). Đối chiếu với nhà phát hành qua kênh khác (email nội bộ, điện thoại) rồi bấm **Tin khóa này và thêm**. Từ đó mọi bản cập nhật của danh mục phải ký bằng đúng khóa này.
-3. Bấm **Cài** trên thẻ mẫu. Trước khi cài, ứng dụng kiểm: chữ ký danh mục → kích thước và mã SHA-256 của tệp → tệp đúng định dạng DOCX/XLSX/PPTX, không phải zip bất thường, **không chứa macro**. Sai một bước là không cài và báo lý do.
-4. Mẫu đã cài hiện trong thẻ **Có sẵn** kèm tên danh mục; bấm **Sử dụng** như mẫu thường (mẫu có trường điền sẽ mở công cụ *Hồ sơ và điền mẫu*). Khi danh mục có phiên bản mới, thẻ mẫu hiện nút **Cập nhật**; **Gỡ** xóa mẫu khỏi máy.
+2. Ứng dụng hiện tên danh mục và **dấu vân tay khóa ký** (8 nhóm 4 ký tự). Đối chiếu với nhà phát hành qua kênh khác (email nội bộ, điện thoại) rồi bấm **Tin khóa này và thêm**. Từ đó mọi bản cập nhật của danh mục phải ký bằng đúng khóa này. Nếu về sau khóa ký bị thay, ứng dụng báo đỏ **“Khóa ký đã thay đổi”** và bắt bạn xác nhận lại.
 
-- Mất mạng: thẻ Trực tuyến dùng bản danh mục đã xác thực lần trước và ghi rõ thời điểm. Nếu máy chủ trả về danh mục **chữ ký không khớp**, ứng dụng báo lỗi và **không** dùng bản cũ.
+![Thêm danh mục mẫu: đối chiếu dấu vân tay khóa](images/102-kho-mau-them-danh-muc.png)
+
+*Ảnh chụp với máy chủ thử chạy trên chính máy (`http://127.0.0.1`). Danh mục thật luôn dùng `https://`.*
+3. Bấm **Cài** trên thẻ mẫu. Trước khi cài, ứng dụng kiểm: chữ ký danh mục → kích thước và mã SHA-256 của tệp → tệp đúng định dạng DOCX/XLSX/PPTX, không phải zip bất thường, **không chứa macro**. Sai một bước là không cài và báo lý do.
+4. Mẫu đã cài hiện trong thẻ **Có sẵn** kèm tên danh mục; bấm **Sử dụng** như mẫu thường (mẫu có trường điền sẽ mở công cụ *Hồ sơ và điền mẫu*). Khi danh mục có phiên bản mới, thẻ mẫu hiện nút **Cập nhật**. **Gỡ** xóa mẫu khỏi máy — nút này có cả ở thẻ *Trực tuyến* lẫn thẻ *Có sẵn*, nên vẫn gỡ được khi danh mục đã bị bỏ, mất mạng hay tổ chức tắt kho trực tuyến.
+
+![Thẻ Trực tuyến: lọc theo nhóm, ảnh xem trước, Cài / Sử dụng / Gỡ](images/103-kho-mau-truc-tuyen.png)
+
+- Mất mạng (hoặc máy chủ lỗi tạm thời 5xx/429): thẻ Trực tuyến dùng bản danh mục đã xác thực lần trước và ghi rõ thời điểm. Nếu máy chủ trả về danh mục **chữ ký không khớp**, hoặc báo danh mục **không còn** (404/410), ứng dụng báo lỗi và **không** dùng bản cũ.
+- Danh mục `https://` chỉ được trỏ tới tệp mẫu và ảnh `https://`, và không được trỏ vào máy trong mạng nội bộ (192.168.x.x, 10.x.x.x, `localhost`…).
 - Danh sách danh mục được đồng bộ giữa các máy (mục 13 · Đồng bộ), nhưng **khóa đã tin thì không**: trên máy khác, danh mục hiện “chưa tin cậy” cho tới khi bạn bấm **Xác nhận dấu vân tay**.
 - Tổ chức có thể tắt kho trực tuyến, chỉ định sẵn danh mục và khóa tin cậy (khi đó không cần bước 2), hoặc ẩn nút *Thêm danh mục* — xem `docs/QUAN_TRI_TO_CHUC.md`.
 
@@ -373,13 +381,23 @@ Khi nhiều người mở tài liệu trong cùng một thư mục dùng chung (
 
 - Khi bạn mở một tệp để sửa, ứng dụng ghi một tệp ẩn nhỏ `.~taki-lock.<tên tệp>.json` cạnh tài liệu, cập nhật mỗi phút và xóa khi bạn đóng tài liệu hoặc thoát. Nếu máy tắt đột ngột, khóa tự hết hiệu lực sau 5 phút (tổ chức có thể đổi).
 - Nếu người khác đang sửa tệp — bằng TAKI Office, **Microsoft Office** (tệp `~$…`) hoặc **LibreOffice** (tệp `.~lock.…#`) — ứng dụng báo *“Đang được **Tên** sửa từ HH:MM (máy …)”* và cho chọn:
+
+  ![Hộp thoại: tệp đang được người khác sửa](images/105-cong-tac-hop-thoai.png)
+
   - **Mở chỉ đọc**: xem, xuất, sao chép; bấm *Lưu* (Ctrl+S) sẽ mở *Lưu thành* để lưu sang tệp khác.
   - **Mở bản sao**: mở thành tài liệu chưa đặt tên, không đụng tới tệp gốc.
   - **Vẫn sửa**: cả hai cùng sửa. Khi người kia lưu trước, bạn sẽ được báo (kèm tên người vừa lưu) và lần *Lưu* tiếp theo của bạn đi qua hộp thoại **Xung đột khi lưu** — không ghi đè âm thầm. Lựa chọn này bị ẩn nếu tổ chức bắt buộc tôn trọng khóa.
-- Khi đang mở, thanh trạng thái hiện **“Tên đang sửa”** nếu có người khác giữ khóa tệp.
-- **Tên hiển thị** đặt trong *Cài đặt → Lưu và khôi phục → Tên hiển thị khi cộng tác* (để trống: dùng tên đăng nhập máy tính).
+- Khi đang mở, thanh trạng thái hiện **“Tên đang sửa”** nếu có người khác giữ khóa tệp. Với tài liệu mở chỉ đọc, dải thông báo phía trên giải thích lý do; khi người kia đóng tệp, dải này báo khóa đã được nhả để bạn mở lại và sửa.
+
+  ![Tài liệu mở chỉ đọc: dải thông báo, chip Chỉ xem và “Nguyễn Văn A đang sửa”](images/106-cong-tac-chi-doc.png)
+
+- *Lưu thành* hay *Lưu bản sao* vào **đúng tệp người khác đang giữ khóa** bị từ chối, để bạn không ghi đè lên bản họ đang sửa. *Mở bản sao* đề xuất tên mới dạng “Kế hoạch (bản sao).md”.
+- **Tên hiển thị** đặt trong *Cài đặt → Lưu và khôi phục → Tên hiển thị khi cộng tác* (để trống: dùng tên đăng nhập máy tính). Ký tự điều khiển và ký tự đảo chiều chữ bị loại bỏ để không ai giả được tên người khác.
+
+  ![Cài đặt tên hiển thị khi cộng tác](images/107-ten-hien-thi.png)
 - Thư mục chỉ đọc hoặc không ghi được khóa không cản bạn mở tệp. Khóa là **khóa mềm**: chương trình khác không biết quy ước này vẫn có thể ghi tệp — khi đó luồng *Tệp bị sửa bởi chương trình khác* ở trên vẫn bảo vệ bản của bạn.
-- Giới hạn: chưa sửa cùng lúc theo thời gian thực; ứng dụng đám mây có thể đồng bộ tệp khóa chậm vài giây đến vài phút, nên hai người mở gần như cùng lúc có thể chưa thấy khóa của nhau.
+- Đồng hồ các máy lệch nhau không làm khóa kẹt mãi hay bị chiếm nhầm: ứng dụng xét giờ sửa của chính tệp khóa trên ổ chung.
+- Giới hạn: chưa sửa cùng lúc theo thời gian thực; ứng dụng đám mây có thể đồng bộ tệp khóa chậm vài giây đến vài phút, nên hai người mở gần như cùng lúc có thể chưa thấy khóa của nhau. Tệp có tên quá dài (tên tệp khóa vượt 255 byte) mở được nhưng không có khóa.
 
 ---
 
@@ -392,10 +410,11 @@ Mở bằng nút **Cài đặt** (góc phải thanh lệnh) hoặc `Ctrl+,`.
 | Mục | Nội dung |
 | --- | --- |
 | **Giao diện và ngôn ngữ** | Chủ đề *Theo hệ thống / Sáng / Tối*; ngôn ngữ (Tiếng Việt mặc định, English một phần); ẩn/hiện thanh menu hệ thống. |
-| **Lưu và khôi phục** | Mở lại các tab của phiên trước; chu kỳ lưu bản nháp (10–120 giây); thư mục xuất mặc định; khôi phục cài đặt gốc (có xác nhận, không ảnh hưởng tài liệu). |
+| **Lưu và khôi phục** | Mở lại các tab của phiên trước; chu kỳ lưu bản nháp (10–120 giây); thư mục xuất mặc định; tên hiển thị khi cộng tác; khôi phục cài đặt gốc (có xác nhận, không ảnh hưởng tài liệu). |
 | **Phím tắt** | Bảng phím tắt đầy đủ. |
 | **Claude Code / Codex** | Xem mục 14. |
 | **Đồng bộ** | Đồng bộ hồ sơ doanh nghiệp, cấu hình và cài đặt giữa các máy qua thư mục đám mây/NAS — xem phần *Đồng bộ giữa các máy* bên dưới. |
+| **Tổ chức** | Chính sách do bộ phận IT cài (nếu có): tên công ty, liên hệ hỗ trợ, các hạn chế đang áp dụng — xem mục 16. |
 | **Năng lực bản build** | Trạng thái thật của từng chức năng theo đặc tả: *Đã kiểm thử*, *Có, cần kiểm thử*, *Không khả dụng trong build* kèm lý do. |
 | **Giới thiệu** | Phiên bản, hệ điều hành, thư mục dữ liệu, giấy phép, quyền riêng tư. |
 
@@ -409,11 +428,13 @@ Dùng khi bạn làm việc trên nhiều máy, ví dụ máy văn phòng và m�
 2. Trên máy thứ hai, chọn **đúng thư mục đó**. Dữ liệu đã có trong thư mục được nạp về máy này. Cài đặt còn để mặc định không ghi đè lên dữ liệu đã có.
 3. Từ đó ứng dụng tự đồng bộ khi bạn sửa hồ sơ hay cài đặt (sau 3 giây), 5 phút một lần, và mỗi khi khởi động. Muốn đồng bộ ngay, bấm **Đồng bộ ngay**.
 
+![Cài đặt → Đồng bộ: thư mục, lần đồng bộ cuối, các máy đã đồng bộ](images/104-dong-bo.png)
+
 | Được đồng bộ | Không bao giờ đồng bộ |
 | --- | --- |
 | Hồ sơ doanh nghiệp (kể cả logo dưới 1 MB) | Khóa API và cấu hình Trợ lý AI |
 | Ánh xạ cột đối soát đã xác nhận | Danh sách Gần đây, thư mục xuất (đường dẫn khác nhau giữa các máy) |
-| Danh mục mẫu trực tuyến và khóa đã tin | Bản nháp phục hồi, lịch sử phiên bản |
+| Danh sách danh mục mẫu trực tuyến (khóa đã tin thì **không**) | Bản nháp phục hồi, lịch sử phiên bản |
 | Chủ đề, ngôn ngữ, chu kỳ bản nháp, mở lại phiên | Nội dung tài liệu: hãy để tài liệu trong thư mục đám mây như bình thường |
 
 **Khi hai máy cùng sửa một mục** trước khi kịp đồng bộ, ví dụ cùng sửa một hồ sơ:
@@ -427,11 +448,13 @@ Dùng khi bạn làm việc trên nhiều máy, ví dụ máy văn phòng và m�
 - Các tệp như `p1 (1).json`, “…conflicted copy…” hay tệp chưa tải xong bị bỏ qua và được báo trong Cài đặt → Đồng bộ. Dữ liệu trên máy không bị ảnh hưởng.
 - Khi tệp tải xong, lượt đồng bộ sau sẽ nhận.
 
+**Thư mục bị thay:** nếu thư mục đồng bộ bị thay bằng một thư mục khác ở cùng đường dẫn (ví dụ sau khi liên kết lại OneDrive), ứng dụng nhận ra và đồng bộ lại như lần đầu thay vì ghi đè dữ liệu.
+
 **Mất kết nối:** nếu không truy cập được thư mục (rút ổ USB, mất mạng tới NAS), ứng dụng báo lỗi trong Cài đặt → Đồng bộ và tự thử lại. Mọi chức năng khác vẫn chạy bình thường.
 
 **Tắt đồng bộ:** bấm **Tắt đồng bộ**. Dữ liệu trên máy và trong thư mục giữ nguyên.
 
-Nếu tổ chức của bạn có chính sách, thư mục đồng bộ có thể do IT chỉ định, hiện biểu tượng khóa và dòng “Do tổ chức quản lý”, hoặc đồng bộ có thể bị tắt. Các cài đặt do tổ chức ép không được đồng bộ.
+Nếu tổ chức của bạn có chính sách, thư mục đồng bộ có thể do IT chỉ định, hiện biểu tượng khóa và dòng “Do tổ chức quản lý”, hoặc đồng bộ có thể bị tắt. Các cài đặt do tổ chức ép không được đồng bộ; khi tổ chức khóa hồ sơ doanh nghiệp, hồ sơ cũng không được đồng bộ.
 
 ### Chế độ tối
 
@@ -579,7 +602,7 @@ Các tính năng dưới đây thuộc nhóm nâng cao (P1). Trạng thái từn
 
 ### Giới hạn còn lại
 
-- **Word:** mở DOCX có sẵn rồi lưu đè có thể mất phông/cỡ/màu/khoảng cách gốc; chưa sửa header/footer; xóa nhiều đoạn khi đang theo dõi thay đổi chưa được ghi nhận; chính tả kiểm theo cấu trúc âm tiết, chưa có từ điển đầy đủ.
+- **Word:** mở DOCX có sẵn rồi lưu đè có thể mất phông/cỡ/màu/khoảng cách gốc; chưa sửa header/footer; khi đang theo dõi thay đổi, không nối được hai đoạn bằng Backspace/Delete (hãy tắt theo dõi hoặc dùng Chấp nhận); chính tả kiểm theo cấu trúc âm tiết, chưa có từ điển đầy đủ.
 - **Excel:** chưa có PivotTable; thanh dữ liệu và bộ biểu tượng chưa hiển thị; dán/kéo điền chưa kiểm xác thực dữ liệu.
 - **PowerPoint:** hoạt ảnh giữ nguyên nhưng chưa sửa/phát; chưa sửa ô bảng; chế độ người thuyết trình nằm trong cùng cửa sổ (chưa xuất màn hình thứ hai).
 - **PDF:** chưa sửa chữ/ảnh gốc trong PDF; chưa xuất PDF có thể tìm kiếm sau OCR; biểu mẫu chữ tiếng Việt chưa làm phẳng được; PDF có mật khẩu chỉ xem, chưa lưu lại kèm mật khẩu.
@@ -588,7 +611,52 @@ Các tính năng dưới đây thuộc nhóm nâng cao (P1). Trạng thái từn
 
 ---
 
-## 16. Hỏi đáp và xử lý sự cố
+## 16. Dùng trong công ty: chính sách, kho mẫu, đồng bộ, cộng tác (P2)
+
+Bốn chức năng dành cho công ty và nhóm làm việc. Tất cả **không cần máy chủ TAKI hay tài khoản**: chúng dựa trên thư mục đám mây/ổ mạng, một trang web tĩnh và tệp chính sách mà công ty đã có.
+
+| Chức năng | Dùng để | Xem |
+| --- | --- | --- |
+| **Chính sách tổ chức** | IT bật/tắt và giới hạn chức năng cho mọi máy trong công ty | Mục này, bên dưới |
+| **Kho mẫu trực tuyến** | Phát mẫu chuẩn của công ty tới mọi người, có chữ ký số | [Mục 4](#kho-mẫu-trực-tuyến-p2--tpl-01) |
+| **Đồng bộ giữa các máy** | Hồ sơ doanh nghiệp, ánh xạ đối soát, cài đặt giống nhau ở mọi máy | [Mục 13](#đồng-bộ-giữa-các-máy-p2--sync-01) |
+| **Cộng tác trên thư mục chung** | Biết ai đang sửa tệp, tránh ghi đè lên nhau | [Mục 12](#cộng-tác-trên-thư-mục-dùng-chung-p2--collab-01) |
+
+### Chính sách tổ chức (P2 · ORG-01)
+
+Nếu bộ phận IT cài tệp chính sách lên máy, mục **Cài đặt → Tổ chức** hiện tên công ty, liên hệ hỗ trợ, các hạn chế đang áp dụng và vị trí tệp chính sách. Máy không có chính sách thì mục này chỉ giải thích IT cài chính sách ở đâu, và mọi thứ theo cài đặt của bạn.
+
+![Cài đặt → Tổ chức](images/100-to-chuc.png)
+
+Những gì chính sách có thể làm:
+
+- **Tắt hoặc giới hạn Trợ lý AI:** chỉ cho một số nhà cung cấp hoặc máy chủ, hoặc chỉ cho AI chạy trên máy.
+- **Ép một số cài đặt:** chu kỳ lưu bản nháp, thư mục xuất, ngôn ngữ.
+- **Tắt từng chức năng**, ví dụ đối soát hay OCR. Nút vẫn hiện nhưng bị tắt, kèm lý do *“Tổ chức của bạn đã tắt chức năng này.”*
+- **Cấp hồ sơ doanh nghiệp chung** (chỉ đọc, đánh dấu “của tổ chức”) và có thể khóa không cho tạo hồ sơ riêng.
+- Chỉ định kho mẫu trực tuyến, thư mục đồng bộ, quy tắc khóa cộng tác; cấm đăng ký MCP với Claude Code/Codex.
+
+Cài đặt nào do tổ chức quản lý thì hiện biểu tượng khóa và dòng **“Do tổ chức quản lý”**, bạn không đổi được:
+
+![Trợ lý AI bị tổ chức tắt](images/101-to-chuc-khoa-ai.png)
+
+Lưu ý:
+
+- Chính sách được đọc **lúc khởi động**. Khi IT đổi chính sách, hãy đóng hẳn rồi mở lại ứng dụng.
+- Nếu tệp chính sách bị hỏng hoặc gõ sai, ứng dụng **không bỏ qua** mà áp mức hạn chế nhất cho phần bị lỗi (ví dụ tắt AI), và hiện lỗi màu đỏ trong Cài đặt → Tổ chức. Hãy báo cho IT.
+- Chính sách được kiểm ở tiến trình chính của ứng dụng, không chỉ ẩn nút trên giao diện.
+- Tài liệu cho IT (vị trí tệp, từng khóa, cách triển khai bằng GPO/Intune/MDM, lệnh `taki-office policy check`): [`docs/QUAN_TRI_TO_CHUC.md`](QUAN_TRI_TO_CHUC.md). Đặc tả kỹ thuật: [`docs/P2_DAC_TA.md`](P2_DAC_TA.md).
+
+### Giới hạn của P2
+
+- Chưa thử với OneDrive, Google Drive, Dropbox thật, và chưa thử trên Windows/macOS.
+- Chưa sửa cùng lúc theo thời gian thực. Khóa sửa là khóa mềm.
+- Tải danh mục mẫu chưa đi qua proxy của công ty.
+- Từ điển chính tả riêng chưa được đồng bộ. Máy offline quá 90 ngày có thể làm một mục đã xóa xuất hiện lại.
+
+---
+
+## 17. Hỏi đáp và xử lý sự cố
 
 **Tôi có cần Internet hay tài khoản không?** Không. Mọi thứ chạy trên máy; ứng dụng không gửi tài liệu hay thống kê sử dụng ra ngoài.
 
@@ -601,6 +669,12 @@ Các tính năng dưới đây thuộc nhóm nâng cao (P1). Trạng thái từn
 **Chữ tiếng Việt bị lỗi dấu trong tệp CSV.** Ở bước 2 của trình nhập CSV, đổi *Bảng mã* sang Windows-1258 (tệp xuất từ phần mềm cũ) hoặc UTF-16.
 
 **Dữ liệu ứng dụng nằm ở đâu?** Xem *Cài đặt → Giới thiệu → Dữ liệu ứng dụng* (chứa cài đặt, danh sách gần đây, bản nháp phục hồi). Gỡ ứng dụng không xóa tài liệu của bạn.
+
+**Cài đặt có biểu tượng khóa “Do tổ chức quản lý”.** Công ty bạn đã cài chính sách. Xem *Cài đặt → Tổ chức* để biết liên hệ hỗ trợ; chỉ IT đổi được.
+
+**Kho mẫu báo “chưa tin cậy”.** Danh mục được đồng bộ từ máy khác, nhưng khóa ký chỉ được tin trên từng máy. Đối chiếu dấu vân tay với người phát hành rồi bấm **Xác nhận dấu vân tay**.
+
+**Mở tệp trên ổ chung luôn báo có người đang sửa, dù họ đã tắt máy.** Khóa tự hết hiệu lực sau 5 phút không được cập nhật (tổ chức có thể đổi). Nếu tệp được mở bằng Word/LibreOffice, tệp khóa `~$…` hoặc `.~lock.…#` của các chương trình đó có thể còn sót. Hãy hỏi người kia hoặc chọn **Mở bản sao**.
 
 **Báo lỗi hoặc góp ý?** Tạo *Issue* trên GitHub, kèm hệ điều hành, phiên bản (trong *Giới thiệu*), các bước tái hiện và — nếu được — tệp mẫu đã xóa dữ liệu nhạy cảm.
 
@@ -619,3 +693,15 @@ xvfb-run -a -s "-screen 0 1600x1000x24" npm run docs:screenshots
 ```
 
 Trên Windows/macOS bỏ `xvfb-run -a -s "-screen 0 1600x1000x24"`. Ảnh được ghi vào `docs/images/` (1440×900). Cần LibreOffice để tạo PDF mẫu có tiếng Việt.
+
+Ảnh phần P2 (`docs/images/100–107`) chụp bằng script riêng; script tự dựng danh mục mẫu ký bằng khóa sinh lúc chạy, hai “máy” đồng bộ và hai người cùng mở một tệp:
+
+```bash
+xvfb-run -a node tests/e2e/screenshots-p2.mjs
+```
+
+Trên Linux có quyền root, có thể chụp với tên máy và đường dẫn tự nhiên (script tạo rồi xóa `/etc/taki-office`, `/home/tranthib`, `/mnt/o-chung`):
+
+```bash
+sudo SHOT_NICE=1 unshare -u sh -c 'hostname MAY-KINHDOANH-02 && xvfb-run -a node tests/e2e/screenshots-p2.mjs'
+```

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /** Schema xác thực payload IPC trong Main (không tin renderer). */
 const format = z.enum(["docx", "xlsx", "pptx", "pdf", "html", "md", "csv", "tsv"]);
-const exportFormat = z.enum(["pdf", "html", "md", "docx", "csv", "xlsx", "png"]);
+const exportFormat = z.enum(["pdf", "html", "md", "docx", "csv", "xlsx", "png", "txt", "pptx", "tsv"]);
 const bytes = z.instanceof(Uint8Array);
 
 export const SaveRequestSchema = z.object({

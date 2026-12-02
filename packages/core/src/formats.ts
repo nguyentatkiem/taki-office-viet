@@ -38,7 +38,7 @@ export const NATIVE_SAVE: Record<EditorKind, DocFormat> = {
 };
 
 /** Đường xuất theo trình biên tập (P0). */
-export type ExportFormat = "pdf" | "html" | "md" | "docx" | "csv" | "xlsx" | "png";
+export type ExportFormat = "pdf" | "html" | "md" | "docx" | "csv" | "xlsx" | "png" | "txt";
 export const EXPORTS: Record<EditorKind, ExportFormat[]> = {
   docs: ["pdf", "html", "md"],
   sheets: ["csv", "pdf"],
@@ -58,6 +58,7 @@ export const MIME: Record<DocFormat | ExportFormat, string> = {
   csv: "text/csv",
   tsv: "text/tab-separated-values",
   png: "image/png",
+  txt: "text/plain",
 };
 
 export function formatFromName(name: string): DocFormat | null {

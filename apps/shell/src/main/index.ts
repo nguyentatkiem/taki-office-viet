@@ -37,6 +37,7 @@ const FILTER_NAMES: Record<string, string> = {
   csv: "CSV",
   tsv: "TSV",
   png: "Ảnh PNG",
+  txt: "Văn bản thuần",
 };
 
 const files = new FileService(
@@ -250,7 +251,7 @@ function registerIpc() {
   handle(IPC.closeDoc, (docId: unknown) => files.close(DocIdSchema.parse(docId)));
   handle(IPC.registerUntitled, (format: unknown, name: unknown) => {
     const f = String(format) as DocFormat;
-    if (!["docx", "xlsx", "pptx", "pdf", "html", "md"].includes(f)) throw new TakiError("FORMAT_UNSUPPORTED");
+    if (!["docx", "xlsx", "pptx", "pdf", "html", "md", "csv", "tsv"].includes(f)) throw new TakiError("FORMAT_UNSUPPORTED");
     return files.registerUntitled(f, String(name).slice(0, 200));
   });
 

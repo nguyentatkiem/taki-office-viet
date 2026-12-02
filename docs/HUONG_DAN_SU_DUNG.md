@@ -428,7 +428,7 @@ node taki/office.mjs cli info "Báo giá.docx"
 ```
 
 ```bash
-node taki/office.mjs cli read "Thu chi.xlsx" --sheet "Thu chi tháng 01"
+node taki/office.mjs cli read "Thu chi.xlsx" --sheet "Thu chi tháng"
 ```
 
 ```bash

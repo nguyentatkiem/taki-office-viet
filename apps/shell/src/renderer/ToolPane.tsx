@@ -19,7 +19,7 @@ class Boundary extends Component<{ children: ReactNode }, { error: Error | null 
   }
 }
 
-export function ToolPane({ toolId, host, active }: { toolId: string; host: ToolHost; active: boolean }) {
+export function ToolPane({ toolId, host, active, args }: { toolId: string; host: ToolHost; active: boolean; args?: Record<string, string> }) {
   const [mod, setMod] = useState<ToolModule | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
@@ -37,7 +37,7 @@ export function ToolPane({ toolId, host, active }: { toolId: string; host: ToolH
   return (
     <div className="sh-tool">
       <Boundary>
-        <mod.Component host={host} active={active} />
+        <mod.Component host={host} active={active} args={args} />
       </Boundary>
     </div>
   );

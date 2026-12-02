@@ -40,7 +40,7 @@ export function App() {
   const [jobs, setJobs] = useState<ExportJob[]>([]);
   const [palette, setPalette] = useState(false);
   const [historyFor, setHistoryFor] = useState<{ tabId: string; name: string; items: { id: string; time: number; size: number }[] } | null>(null);
-  const [toolTabs, setToolTabs] = useState<{ id: string; toolId: string; title: string; icon: string; status: string }[]>([]);
+  const [toolTabs, setToolTabs] = useState<{ id: string; toolId: string; title: string; icon: string; status: string; args?: Record<string, string> }[]>([]);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [recoveryList, setRecoveryList] = useState<RecoverySnapshotMeta[]>([]);
   const [conflict, setConflict] = useState<{ tabId: string; mode: SaveMode } | null>(null);
@@ -141,11 +141,12 @@ export function App() {
     [openDialog],
   );
 
-  const openTool = useCallback((toolId: string) => {
+  const openTool = useCallback((toolId: string, args?: Record<string, string>) => {
     const e = TOOLS.find((t) => t.id === toolId);
     if (!e) return;
     const id = `tool:${toolId}`;
-    setToolTabs((l) => (l.some((x) => x.id === id) ? l : [...l, { id, toolId, title: e.title, icon: e.icon, status: "" }]));
+    const a = args ? { ...args, nonce: String(Date.now()) } : undefined;
+    setToolTabs((l) => (l.some((x) => x.id === id) ? l.map((x) => (x.id === id && a ? { ...x, args: a } : x)) : [...l, { id, toolId, title: e.title, icon: e.icon, status: "", args: a }]));
     setActive(id);
   }, []);
 
@@ -156,6 +157,9 @@ export function App() {
 
   const openTemplate = useCallback(
     async (id: string) => {
+      // Mẫu có trường điền (VN-04) → mở công cụ Hồ sơ và điền mẫu thay vì để lộ {{…}}.
+      const rec = (await taki.templates.list()).find((x) => x.id === id) as { fields?: unknown[] } | undefined;
+      if (rec && Array.isArray(rec.fields) && rec.fields.length) return openTool("profile", { templateId: id });
       const r = await taki.templates.read(id);
       if (!r.ok) return toast(errorText(r.error), "error");
       // Mẫu luôn mở thành bản sao chưa đặt tên — mẫu gốc không đổi.
@@ -163,7 +167,7 @@ export function App() {
       const tab = tabsRef.current[tabsRef.current.length - 1];
       void tab;
     },
-    [newDoc],
+    [newDoc, openTool],
   );
 
   // ---------- Save ----------
@@ -749,7 +753,7 @@ export function App() {
         ))}
         {toolTabs.map((tt) => (
           <section key={tt.id} className="sh-view" hidden={tt.id !== active} aria-label={tt.title}>
-            <ToolPane toolId={tt.toolId} host={getToolHost(tt.id)} active={tt.id === active} />
+            <ToolPane toolId={tt.toolId} host={getToolHost(tt.id)} active={tt.id === active} args={tt.args} />
           </section>
         ))}
       </main>

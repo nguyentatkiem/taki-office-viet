@@ -22,6 +22,8 @@ export interface ToolHost {
 export interface ToolProps {
   host: ToolHost;
   active: boolean;
+  /** Tham số mở công cụ (ví dụ templateId khi mở từ Kho mẫu). `nonce` đổi mỗi lần gọi để công cụ phản ứng lại. */
+  args?: Record<string, string> & { nonce?: string };
 }
 
 export interface ToolModule {

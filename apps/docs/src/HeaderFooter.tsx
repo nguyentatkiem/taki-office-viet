@@ -49,16 +49,18 @@ interface PartFmt {
 /** Ô soạn một phần (đầu hoặc chân trang của một loại trang): mỗi đoạn có định dạng riêng. */
 function PartEditor({ label, part, onChange, disabled }: { label: string; part: HFPart | undefined; onChange: (paragraphs: HFParagraph[]) => void; disabled: boolean }) {
   const originals = part?.paragraphs ?? [];
-  const [rows, setRows] = useState<{ text: string; fmt: PartFmt }[]>(() =>
-    originals.length ? originals.map((p) => ({ text: paragraphText(p), fmt: { align: p.align, bold: p.bold, italic: p.italic, sizePt: p.sizePt } })) : [{ text: "", fmt: { align: "center", bold: false, italic: false } }],
+  // Mỗi ô giữ đoạn gốc của riêng nó (pPr/rPr gốc): xóa/thêm ô không làm định dạng gốc trượt sang ô khác.
+  type Row = { text: string; fmt: PartFmt; orig?: HFParagraph };
+  const [rows, setRows] = useState<Row[]>(() =>
+    originals.length ? originals.map((p) => ({ text: paragraphText(p), fmt: { align: p.align, bold: p.bold, italic: p.italic, sizePt: p.sizePt }, orig: p })) : [{ text: "", fmt: { align: "center", bold: false, italic: false } }],
   );
   const [active, setActive] = useState(0);
   const refs = useRef<(HTMLTextAreaElement | null)[]>([]);
-  const commit = (next: { text: string; fmt: PartFmt }[]) => {
+  const commit = (next: Row[]) => {
     setRows(next);
-    onChange(next.map((r, i) => paragraphFromText(r.text, r.fmt, originals[i] ?? originals[0])));
+    onChange(next.map((r) => paragraphFromText(r.text, r.fmt, r.orig ?? originals[0])));
   };
-  const setRow = (i: number, patch: Partial<{ text: string; fmt: PartFmt }>) => commit(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
+  const setRow = (i: number, patch: Partial<Row>) => commit(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
   const insert = (token: string) => {
     const i = Math.min(active, rows.length - 1);
     const el = refs.current[i];
@@ -96,7 +98,7 @@ function PartEditor({ label, part, onChange, disabled }: { label: string; part: 
           disabled={disabled}
           onChange={(e) => {
             const p = PRESETS[Number(e.target.value)];
-            if (p) commit([{ text: p.text, fmt: { ...rows[0].fmt, align: p.align } }]);
+            if (p) commit([{ text: p.text, fmt: { ...rows[0].fmt, align: p.align }, orig: rows[0].orig }]);
           }}
         >
           <option value="">{HF_TEXT.presets}…</option>
@@ -129,7 +131,7 @@ function PartEditor({ label, part, onChange, disabled }: { label: string; part: 
                 Cỡ
                 <select value={r.fmt.sizePt ?? ""} disabled={disabled} onChange={(e) => setRow(i, { fmt: { ...r.fmt, sizePt: e.target.value ? Number(e.target.value) : undefined } })}>
                   <option value="">Mặc định</option>
-                  {[8, 9, 10, 11, 12, 13, 14].map((n) => (
+                  {[...new Set([8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, ...(r.fmt.sizePt ? [r.fmt.sizePt] : [])])].sort((a, b) => a - b).map((n) => (
                     <option key={n} value={n}>
                       {n}
                     </option>
@@ -159,7 +161,7 @@ function PartEditor({ label, part, onChange, disabled }: { label: string; part: 
           </div>
         );
       })}
-      <Button variant="ghost" disabled={disabled} onClick={() => commit([...rows, { text: "", fmt: { ...rows[rows.length - 1].fmt } }])}>
+      <Button variant="ghost" disabled={disabled} onClick={() => commit([...rows, { text: "", fmt: { ...rows[rows.length - 1].fmt }, orig: rows[rows.length - 1].orig }])}>
         Thêm đoạn
       </Button>
     </fieldset>

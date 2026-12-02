@@ -45,6 +45,7 @@ export function planPages(counts: number[], secs: Pick<PdfSection, "titlePg" | "
     const s = secs[i] ?? { titlePg: false };
     let n = s.numStart ?? prev + 1;
     // Section bắt đầu ở trang chẵn/lẻ: chèn một trang trắng (đánh số tiếp, dùng đầu/chân trang của section trước).
+    // Như Word: chẵn/lẻ xét theo SỐ TRANG hiển thị (kể cả khi đánh số lại), không theo vị trí vật lý.
     const want = s.start === "evenPage" ? 0 : s.start === "oddPage" ? 1 : -1;
     if (i > 0 && want >= 0 && n % 2 !== want) {
       const ps = secs[i - 1] ?? { titlePg: false };

@@ -178,7 +178,15 @@ export function SyncSettings() {
                 )}
                 {(st.lastReport?.tooLargeLocal.length ?? 0) > 0 && <p>{st.lastReport!.tooLargeLocal.length} mục lớn hơn 1 MB không được đồng bộ (thường do logo quá lớn).</p>}
               </div>
-              {conflicts.length > 0 && <Button onClick={() => void taki.sync.openConflictsFolder()}>Mở thư mục xung đột</Button>}
+              {conflicts.length > 0 && <Button
+                  onClick={() =>
+                    void taki.sync.openConflictsFolder().then((r) => {
+                      if (!r.ok) toast("Không mở được: thư mục xung đột không phải thư mục thật (có thể là liên kết do người khác đặt).", "error");
+                    })
+                  }
+                >
+                  Mở thư mục xung đột
+                </Button>}
             </div>
           )}
         </>

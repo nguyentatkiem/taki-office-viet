@@ -55,6 +55,8 @@ interface SourceModel {
   owner: Map<string, number>;
   /** Mã bảng (cấp thân và lồng) → XML gốc. */
   tables: Map<string, string>;
+  /** Mã đoạn trong ô bảng → tcPr gốc của ô (giữ định dạng ô khi bảng đổi cấu trúc). */
+  cellPr: Map<string, string>;
   /** Phần tử cấp thân sau khối cuối (trước sectPr). */
   trailing: string;
   sectPr: string;
@@ -100,16 +102,20 @@ interface ScannedPara {
   skip: boolean;
   /** Thứ tự (trong phần tử) của các bảng chứa đoạn, ngoài cùng trước. */
   tables: number[];
+  /** Vị trí thẻ mở của ô (w:tc) trong cùng chứa đoạn. */
+  cell?: number;
 }
 
 /** Đoạn và bảng trong một phần tử, theo thứ tự tài liệu. */
 function scanBlock(xml: string): { paras: ScannedPara[]; tables: { ord: number; start: number }[] } {
   const paras: ScannedPara[] = [];
   const tables: { ord: number; start: number }[] = [];
-  const re = /<(\/?)([A-Za-z_][\w.:-]*)(?:\s[^>]*?)?(\/?)>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>/g;
-  const stack: { name: string; tbl?: number }[] = [];
+  // Thuộc tính có thể chứa ">" trong giá trị (vd. w:instr của fldSimple) — so khớp theo dấu nháy.
+  const re = /<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>/g;
+  const stack: { name: string; tbl?: number; tc?: number }[] = [];
   let skipDepth = 0;
   const tblStack: number[] = [];
+  const tcStack: number[] = [];
   for (let m = re.exec(xml); m; m = re.exec(xml)) {
     if (!m[2]) continue;
     const name = m[2];
@@ -117,12 +123,17 @@ function scanBlock(xml: string): { paras: ScannedPara[]; tables: { ord: number; 
       const top = stack.pop();
       if (top && SKIP_CONTAINERS.has(top.name)) skipDepth--;
       if (top && top.tbl !== undefined) tblStack.pop();
+      if (top && top.tc !== undefined) tcStack.pop();
       continue;
     }
-    const self = m[3] === "/";
-    if (name === "w:p") paras.push({ open: m.index, afterStart: m.index + m[0].length, selfClosing: self, skip: skipDepth > 0, tables: [...tblStack] });
+    const self = m[4] === "/";
+    if (name === "w:p") paras.push({ open: m.index, afterStart: m.index + m[0].length, selfClosing: self, skip: skipDepth > 0, tables: [...tblStack], cell: tcStack[tcStack.length - 1] });
     if (self) continue;
-    const entry: { name: string; tbl?: number } = { name };
+    const entry: { name: string; tbl?: number; tc?: number } = { name };
+    if (name === "w:tc" && skipDepth === 0) {
+      entry.tc = m.index;
+      tcStack.push(m.index);
+    }
     if (name === "w:tbl" && skipDepth === 0) {
       entry.tbl = tables.length;
       tables.push({ ord: tables.length, start: m.index });
@@ -147,6 +158,7 @@ export function modelSource(docXml: string, prefix = ""): SourceModel | null {
   const paras = new Map<string, string>();
   const owner = new Map<string, number>();
   const tables = new Map<string, string>();
+  const cellPr = new Map<string, string>();
   let lead = "";
   let sectPr = "";
   let marked = "";
@@ -202,6 +214,11 @@ export function modelSource(docXml: string, prefix = ""): SourceModel | null {
       firstOwn = false;
       const pEl = children(el.xml, p.open)[0];
       if (pEl) paras.set(pid, pEl.xml);
+      if (p.cell !== undefined) {
+        const tcEl = children(el.xml, p.cell)[0];
+        const tcPr = tcEl ? kids(tcEl.xml).find((x) => x.name === "w:tcPr")?.xml : undefined;
+        cellPr.set(pid, tcPr ?? "");
+      }
       owner.set(pid, index);
       if (kind !== "p") members.push(pid);
       if (prefix) {
@@ -221,7 +238,7 @@ export function modelSource(docXml: string, prefix = ""): SourceModel | null {
     lead = "";
   }
   marked += body.slice(cursor);
-  return { head, tail, blocks, paras, owner, tables, trailing: lead, sectPr, marked: head + marked + tail };
+  return { head, tail, blocks, paras, owner, tables, cellPr, trailing: lead, sectPr, marked: head + marked + tail };
 }
 
 /** document.xml đã gắn bookmark để mammoth giữ mã khối. */
@@ -379,6 +396,8 @@ export interface BlockDecision {
   sect?: boolean;
   /** Ngữ cảnh danh sách/trích dẫn đã đổi. */
   ctxChanged?: boolean;
+  /** Chỉ đổi cấp trong cùng loại danh sách (thụt/lùi mục): độ chênh cấp. */
+  levelDelta?: number;
 }
 
 export function encodeDecision(d: BlockDecision): string {
@@ -393,11 +412,11 @@ export function encodeDecision(d: BlockDecision): string {
     d.sect ? "s" : "",
     d.ctxChanged ? "k" : "",
   ].join("");
-  return `${MARK_OPEN}${d.ids.join(",")}|${flags}${MARK_CLOSE}`;
+  return `${MARK_OPEN}${d.ids.join(",")}|${flags}${d.levelDelta ? `|${d.levelDelta}` : ""}${MARK_CLOSE}`;
 }
 
 function decodeDecision(s: string): BlockDecision {
-  const [ids, flags = ""] = s.split("|");
+  const [ids, flags = "", delta = ""] = s.split("|");
   return {
     ids: ids ? ids.split(",") : [],
     unchanged: flags.includes("u"),
@@ -409,7 +428,14 @@ function decodeDecision(s: string): BlockDecision {
     table: flags.includes("t"),
     sect: flags.includes("s"),
     ctxChanged: flags.includes("k"),
+    levelDelta: delta ? Number(delta) || undefined : undefined,
   };
+}
+
+/** Ngữ cảnh "bq|kindDepth" → thành phần. */
+function parseCtx(c: string | undefined): { bq: number; kind: string; depth: number } | null {
+  const m = c ? /^(\d+)\|(ul|ol|)(\d+)$/.exec(c) : null;
+  return m ? { bq: Number(m[1]), kind: m[2], depth: Number(m[3]) } : null;
 }
 
 /**
@@ -451,6 +477,12 @@ export function decideBlocks(body: HTMLElement, prefix: string, snap: BlockSnaps
         sect: o === holder,
         tagMatch: !!s && s.tag === blockTag(o.el),
         ctxChanged: !!s && s.ctx !== undefined && s.ctx !== o.ctx,
+        levelDelta: (() => {
+          const a = parseCtx(s?.ctx);
+          const b = parseCtx(o.ctx);
+          // Cùng loại danh sách, cùng lớp trích dẫn, chỉ khác cấp: thụt/lùi mục.
+          return a && b && a.kind && a.kind === b.kind && a.bq === b.bq && a.depth !== b.depth ? b.depth - a.depth : undefined;
+        })(),
         align: /text-align\s*:/.test(st),
         indent: /(margin-left|padding-left|text-indent)\s*:/.test(st),
       };
@@ -478,6 +510,7 @@ export function decideBlocks(body: HTMLElement, prefix: string, snap: BlockSnaps
 const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships";
 const IMAGE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+const HYPERLINK_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
 
 interface MergeCtx {
   src: JSZip;
@@ -779,7 +812,13 @@ function mergeParagraph(genP: string, origP: string, dec: BlockDecision, ctx: Me
     if (dec.indent && get("w:ind")) pPr = setChild(pPr, "w:ind", get("w:ind"), PPR_ORDER, "w:pPr");
     const gNum = get("w:numPr");
     const oNum = pPr ? kids(pPr).find((k) => k.name === "w:numPr") : undefined;
-    if (dec.ctxChanged) {
+    if (dec.ctxChanged && dec.levelDelta && oNum) {
+      // Thụt/lùi mục trong cùng danh sách: giữ numId gốc (đánh số liên tục, đúng định dạng cấp), chỉ đổi ilvl.
+      const oIlvl = Number(attr(kids(oNum.xml).find((k) => k.name === "w:ilvl")?.xml ?? "<x/>", "w:val") ?? 0) || 0;
+      const lvl = Math.max(0, Math.min(8, oIlvl + dec.levelDelta));
+      const numId = kids(oNum.xml).find((k) => k.name === "w:numId")?.xml ?? "";
+      pPr = setChild(pPr, "w:numPr", `<w:numPr><w:ilvl w:val="${lvl}"/>${numId}</w:numPr>`, PPR_ORDER, "w:pPr");
+    } else if (dec.ctxChanged) {
       // Đổi loại/cấp danh sách hoặc bật/tắt trích dẫn: lấy đánh số, thụt lề, viền theo bản mới.
       pPr = setChild(pPr, "w:numPr", gNum, PPR_ORDER, "w:pPr");
       pPr = setChild(pPr, "w:ind", get("w:ind"), PPR_ORDER, "w:pPr");
@@ -858,6 +897,14 @@ async function mapRel(ctx: MergeCtx, genId: string): Promise<string> {
   if (hit) return hit;
   const r = ctx.genRels.get(genId);
   if (!r) return genId;
+  // Liên kết ngoài trùng đích với quan hệ sẵn có → dùng lại (không thêm quan hệ mới mỗi lần sửa đoạn có liên kết).
+  if (r.mode === "External") {
+    for (const [id, x] of ctx.srcRels)
+      if (x.type === r.type && x.target === r.target && x.mode === "External") {
+        ctx.relMap.set(genId, id);
+        return id;
+      }
+  }
   let target = r.target;
   if (r.mode !== "External" && r.type === IMAGE_REL) {
     const data = await ctx.gen.file(relPath(r.target))?.async("uint8array");
@@ -884,7 +931,7 @@ async function mapRel(ctx: MergeCtx, genId: string): Promise<string> {
   }
   const newId = newRelId(ctx);
   ctx.newRels.push(`<Relationship Id="${newId}" Type="${escAttr(r.type)}" Target="${escAttr(target)}"${r.mode ? ` TargetMode="${r.mode}"` : ""}/>`);
-  if (r.type === IMAGE_REL) ctx.srcRels.set(newId, { type: r.type, target });
+  if (r.type === IMAGE_REL || r.mode === "External") ctx.srcRels.set(newId, { type: r.type, target, mode: r.mode });
   ctx.relMap.set(genId, newId);
   return newId;
 }
@@ -903,8 +950,9 @@ async function fixGenRefs(xml: string, ctx: MergeCtx): Promise<string> {
   return out;
 }
 
-async function prepareNumbering(ctx: MergeCtx): Promise<void> {
-  const used = ctx.numUsed;
+async function prepareNumbering(ctx: MergeCtx, body: string): Promise<void> {
+  // Chỉ numId sinh ra còn nằm trong thân cuối (đoạn gộp có thể giữ numId gốc thay cho numId sinh ra).
+  const used = new Set([...ctx.numUsed].filter((n) => body.includes(`\uE010${n}\uE011`)));
   ctx.numMap = new Map();
   if (!used.size) return;
   const genNum = (await ctx.gen.file("word/numbering.xml")?.async("string")) ?? "";
@@ -1030,15 +1078,23 @@ async function removeOrphanImages(src: JSZip, docXml: string): Promise<void> {
   let rels = (await src.file(relsPath)?.async("string")) ?? "";
   const used = new Set([...docXml.matchAll(/\br:(?:id|embed|link|pict)="([^"]+)"/g)].map((m) => m[1]));
   const removed: string[] = [];
+  let changed = false;
   rels = rels.replace(/<Relationship\b[^>]*\/>/g, (m) => {
-    if (attr(m, "Type") !== IMAGE_REL || attr(m, "TargetMode") === "External") return m;
     const id = attr(m, "Id") ?? "";
     if (used.has(id)) return m;
+    // Liên kết ngoài không còn đoạn nào dùng (đoạn chứa nó đã sửa/xóa) → gỡ quan hệ thừa.
+    if (attr(m, "Type") === HYPERLINK_REL && attr(m, "TargetMode") === "External") {
+      changed = true;
+      return "";
+    }
+    if (attr(m, "Type") !== IMAGE_REL || attr(m, "TargetMode") === "External") return m;
     removed.push(relPath(attr(m, "Target") ?? ""));
+    changed = true;
     return "";
   });
-  if (!removed.length) return;
+  if (!changed) return;
   src.file(relsPath, rels);
+  if (!removed.length) return;
   // Tệp ảnh còn được phần khác (header…) dùng thì giữ.
   const allRels = await Promise.all(Object.keys(src.files).filter((n) => n.endsWith(".rels")).map(async (n) => (await src.file(n)!.async("string")) as string));
   for (const p of removed) {
@@ -1075,16 +1131,39 @@ async function mergeTable(genTbl: string, origTbl: string, ctx: MergeCtx): Promi
   const oTblPr = o.find((k) => k.name === "w:tblPr")?.xml ?? "";
   const oGrid = o.find((k) => k.name === "w:tblGrid")?.xml ?? "";
   if (!sameShape) {
-    // Đổi cấu trúc: dùng bảng sinh ra, giữ thuộc tính bảng gốc (và lưới cột nếu cùng số cột).
-    const gGrid = g.find((k) => k.name === "w:tblGrid")?.xml ?? "";
-    const sameCols = (oGrid.match(/<w:gridCol\b/g) ?? []).length === (gGrid.match(/<w:gridCol\b/g) ?? []).length;
+    // Đổi cấu trúc (thêm/xóa hàng/cột, gộp/tách ô): dựng lại từ bảng sinh ra nhưng
+    // - lưới cột = tổng gridSpan lớn nhất của các hàng (độ rộng gốc khi cùng số cột, ngược lại chia lại tổng gốc);
+    // - ô còn lại giữ tcPr gốc (nền, viền, căn dọc, lề) — chỉ cấu trúc (gridSpan, vMerge, tcW) theo bản mới;
+    // - thuộc tính bảng (tblPr: viền, độ rộng, style) giữ gốc.
+    const span = (tc: string) => Number(attr(kids(kids(tc).find((x) => x.name === "w:tcPr")?.xml ?? "<x/>").find((x) => x.name === "w:gridSpan")?.xml ?? "<x/>", "w:val") ?? 1) || 1;
+    const cols = Math.max(1, ...gRows.map((r) => cellsOf(r.xml).reduce((a, c) => a + span(c.xml), 0)));
+    const oWidths = oGrid ? kids(oGrid).filter((k) => k.name === "w:gridCol").map((k) => Number(attr(k.xml, "w:w") ?? 0)) : [];
+    const total = oWidths.reduce((a, b) => a + b, 0) || Number(attr(kids(oTblPr || "<x/>").find((x) => x.name === "w:tblW")?.xml ?? "<x/>", "w:w") ?? 0) || 9000;
+    let widths: number[];
+    if (oWidths.length === cols) widths = oWidths;
+    else {
+      const avg = Math.round(total / cols);
+      widths = Array.from({ length: cols }, () => avg);
+    }
+    const grid = `<w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join("")}</w:tblGrid>`;
     const rows: string[] = [];
     for (const r of gRows) {
       const cells: string[] = [];
-      for (const k of kids(r.xml)) cells.push(k.name === "w:tc" ? await cellXml(k.xml, kids(k.xml).find((x) => x.name === "w:tcPr")?.xml ?? "", ctx) : k.xml);
+      let col = 0;
+      for (const k of kids(r.xml)) {
+        if (k.name !== "w:tc") {
+          cells.push(k.xml);
+          continue;
+        }
+        const genPr = kids(k.xml).find((x) => x.name === "w:tcPr")?.xml ?? "";
+        const n = span(k.xml);
+        const w = widths.slice(col, col + n).reduce((a, b) => a + b, 0);
+        col += n;
+        cells.push(await cellXml(k.xml, cellPrFor(k.xml, genPr, w, ctx), ctx));
+      }
       rows.push(`${openOf(r.xml)}${cells.join("")}</w:tr>`);
     }
-    return `${openOf(origTbl)}${oTblPr || (g.find((k) => k.name === "w:tblPr")?.xml ?? "")}${sameCols && oGrid ? oGrid : gGrid}${rows.join("")}</w:tbl>`;
+    return `${openOf(origTbl)}${oTblPr || (g.find((k) => k.name === "w:tblPr")?.xml ?? "")}${grid}${rows.join("")}</w:tbl>`;
   }
   let out = "";
   let cursor = 0;
@@ -1118,6 +1197,30 @@ async function mergeTable(genTbl: string, origTbl: string, ctx: MergeCtx): Promi
   }
   out += oInner.slice(cursor);
   return `${openOf(origTbl)}${out}</w:tbl>`;
+}
+
+const TCPR_ORDER = ["w:cnfStyle", "w:tcW", "w:gridSpan", "w:hMerge", "w:vMerge", "w:tcBorders", "w:shd", "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText", "w:vAlign", "w:hideMark", "w:headers", "w:cellIns", "w:cellDel", "w:cellMerge", "w:tcPrChange"];
+
+/** tcPr cho ô sau khi bảng đổi cấu trúc: tcPr gốc của ô chứa đoạn đầu tiên, cấu trúc theo bản sinh ra. */
+function cellPrFor(genTc: string, genPr: string, width: number, ctx: MergeCtx): string {
+  let origPr: string | undefined;
+  for (const p of kids(genTc).filter((x) => x.name === "w:p")) {
+    const dec = takeMarker(p.xml).dec;
+    const id = dec?.ids[0];
+    if (id && ctx.model.cellPr.has(id)) {
+      origPr = ctx.model.cellPr.get(id);
+      break;
+    }
+  }
+  if (origPr === undefined) return genPr;
+  const g = genPr ? kids(genPr) : [];
+  const get = (n: string) => g.find((k) => k.name === n)?.xml ?? null;
+  let pr = origPr && !isSelfClosing(origPr) ? origPr : "<w:tcPr></w:tcPr>";
+  pr = setChild(pr, "w:gridSpan", get("w:gridSpan"), TCPR_ORDER, "w:tcPr");
+  pr = setChild(pr, "w:hMerge", null, TCPR_ORDER, "w:tcPr");
+  pr = setChild(pr, "w:vMerge", get("w:vMerge"), TCPR_ORDER, "w:tcPr");
+  pr = setChild(pr, "w:tcW", `<w:tcW w:w="${width}" w:type="dxa"/>`, TCPR_ORDER, "w:tcPr");
+  return pr;
 }
 
 async function cellXml(genTc: string, tcPr: string, ctx: MergeCtx, open?: string): Promise<string> {
@@ -1219,7 +1322,7 @@ function plannedUse(els: XmlEl[], model: SourceModel): Set<number> {
     if (!dec || dec.drop || !dec.first) return;
     for (const id of dec.unchanged ? dec.ids : dec.ids.slice(0, 1)) {
       const o = model.owner.get(id);
-      if (o !== undefined && !id.includes(".")) out.add(o);
+      if (o !== undefined && (!id.includes(".") || model.blocks[o]?.kind === "sdt")) out.add(o);
     }
   };
   for (const el of els) {
@@ -1241,22 +1344,58 @@ function patchPage(sectPr: string, page: DocxSource["page"], now: DocxSource["pa
   const m0 = page?.margins;
   const m1 = now.margins;
   const sameMargins = !m1 || (!!m0 && m0.top === m1.top && m0.right === m1.right && m0.bottom === m1.bottom && m0.left === m1.left);
-  if ((page?.pageSize ?? "A4") === (now.pageSize ?? "A4") && !!page?.landscape === !!now.landscape && sameMargins) return sectPr;
-  const sizes = { A4: { w: 11906, h: 16838 }, Letter: { w: 12240, h: 15840 } } as const;
-  const sz = sizes[now.pageSize ?? "A4"] ?? sizes.A4;
-  const w = now.landscape ? sz.h : sz.w;
-  const h = now.landscape ? sz.w : sz.h;
+  const sameSize = (page?.pageSize ?? "A4") === (now.pageSize ?? "A4");
+  const sameOrient = !!page?.landscape === !!now.landscape;
+  if (sameSize && sameOrient && sameMargins) return sectPr;
+  let out = sectPr;
   const oldPg = kids(sectPr).find((k) => k.name === "w:pgSz")?.xml;
-  let pg = oldPg ? oldPg.replace(/\sw:(w|h|orient)="[^"]*"/g, "") : "<w:pgSz/>";
-  pg = pg.replace(/^<w:pgSz/, `<w:pgSz w:w="${w}" w:h="${h}"${now.landscape ? ' w:orient="landscape"' : ""}`);
-  let out = setChild(sectPr, "w:pgSz", pg, SECTPR_ORDER, "w:sectPr");
-  if (now.margins) {
+  // Chỉ ghi lại khổ giấy khi khổ/hướng thật sự đổi — đổi lề trên tài liệu A5/Legal/khổ riêng giữ nguyên pgSz gốc.
+  if (!sameSize || !sameOrient) {
+    let w: number;
+    let h: number;
+    const ow = Number(attr(oldPg ?? "<x/>", "w:w") ?? 0);
+    const oh = Number(attr(oldPg ?? "<x/>", "w:h") ?? 0);
+    if (sameSize && ow > 0 && oh > 0) {
+      // Chỉ đổi hướng: giữ kích thước gốc (kể cả khổ riêng), đổi chiều.
+      const short = Math.min(ow, oh);
+      const long = Math.max(ow, oh);
+      w = now.landscape ? long : short;
+      h = now.landscape ? short : long;
+    } else {
+      const sizes = { A4: { w: 11906, h: 16838 }, Letter: { w: 12240, h: 15840 } } as const;
+      const sz = sizes[now.pageSize ?? "A4"] ?? sizes.A4;
+      w = now.landscape ? sz.h : sz.w;
+      h = now.landscape ? sz.w : sz.h;
+    }
+    let pg = oldPg ? oldPg.replace(/\sw:(w|h|orient)="[^"]*"/g, "") : "<w:pgSz/>";
+    pg = pg.replace(/^<w:pgSz/, `<w:pgSz w:w="${w}" w:h="${h}"${now.landscape ? ' w:orient="landscape"' : ""}`);
+    out = setChild(out, "w:pgSz", pg, SECTPR_ORDER, "w:sectPr");
+  }
+  if (now.margins && !sameMargins) {
     const m = now.margins;
     const oldMar = kids(out).find((k) => k.name === "w:pgMar")?.xml;
     let mar = oldMar ? oldMar.replace(/\sw:(top|right|bottom|left)="[^"]*"/g, "") : '<w:pgMar w:header="709" w:footer="709" w:gutter="0"/>';
     mar = mar.replace(/^<w:pgMar/, `<w:pgMar w:top="${m.top}" w:right="${m.right}" w:bottom="${m.bottom}" w:left="${m.left}"`);
     out = setChild(out, "w:pgMar", mar, SECTPR_ORDER, "w:sectPr");
   }
+  return out;
+}
+
+/**
+ * Tham chiếu chỉ được xuất hiện một lần: mỗi nhận xét một commentRangeStart/End/Reference, mỗi chú thích một
+ * footnote/endnoteReference. Dán bản sao (kể cả trước bản gốc được chép nguyên) tạo bản trùng → giữ lần đầu.
+ */
+export function dedupeReferences(body: string): string {
+  const seen = new Set<string>();
+  const once = (key: string) => {
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  };
+  let out = body.replace(/<w:(commentRangeStart|commentRangeEnd)\b[^>]*\bw:id="([^"]+)"[^>]*\/>/g, (m, k: string, id: string) => (once(`${k}:${id}`) ? m : ""));
+  out = out.replace(/<w:r\b[^>]*>(?:(?!<\/w:r>)[\s\S])*?<w:(commentReference|footnoteReference|endnoteReference)\b[^>]*\bw:id="([^"]+)"[^>]*\/>(?:(?!<\/w:r>)[\s\S])*?<\/w:r>/g, (m, k: string, id: string) =>
+    once(`${k}:${id}`) ? m : "",
+  );
   return out;
 }
 
@@ -1317,25 +1456,45 @@ export async function mergeIntoSource(genBytes: Uint8Array, source: DocxSource, 
       out.push(await fixGenRefs(el.xml, ctx));
       continue;
     }
-    // Nhóm sdt: mọi đoạn thành viên chưa đổi và liền nhau → chép nguyên sdt gốc.
+    // Điều khiển nội dung cấp thân (w:sdt): các đoạn thành viên liền nhau →
+    // - mọi đoạn chưa đổi: chép nguyên sdt gốc;
+    // - có đoạn đã sửa/tách: gộp từng đoạn rồi bọc lại trong sdtPr/sdtContent gốc (không mất điều khiển).
     const { dec } = takeMarker(el.xml);
-    if (dec && dec.unchanged && dec.ids.length === 1) {
+    if (dec && dec.first && dec.ids.length >= 1) {
       const owner = ctx.model.owner.get(dec.ids[0]);
       const block = owner !== undefined ? ctx.model.blocks[owner] : undefined;
       if (block && block.kind === "sdt" && block.members[0] === dec.ids[0]) {
-        let ok = true;
-        for (let k = 0; k < block.members.length; k++) {
-          const e2 = els[i + k];
-          const d2 = e2 && e2.name === "w:p" ? takeMarker(e2.xml).dec : null;
-          if (!d2 || !d2.unchanged || d2.ids[0] !== block.members[k]) {
-            ok = false;
-            break;
-          }
+        const group: number[] = [];
+        for (let k = i; k < els.length; k++) {
+          const e2 = els[k];
+          const d2 = e2.name === "w:p" ? takeMarker(e2.xml).dec : null;
+          if (!d2 || !d2.ids.length || !d2.ids.every((x) => block.members.includes(x))) break;
+          group.push(k);
         }
-        if (ok) {
+        const allSame = group.length === block.members.length && group.every((k, n) => {
+          const d2 = takeMarker(els[k].xml).dec!;
+          return d2.unchanged && d2.ids.length === 1 && d2.ids[0] === block.members[n];
+        });
+        if (allSame) {
           useBlock(block.index, ctx, out);
           out.push(block.xml);
-          i += block.members.length - 1;
+          i += group.length - 1;
+          continue;
+        }
+        const sk = kids(block.xml);
+        const content = sk.find((x) => x.name === "w:sdtContent")?.xml ?? "";
+        const onlyParas = !!content && kids(content).every((x) => /^(w:p|w:bookmarkStart|w:bookmarkEnd|w:commentRangeStart|w:commentRangeEnd|w:permStart|w:permEnd)$/.test(x.name));
+        if (onlyParas) {
+          useBlock(block.index, ctx, out);
+          const inner: string[] = [];
+          for (const k of group) {
+            const r = await emitParagraph(els[k].xml, ctx, false);
+            if (r !== null) inner.push(r);
+          }
+          if (!inner.length) inner.push("<w:p/>");
+          const pr = sk.filter((x) => x.name === "w:sdtPr" || x.name === "w:sdtEndPr").map((x) => x.xml).join("");
+          out.push(`${openOf(block.xml)}${pr}<w:sdtContent>${inner.join("")}</w:sdtContent></w:sdt>`);
+          i += group.length - 1;
           continue;
         }
       }
@@ -1344,11 +1503,12 @@ export async function mergeIntoSource(genBytes: Uint8Array, source: DocxSource, 
     if (r !== null) out.push(r);
   }
   flushDeletedBefore(Number.MAX_SAFE_INTEGER, ctx, out);
-  await prepareNumbering(ctx);
+  await prepareNumbering(ctx, out.join(""));
   const genSect = children(genBody).find((k) => k.name === "w:sectPr")?.xml ?? "";
   const sectPr = model.sectPr ? patchPage(model.sectPr, source.page, opts.page) : genSect;
   let body = (out.join("") + model.trailing + sectPr).replace(/\uE010(\d+)\uE011/g, (_m, n: string) => ctx.numMap?.get(n) ?? n);
   body = await mergeStyles(ctx, body);
+  body = dedupeReferences(body);
 
   // Khai báo namespace mà phần sinh ra dùng nhưng gốc thiếu.
   let head = model.head;

@@ -25,8 +25,65 @@ export function isPdf(bytes: Uint8Array): boolean {
   return head.includes("%PDF-");
 }
 
+/** Kích thước tối đa của thư mục trung tâm (danh mục mục) — đủ cho maxEntries mục tên dài. */
+const MAX_CENTRAL_DIR = 64 * 1024 * 1024;
+
+/**
+ * Đọc bản ghi cuối thư mục trung tâm (EOCD, kể cả Zip64) TRƯỚC khi đưa cho JSZip: JSZip phân tích toàn bộ danh mục
+ * (hàng triệu mục → chặn luồng chính hàng chục giây, hàng GB bộ nhớ) rồi mới đếm. Vượt giới hạn → từ chối ngay.
+ */
+export function preflightZip(bytes: Uint8Array): { entries: number; centralDirSize: number } {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const n = bytes.length;
+  if (n < 22) throw new TakiError("INVALID_FILE", "zip");
+  // EOCD nằm trong 22 + 65535 byte cuối (chú thích tối đa 64 KB); lấy bản ghi gần cuối nhất như JSZip.
+  let eocd = -1;
+  for (let i = n - 22; i >= Math.max(0, n - 22 - 0xffff); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new TakiError("INVALID_FILE", "zip");
+  let entries = dv.getUint16(eocd + 10, true);
+  let cdSize = dv.getUint32(eocd + 12, true);
+  let cdOffset = dv.getUint32(eocd + 16, true);
+  let cdEnd = eocd;
+  // Zip64: trường đầy (0xFFFF/0xFFFFFFFF) → đọc bản ghi Zip64 qua bộ định vị ngay trước EOCD.
+  if (entries === 0xffff || cdSize === 0xffffffff || dv.getUint32(eocd + 16, true) === 0xffffffff) {
+    const loc = eocd - 20;
+    if (loc >= 0 && dv.getUint32(loc, true) === 0x07064b50) {
+      const off = Number(dv.getBigUint64(loc + 8, true));
+      if (!(off >= 0 && off + 56 <= n) || dv.getUint32(off, true) !== 0x06064b50) throw new TakiError("INVALID_FILE", "zip");
+      const e64 = dv.getBigUint64(off + 32, true);
+      const s64 = dv.getBigUint64(off + 40, true);
+      if (e64 > BigInt(ZIP_LIMITS.maxEntries) || s64 > BigInt(MAX_CENTRAL_DIR)) throw new TakiError("INVALID_FILE", "zipTooManyEntries");
+      entries = Number(e64);
+      cdSize = Number(s64);
+      cdOffset = Number(dv.getBigUint64(off + 48, true));
+      cdEnd = off;
+    }
+  }
+  if (entries > ZIP_LIMITS.maxEntries) throw new TakiError("INVALID_FILE", "zipTooManyEntries");
+  if (cdSize > MAX_CENTRAL_DIR) throw new TakiError("INVALID_FILE", "zipTooManyEntries");
+  // Thư mục trung tâm phải kết thúc đúng ở bản ghi cuối (như JSZip dò khi có dữ liệu chèn trước tệp ZIP).
+  const start = cdEnd - cdSize;
+  if (start < 0 || (cdOffset !== start && !(cdOffset < start && start - cdOffset <= n))) throw new TakiError("INVALID_FILE", "zip");
+  // Tự đếm mục trong phạm vi khai báo (JSZip đọc MỌI tiêu đề liền nhau bất kể số mục khai báo).
+  let count = 0;
+  let p = start;
+  while (p < cdEnd) {
+    if (p + 46 > cdEnd || dv.getUint32(p, true) !== 0x02014b50) throw new TakiError("INVALID_FILE", "zip");
+    if (++count > ZIP_LIMITS.maxEntries) throw new TakiError("INVALID_FILE", "zipTooManyEntries");
+    p += 46 + dv.getUint16(p + 28, true) + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+  }
+  if (p !== cdEnd) throw new TakiError("INVALID_FILE", "zip");
+  return { entries: count, centralDirSize: cdSize };
+}
+
 /** Mở ZIP có kiểm tra giới hạn; lỗi → INVALID_FILE. */
 export async function openZipSafely(bytes: Uint8Array): Promise<JSZip> {
+  preflightZip(bytes);
   let zip: JSZip;
   try {
     zip = await JSZip.loadAsync(bytes);

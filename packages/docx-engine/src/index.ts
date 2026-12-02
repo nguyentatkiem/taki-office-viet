@@ -7,6 +7,8 @@ export {
   hasChanges as headerFooterChanged,
   partForPage,
   partHtml,
+  partHeightPt,
+  paragraphMetrics,
   partToText,
   paragraphFromText,
   paragraphText,
@@ -27,6 +29,7 @@ export { htmlToMarkdown } from "./markdown";
 export { base64ToBytes, bytesToBase64, imageSize } from "./bytes";
 export { applyReviewMarkers, initialsOf, parseComments, preprocessReviewXml, resolveRevisions, stripMarkers, type CommentInfo, type RevisionMeta } from "./review";
 export { compareDocx, compareHtml, type CompareResult } from "./compare";
+export { applyPrintNumbering, endnotesBlock, footnotesBlock, formatNumber, NOTES_CSS, readPrintInfo, type ListLevel, type PrintInfo } from "./printinfo";
 export { acceptAllChanges, fileNameFor, fillMergeFields, uniqueName, mergeDocx, mergeFieldsIn, recordsFromTable, type MergeRecord } from "./merge";
 
 import { importDocx } from "./import";

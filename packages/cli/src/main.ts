@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMainThread, workerData } from "node:worker_threads";
-import { runIsolated, serveLegacyWorker } from "@taki/legacy-import";
+import { runIsolatedProcess, serveLegacyChild, serveLegacyWorker } from "@taki/legacy-import";
 import { TakiError, fromSystemError } from "@taki/core";
 import { checkPolicyFile, showPolicy } from "./policy";
 import { capabilities, conversionRoutes, convert, createFromTemplate, info, listTemplates, PathScope, pdfPages, read, setLegacyRunner } from "@taki/agent-core";
@@ -195,8 +195,11 @@ const selfFile = (() => {
     return "";
   }
 })();
+// Tiến trình con chuyển đổi (CLI/MCP): heap giới hạn bằng cờ riêng, không bị NODE_OPTIONS nâng; chết không kéo theo MCP.
+const legacyChild = process.env.TAKI_LEGACY_CHILD === "1" && typeof process.send === "function";
 if (!isMainThread && (workerData as { takiLegacyWorker?: boolean } | null)?.takiLegacyWorker) serveLegacyWorker();
-else if (/\.(mjs|cjs|js)$/.test(selfFile)) setLegacyRunner((b, n) => runIsolated(selfFile, b, n, { workerData: { takiLegacyWorker: true } }));
+else if (legacyChild) serveLegacyChild();
+else if (/\.(mjs|cjs|js)$/.test(selfFile)) setLegacyRunner((b, n) => runIsolatedProcess(selfFile, b, n));
 
 const isEntry = (() => {
   try {
@@ -205,7 +208,7 @@ const isEntry = (() => {
     return false;
   }
 })();
-if (isEntry && isMainThread) {
+if (isEntry && isMainThread && !legacyChild) {
   main(process.argv.slice(2)).then(
     (code) => {
       // Máy chủ MCP phải sống tiếp sau khi main() trả về (dù cờ đặt trước hay sau "mcp").

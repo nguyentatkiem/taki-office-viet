@@ -23,6 +23,8 @@ export function compareValues(a: CellModel | undefined, b: CellModel | undefined
  * Trả về bản chụp ô trước khi sắp (để hoàn tác).
  */
 export function sortRange(sheet: SheetModel, range: Range, byCol: number, dir: "asc" | "desc", hasHeader: boolean): void {
+  const pv = pivotInRange(sheet, range);
+  if (pv) throw new Error(`pivotInRange:${pv.name}`);
   const r1 = range.r1 + (hasHeader ? 1 : 0);
   const rows: { cells: (CellModel | undefined)[]; keyCell: CellModel | undefined; from: number }[] = [];
   for (let r = r1; r <= range.r2; r++) {
@@ -288,19 +290,47 @@ function moveCells(sheet: SheetModel, kind: "rows" | "cols", at: number, delta: 
   sheet.ops.push({ kind, at, delta });
 }
 
+/**
+ * PivotTable bị chèn/xóa hàng/cột cắt ngang (như Excel: chỉ được chèn/xóa trước/sau, hoặc xóa trọn nó).
+ * `span` = 0 khi chèn, số hàng/cột khi xóa.
+ */
+export function pivotCutBy(sheet: SheetModel, kind: "rows" | "cols", at: number, span: number): PivotModel | undefined {
+  return (sheet.pivots ?? []).find((pv) => {
+    const e = pv.extent;
+    if (!e) return false;
+    const [a, b] = kind === "rows" ? [e.r1, e.r2] : [e.c1, e.c2];
+    return span ? at <= b && at + span - 1 >= a && !(at <= a && at + span - 1 >= b) : at > a && at <= b;
+  });
+}
+/** PivotTable có ô nằm trong vùng (để chặn sắp xếp/ghi đè). */
+export function pivotInRange(sheet: SheetModel, rg: Range): PivotModel | undefined {
+  return (sheet.pivots ?? []).find((pv) => {
+    const e = pv.extent;
+    return !!e && e.r1 <= rg.r2 && e.r2 >= rg.r1 && e.c1 <= rg.c2 && e.c2 >= rg.c1;
+  });
+}
+function assertNoPivotCut(sheet: SheetModel, kind: "rows" | "cols", at: number, span: number) {
+  const pv = pivotCutBy(sheet, kind, at, span);
+  if (pv) throw new Error(`pivotCut:${pv.name}`);
+}
+
 export function insertRows(model: WorkbookModel, sheet: SheetModel, at: number, count = 1) {
+  assertNoPivotCut(sheet, "rows", at, 0);
   moveCells(sheet, "rows", at, count);
   shiftAllFormulas(model, sheet, "rows", at, count);
 }
 export function deleteRows(model: WorkbookModel, sheet: SheetModel, at: number, count = 1) {
+  assertNoPivotCut(sheet, "rows", at, count);
   moveCells(sheet, "rows", at, -count);
   shiftAllFormulas(model, sheet, "rows", at, -count);
 }
 export function insertCols(model: WorkbookModel, sheet: SheetModel, at: number, count = 1) {
+  assertNoPivotCut(sheet, "cols", at, 0);
   moveCells(sheet, "cols", at, count);
   shiftAllFormulas(model, sheet, "cols", at, count);
 }
 export function deleteCols(model: WorkbookModel, sheet: SheetModel, at: number, count = 1) {
+  assertNoPivotCut(sheet, "cols", at, count);
   moveCells(sheet, "cols", at, -count);
   shiftAllFormulas(model, sheet, "cols", at, -count);
 }

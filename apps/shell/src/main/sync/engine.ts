@@ -46,10 +46,39 @@ export interface SyncFs {
   rm(p: string): Promise<void>;
 }
 
+/**
+ * Bảo mật: thư mục đồng bộ có thể bị người khác ghi (NAS, thư mục chia sẻ). Mọi thành phần đường dẫn từ
+ * "TAKI Office Sync" trở xuống phải là thư mục thật, không phải liên kết tượng trưng — nếu không, một liên kết
+ * do kẻ khác đặt sẽ chuyển việc ghi/xóa của ta ra ngoài thư mục đồng bộ. Thư mục người dùng chọn (phía trên)
+ * được phép là liên kết (vd. ~/OneDrive).
+ */
+export async function assertNoSyncSymlink(p: string, opts: { file?: boolean } = {}): Promise<void> {
+  const parts: string[] = [];
+  let cur = opts.file ? p : path.join(p, "_");
+  for (let i = 0; i < 64; i++) {
+    const parent = path.dirname(cur);
+    if (parent === cur) return; // không nằm trong thư mục đồng bộ: không kiểm
+    cur = parent;
+    parts.push(cur);
+    if (path.basename(cur) === SYNC_DIR_NAME) break;
+  }
+  if (path.basename(parts[parts.length - 1] ?? "") !== SYNC_DIR_NAME) return;
+  const targets = opts.file ? [p, ...parts] : parts;
+  for (const d of targets) {
+    const st = await fsp.lstat(d).catch(() => null);
+    if (st?.isSymbolicLink()) throw Object.assign(new Error(`symlink in sync folder: ${d}`), { code: "ESYNCSYMLINK" });
+  }
+}
+
 export const nodeSyncFs: SyncFs = {
-  readFile: (p) => fsp.readFile(p, "utf8"),
+  async readFile(p) {
+    await assertNoSyncSymlink(p, { file: true });
+    return fsp.readFile(p, "utf8");
+  },
   async writeFile(p, data) {
+    await assertNoSyncSymlink(path.dirname(p));
     await fsp.mkdir(path.dirname(p), { recursive: true });
+    await assertNoSyncSymlink(path.dirname(p));
     const tmp = path.join(path.dirname(p), `.${path.basename(p)}.tmp-${randomBytes(4).toString("hex")}`);
     const fh = await fsp.open(tmp, "w");
     try {
@@ -67,6 +96,9 @@ export const nodeSyncFs: SyncFs = {
   },
   async readdir(p) {
     try {
+      await assertNoSyncSymlink(p);
+      const st = await fsp.lstat(p).catch(() => null);
+      if (st?.isSymbolicLink()) throw Object.assign(new Error(`symlink in sync folder: ${p}`), { code: "ESYNCSYMLINK" });
       return await fsp.readdir(p);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
@@ -81,8 +113,15 @@ export const nodeSyncFs: SyncFs = {
       return null;
     }
   },
-  mkdirp: async (p) => void (await fsp.mkdir(p, { recursive: true })),
-  rm: (p) => fsp.rm(p, { force: true }),
+  async mkdirp(p) {
+    await assertNoSyncSymlink(p);
+    await fsp.mkdir(p, { recursive: true });
+    await assertNoSyncSymlink(p);
+  },
+  async rm(p) {
+    await assertNoSyncSymlink(path.dirname(p));
+    await fsp.rm(p, { force: true });
+  },
 };
 
 /** Một thay đổi cần áp vào dữ liệu cục bộ. `expectHash` = băm giá trị cục bộ lúc `read()` (để phát hiện sửa giữa lượt). */

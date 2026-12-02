@@ -1,4 +1,4 @@
-import { PDFDocument, concatTransformationMatrix, drawObject, popGraphicsState, pushGraphicsState } from "pdf-lib";
+import { PDFDocument, PDFHexString, PDFName, PDFRef, concatTransformationMatrix, drawObject, popGraphicsState, pushGraphicsState } from "pdf-lib";
 import { TakiError } from "@taki/core";
 
 /**
@@ -29,6 +29,11 @@ export const MAX_IMAGES = 200;
 /** Tổng điểm ảnh và tổng dung lượng đọc của MỘT lần mở (nhiều ảnh). */
 export const MAX_BATCH_PIXELS = 600_000_000;
 export const MAX_BATCH_BYTES = 1024 * 1024 * 1024;
+/**
+ * Điểm ảnh phải giải mã trong bộ nhớ (PNG có kênh alpha/tRNS/xen kẽ — pdf-lib giữ RGBA đến khi lưu, ~4–5 byte/điểm).
+ * PNG không cần giải mã và JPEG được đặt nguyên dòng nén, không tính vào đây.
+ */
+export const MAX_DECODED_BATCH_PIXELS = 200_000_000;
 /** Cạnh trang tối đa (PDF giới hạn 14.400 point). */
 export const MAX_PAGE_PT = 14_400;
 const A4: [number, number] = [595.28, 841.89];
@@ -64,55 +69,180 @@ export function imageInfo(b: Uint8Array): ImageInfo {
   throw new TakiError("FORMAT_UNSUPPORTED", `image.${kind}`);
 }
 
-function pngInfo(b: Uint8Array): ImageInfo {
-  if (b.length < 33 || ascii(b, 12, 4) !== "IHDR") throw new TakiError("INVALID_FILE", "image.png");
-  const info: ImageInfo = { kind: "png", width: u32be(b, 16), height: u32be(b, 20), orientation: 1 };
-  // pHYs trước IDAT: số điểm/mét (đơn vị 1).
+/** Màu PNG hợp lệ: kiểu màu → các độ sâu bit cho phép và số kênh. */
+const PNG_COLOR: Record<number, { depths: number[]; channels: number }> = {
+  0: { depths: [1, 2, 4, 8, 16], channels: 1 },
+  2: { depths: [8, 16], channels: 3 },
+  3: { depths: [1, 2, 4, 8], channels: 1 },
+  4: { depths: [8, 16], channels: 2 },
+  6: { depths: [8, 16], channels: 4 },
+};
+
+/** Cấu trúc PNG đã kiểm (dùng lại khi xác thực dữ liệu nén và khi đặt thẳng vào PDF). */
+export interface PngStructure {
+  width: number;
+  height: number;
+  bitDepth: number;
+  colorType: number;
+  interlace: number;
+  /** Vị trí [đầu, cuối) của dữ liệu từng IDAT. */
+  idat: [number, number][];
+  /** Bảng màu (PLTE) và trong suốt (tRNS) nếu có. */
+  plte?: [number, number];
+  trns?: [number, number];
+  animated: boolean;
+  dpiX?: number;
+  dpiY?: number;
+}
+
+/**
+ * Đi qua MỌI khối PNG (không dừng ở IDAT): bộ giải mã PNG của pdf-lib (UPNG) đọc acTL/IHDR ở bất kỳ đâu trong tệp,
+ * nên kiểm tra phải thấy đúng những gì bộ giải mã sẽ thấy. Ném INVALID_FILE với cấu trúc sai.
+ */
+export function pngStructure(b: Uint8Array): PngStructure {
+  const bad = () => new TakiError("INVALID_FILE", "image.png");
+  if (b.length < 33 || ascii(b, 12, 4) !== "IHDR" || u32be(b, 8) !== 13) throw bad();
+  const s: PngStructure = { width: u32be(b, 16), height: u32be(b, 20), bitDepth: b[24], colorType: b[25], interlace: b[28], idat: [], animated: false };
+  const color = PNG_COLOR[s.colorType];
+  if (!color || !color.depths.includes(s.bitDepth) || b[26] !== 0 || b[27] !== 0 || s.interlace > 1) throw bad();
   let o = 8;
-  for (let guard = 0; o + 12 <= b.length && guard < 10_000; guard++) {
+  let ihdr = 0;
+  for (let guard = 0; o + 8 <= b.length && guard < 2_000_000; guard++) {
     const len = u32be(b, o);
     const type = ascii(b, o + 4, 4);
-    if (type === "IEND") break;
-    if (type === "acTL") info.animated = true;
-    if (type === "fcTL" && len >= 26 && o + 8 + 20 <= b.length) {
+    if (len > 0x7fffffff) throw bad();
+    const data = o + 8;
+    const avail = Math.min(len, b.length - data);
+    if (type === "IHDR" && ++ihdr > 1) throw bad(); // hai IHDR: bộ giải mã lấy cái sau → vượt giới hạn điểm ảnh
+    if (type === "acTL" || type === "fcTL" || type === "fdAT") s.animated = true;
+    if (type === "fcTL" && avail >= 20) {
       // Khung hình APNG phải nằm trong khung ảnh (IHDR) — nếu không là tệp hỏng/cố ý gây cấp phát lớn.
-      const fw = u32be(b, o + 12), fh = u32be(b, o + 16), fx = u32be(b, o + 20), fy = u32be(b, o + 24);
-      if (!fw || !fh || fx + fw > info.width || fy + fh > info.height) throw new TakiError("INVALID_FILE", "image.png");
+      const fw = u32be(b, data + 4), fh = u32be(b, data + 8), fx = u32be(b, data + 12), fy = u32be(b, data + 16);
+      if (!fw || !fh || fx + fw > s.width || fy + fh > s.height) throw bad();
     }
-    // Không có acTL trước IDAT thì không phải APNG — dừng sớm (không phải đọc cả tệp).
-    if (type === "IDAT" && !info.animated) break;
-    if (type === "pHYs" && len >= 9 && o + 17 <= b.length && b[o + 16] === 1) {
-      info.dpiX = saneDpi(u32be(b, o + 8) * 0.0254);
-      info.dpiY = saneDpi(u32be(b, o + 12) * 0.0254);
+    if (type === "IDAT") s.idat.push([data, data + avail]);
+    if (type === "PLTE") s.plte = [data, data + avail];
+    if (type === "tRNS") s.trns = [data, data + avail];
+    if (type === "pHYs" && avail >= 9 && b[data + 8] === 1) {
+      s.dpiX = saneDpi(u32be(b, data) * 0.0254);
+      s.dpiY = saneDpi(u32be(b, data + 4) * 0.0254);
     }
-    if (len > b.length) break;
-    o += 12 + len;
+    if (type === "IEND") break;
+    if (avail < len) break; // tệp cụt
+    o = data + len + 4;
   }
+  return s;
+}
+
+function pngInfo(b: Uint8Array): ImageInfo {
+  const s = pngStructure(b);
+  const info: ImageInfo = { kind: "png", width: s.width, height: s.height, orientation: 1 };
+  if (s.animated) info.animated = true;
+  if (s.dpiX !== undefined) info.dpiX = s.dpiX;
+  if (s.dpiY !== undefined) info.dpiY = s.dpiY;
   return info;
 }
 
+/** Số byte thô (sau giải nén, trước khử bộ lọc) của dữ liệu ảnh PNG. */
+export function pngRawSize(s: Pick<PngStructure, "width" | "height" | "bitDepth" | "colorType" | "interlace">): number {
+  const bpp = PNG_COLOR[s.colorType].channels * s.bitDepth;
+  const rowBytes = (w: number) => (w > 0 ? Math.ceil((w * bpp) / 8) + 1 : 0);
+  if (!s.interlace) return rowBytes(s.width) * s.height;
+  // Adam7: 7 lượt.
+  const passes: [number, number, number, number][] = [
+    [0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2],
+  ];
+  let total = 0;
+  for (const [x0, y0, dx, dy] of passes) {
+    const w = Math.max(0, Math.ceil((s.width - x0) / dx));
+    const h = Math.max(0, Math.ceil((s.height - y0) / dy));
+    if (w && h) total += rowBytes(w) * h;
+  }
+  return total;
+}
+
+/**
+ * Xác thực dòng zlib của IDAT bằng zlib của Node (dừng khi vượt kích thước dự kiến) TRƯỚC khi đưa cho pdf-lib:
+ * bộ giải nén của UPNG có thể lặp vô hạn với dữ liệu hỏng. Dòng nén lỗi hoặc thừa dữ liệu → INVALID_FILE.
+ */
+export async function verifyPngData(b: Uint8Array, s: PngStructure = pngStructure(b)): Promise<void> {
+  if (!s.idat.length) throw new TakiError("INVALID_FILE", "image.png");
+  const expected = pngRawSize(s);
+  const zlib = await import("node:zlib");
+  await new Promise<void>((resolve, reject) => {
+    // Đầu zlib (CMF/FLG) kiểm tay; phần nén giải bằng inflateRaw — bỏ qua mã kiểm Adler-32 ở cuối như trình duyệt/pdf.js.
+    const first = s.idat.find(([a, z]) => z > a);
+    const h0 = first ? b[first[0]] : 0;
+    const h1 = first && first[1] - first[0] > 1 ? b[first[0] + 1] : s.idat[1] ? b[s.idat[1][0]] : 0;
+    if ((h0 & 0x0f) !== 8 || (h0 >> 4) > 7 || ((h0 << 8) | h1) % 31 !== 0 || h1 & 0x20) {
+      reject(new TakiError("INVALID_FILE", "image.png"));
+      return;
+    }
+    let skip = 2;
+    const inf = zlib.createInflateRaw();
+    let out = 0;
+    let done = false;
+    const fail = (e?: unknown) => {
+      if (done) return;
+      done = true;
+      inf.destroy();
+      reject(new TakiError("INVALID_FILE", "image.png", e ? { cause: e } : undefined));
+    };
+    inf.on("data", (chunk: Buffer) => {
+      out += chunk.length;
+      if (out > expected + 1024) fail();
+    });
+    inf.on("error", fail);
+    inf.on("end", () => {
+      if (done) return;
+      done = true;
+      // Thiếu dữ liệu (ảnh cụt) vẫn hợp lệ với trình xem: phần thiếu để trống. Chỉ lỗi zlib hoặc thừa mới từ chối.
+      resolve();
+    });
+    for (const [a, z] of s.idat) {
+      if (done) return;
+      const cut = Math.min(skip, z - a);
+      skip -= cut;
+      if (z - a - cut > 0) inf.write(Buffer.from(b.buffer, b.byteOffset + a + cut, z - a - cut));
+    }
+    inf.end();
+  });
+}
+
+/** Các marker mà pdf-lib (JpegEmbedder) coi là SOF — phải khớp đúng danh sách này. */
+const PDFLIB_SOF = new Set([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf]);
+
+/**
+ * Đọc JPEG chặt như bộ đặt ảnh của pdf-lib: sau SOI, mọi marker phải là 0xFF + mã, có độ dài ngay sau.
+ * Byte đệm 0xFF, marker đứng một mình (RST/TEM) hay mã lạ trước SOS → từ chối (nếu không, trình kiểm và pdf-lib
+ * đọc lệch nhau: một SOF giấu trong đoạn APP sẽ thành kích thước thật của ảnh trong PDF).
+ */
 function jpegInfo(b: Uint8Array): ImageInfo {
+  const bad = () => new TakiError("INVALID_FILE", "image.jpeg");
   const info: ImageInfo = { kind: "jpeg", width: 0, height: 0, orientation: 1 };
   let o = 2;
-  for (let guard = 0; o + 4 <= b.length && guard < 100_000; guard++) {
-    if (b[o] !== 0xff) {
-      o++;
-      continue;
-    }
+  for (let guard = 0; guard < 100_000; guard++) {
+    if (o + 4 > b.length) break;
+    if (b[o] !== 0xff) throw bad();
     const m = b[o + 1];
-    if (m === 0xff) {
-      o++;
-      continue;
-    }
-    if (m === 0xd8 || (m >= 0xd0 && m <= 0xd7) || m === 0x01) {
-      o += 2;
-      continue;
-    }
-    if (m === 0xd9 || m === 0xda) break;
+    if (m === 0xda || m === 0xd9) break;
+    if (m === 0xff || m === 0x00 || m === 0x01 || (m >= 0xd0 && m <= 0xd8)) throw bad();
     const len = u16be(b, o + 2);
-    if (len < 2) break;
+    if (len < 2 || o + 2 + len > b.length) {
+      if (info.width) break; // cụt sau SOF: kích thước đã biết
+      throw bad();
+    }
     const seg = o + 4;
-    if (m === 0xe0 && len >= 14 && ascii(b, seg, 5) === "JFIF\0") {
+    if (PDFLIB_SOF.has(m)) {
+      // Nhiều SOF: pdf-lib lấy SOF đầu còn trình đọc PDF có thể lấy SOF sau → kích thước lệch.
+      if (info.width || info.height) throw bad();
+      if (m === 0xc8 || m === 0xcc || len < 8) throw bad(); // JPG/DAC: không phải SOF thật
+      const precision = b[seg];
+      info.height = u16be(b, seg + 1);
+      info.width = u16be(b, seg + 3);
+      // Chỉ baseline/extended/progressive 8-bit (SOF0–2) được đặt thẳng vào PDF.
+      if (m > 0xc2 || precision !== 8) info.needsDecode = true;
+    } else if (m === 0xe0 && len >= 14 && ascii(b, seg, 5) === "JFIF\0") {
       const unit = b[seg + 7];
       const dx = u16be(b, seg + 8);
       const dy = u16be(b, seg + 10);
@@ -121,21 +251,11 @@ function jpegInfo(b: Uint8Array): ImageInfo {
         info.dpiY ??= saneDpi(unit === 1 ? dy : dy * 2.54);
       }
     } else if (m === 0xe1 && len >= 16 && ascii(b, seg, 6) === "Exif\0\0") {
-      readExif(b.subarray(seg + 6, Math.min(b.length, o + 2 + len)), info);
-    } else if ((m >= 0xc0 && m <= 0xc3) || (m >= 0xc5 && m <= 0xc7) || (m >= 0xc9 && m <= 0xcb) || (m >= 0xcd && m <= 0xcf)) {
-      // Nhiều SOF: pdf-lib lấy SOF đầu còn trình đọc PDF có thể lấy SOF sau → kích thước lệch, có thể cấp phát lớn.
-      if (info.width || info.height) throw new TakiError("INVALID_FILE", "image.jpeg");
-      if (seg + 5 <= b.length) {
-        const precision = b[seg];
-        info.height = u16be(b, seg + 1);
-        info.width = u16be(b, seg + 3);
-        // Chỉ baseline/extended/progressive 8-bit (SOF0–2) được đặt thẳng vào PDF.
-        if (m > 0xc2 || precision !== 8) info.needsDecode = true;
-      }
+      readExif(b.subarray(seg + 6, o + 2 + len), info);
     }
     o += 2 + len;
   }
-  if (!info.width || !info.height) throw new TakiError("INVALID_FILE", "image.jpeg");
+  if (!info.width || !info.height) throw bad();
   return info;
 }
 
@@ -294,13 +414,100 @@ export interface ImageInput {
   info?: Partial<Pick<ImageInfo, "dpiX" | "dpiY" | "orientation">>;
 }
 
+export interface EmbeddedImage {
+  ref: PDFRef;
+  width: number;
+  height: number;
+  /** Số điểm ảnh pdf-lib phải giải mã và giữ trong bộ nhớ (0 khi đặt nguyên dòng nén). */
+  decodedPixels: number;
+}
+
+/** PNG đặt nguyên IDAT được (không alpha, không xen kẽ, không tRNS): PDF hiểu bộ lọc PNG qua Predictor 15. */
+function pngPassthrough(s: PngStructure): boolean {
+  return !s.animated && s.interlace === 0 && !s.trns && (s.colorType === 0 || s.colorType === 2 || (s.colorType === 3 && !!s.plte));
+}
+
+/**
+ * Đặt MỘT ảnh PNG/JPEG vào tài liệu PDF an toàn — dùng cho ảnh → PDF và chữ ký ảnh:
+ * kiểm cấu trúc chặt, giới hạn điểm ảnh, xác thực dữ liệu nén PNG bằng zlib của Node (UPNG có thể lặp vô hạn),
+ * và đối chiếu kích thước pdf-lib đặt vào PDF với kích thước đã kiểm (không cho tệp "giấu" kích thước khác).
+ */
+export async function embedImageSafely(doc: PDFDocument, input: Uint8Array, opts: { decodedBudget?: number } = {}): Promise<EmbeddedImage> {
+  // Bản sao riêng: pdf-lib đọc `bytes.buffer` từ đầu, bỏ qua byteOffset của mảng con.
+  const bytes = input.slice();
+  const info = imageInfo(bytes);
+  assertImageSize(info);
+  if (requiresDecode(info)) throw new TakiError("FORMAT_UNSUPPORTED", `image.${info.animated ? "animated" : info.kind}`);
+  let ref: PDFRef;
+  let width: number;
+  let height: number;
+  let decodedPixels = 0;
+  try {
+    if (info.kind === "png") {
+      const s = pngStructure(bytes);
+      await verifyPngData(bytes, s);
+      if (pngPassthrough(s)) {
+        // Ghép các IDAT thành một dòng FlateDecode + Predictor 15 (đúng định dạng PNG) — không giải mã.
+        const total = s.idat.reduce((n, [a, z]) => n + (z - a), 0);
+        const data = new Uint8Array(total);
+        let at = 0;
+        for (const [a, z] of s.idat) {
+          data.set(bytes.subarray(a, z), at);
+          at += z - a;
+        }
+        const channels = PNG_COLOR[s.colorType].channels;
+        let colorSpace: unknown = PDFName.of(s.colorType === 2 ? "DeviceRGB" : "DeviceGray");
+        if (s.colorType === 3 && s.plte) {
+          const pal = bytes.subarray(s.plte[0], s.plte[1]);
+          const entries = Math.floor(pal.length / 3);
+          if (entries < 1 || entries > 256) throw new TakiError("INVALID_FILE", "image.png");
+          const hex = Array.from(pal.subarray(0, entries * 3), (x) => x.toString(16).padStart(2, "0")).join("");
+          colorSpace = doc.context.obj([PDFName.of("Indexed"), PDFName.of("DeviceRGB"), entries - 1, PDFHexString.of(hex)]);
+        }
+        const stream = doc.context.stream(data, {
+          Type: "XObject",
+          Subtype: "Image",
+          Width: s.width,
+          Height: s.height,
+          BitsPerComponent: s.bitDepth,
+          ColorSpace: colorSpace as never,
+          Filter: "FlateDecode",
+          DecodeParms: { Predictor: 15, Colors: channels, BitsPerComponent: s.bitDepth, Columns: s.width },
+        });
+        ref = doc.context.register(stream);
+        width = s.width;
+        height = s.height;
+      } else {
+        decodedPixels = s.width * s.height;
+        if (opts.decodedBudget !== undefined && decodedPixels > opts.decodedBudget) throw new TakiError("FORMAT_UNSUPPORTED", "image.batchTooLarge");
+        const img = await doc.embedPng(bytes);
+        ref = img.ref;
+        width = img.width;
+        height = img.height;
+      }
+    } else {
+      const img = await doc.embedJpg(bytes);
+      ref = img.ref;
+      width = img.width;
+      height = img.height;
+    }
+  } catch (e) {
+    if (e instanceof TakiError) throw e;
+    throw new TakiError("INVALID_FILE", `image.${info.kind}`, { cause: e });
+  }
+  // pdf-lib phải thấy đúng kích thước đã kiểm — lệch nghĩa là tệp đánh lừa bước kiểm (hai IHDR, SOF giấu…).
+  if (width !== info.width || height !== info.height) throw new TakiError("INVALID_FILE", `image.${info.kind}`);
+  return { ref, width, height, decodedPixels };
+}
+
 /**
  * Ghép ảnh thành PDF từng ảnh một: mỗi ảnh được đặt (embed) ĐÚNG MỘT lần rồi bỏ tham chiếu đầu vào;
- * có ngân sách tổng điểm ảnh cho cả lần mở.
+ * có ngân sách tổng điểm ảnh cho cả lần mở và ngân sách riêng cho điểm ảnh phải giải mã trong bộ nhớ.
  */
 export class ImageBatch {
   private doc: Promise<PDFDocument>;
   private pixels = 0;
+  private decoded = 0;
   readonly pages: { width: number; height: number }[] = [];
   constructor(opts: { title?: string } = {}) {
     this.doc = PDFDocument.create().then((d) => {
@@ -318,19 +525,13 @@ export class ImageBatch {
   }
   async add(im: ImageInput): Promise<{ width: number; height: number }> {
     const base = imageInfo(im.bytes);
-    assertImageSize(base);
-    if (requiresDecode(base)) throw new TakiError("FORMAT_UNSUPPORTED", `image.${base.animated ? "animated" : base.kind}`);
     const info: ImageInfo = { ...base, ...Object.fromEntries(Object.entries(im.info ?? {}).filter(([, v]) => v !== undefined)) };
     const doc = await this.doc;
-    let embedded;
-    try {
-      embedded = base.kind === "png" ? await doc.embedPng(im.bytes) : await doc.embedJpg(im.bytes);
-    } catch (e) {
-      throw new TakiError("INVALID_FILE", `image.${base.kind}`, { cause: e });
-    }
+    const emb = await embedImageSafely(doc, im.bytes, { decodedBudget: MAX_DECODED_BATCH_PIXELS - this.decoded });
+    this.decoded += emb.decodedPixels;
     const size = pageSizeFor(info);
     const page = doc.addPage([size.width, size.height]);
-    const name = page.node.newXObject("Im", embedded.ref);
+    const name = page.node.newXObject("Im", emb.ref);
     const m = orientationMatrix(info.orientation, size.width, size.height);
     page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...m), drawObject(name), popGraphicsState());
     this.pages.push(size);

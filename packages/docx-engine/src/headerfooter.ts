@@ -185,18 +185,24 @@ export function parsePart(xml: string, kind: HFKind, type: HFType): HFPart {
 export function sectionList(docXml: string): { xml: string; start: number }[] {
   const open = /<w:body\b[^>]*>/.exec(docXml);
   if (!open) return [];
-  const base = open.index + open[0].length;
   const out: { xml: string; start: number }[] = [];
-  for (const el of children(docXml, base)) {
-    if (el.name === "w:sectPr") out.push({ xml: el.xml, start: el.start });
-    else if (el.name === "w:p") {
-      const pPr = children(el.xml, startTag(el.xml).length).find((k) => k.name === "w:pPr");
-      if (!pPr) continue;
-      const pPrXml = el.xml.slice(pPr.start, pPr.end);
-      const sp = children(pPrXml, startTag(pPrXml).length).find((k) => k.name === "w:sectPr");
-      if (sp) out.push({ xml: sp.xml, start: el.start + pPr.start + sp.start });
+  const paraSect = (el: { xml: string; start: number }) => {
+    const pPr = children(el.xml, startTag(el.xml).length).find((k) => k.name === "w:pPr");
+    if (!pPr) return;
+    const pPrXml = el.xml.slice(pPr.start, pPr.end);
+    const sp = children(pPrXml, startTag(pPrXml).length).find((k) => k.name === "w:sectPr");
+    if (sp) out.push({ xml: sp.xml, start: el.start + pPr.start + sp.start });
+  };
+  // Đoạn ngắt section cũng có thể nằm trong điều khiển nội dung (w:sdt/w:sdtContent) hoặc w:customXml cấp thân.
+  const visit = (xml: string, from: number, offset: number, top: boolean) => {
+    for (const el of children(xml, from)) {
+      const abs = { xml: el.xml, start: offset + el.start };
+      if (top && el.name === "w:sectPr") out.push(abs);
+      else if (el.name === "w:p") paraSect(abs);
+      else if (el.name === "w:sdt" || el.name === "w:sdtContent" || el.name === "w:customXml") visit(el.xml, startTag(el.xml).length, abs.start, false);
     }
-  }
+  };
+  visit(docXml, open.index + open[0].length, 0, true);
   return out;
 }
 
@@ -462,11 +468,32 @@ function escHtml(s: string): string {
  * HTML của một phần. `fields`: "values" thay số trang thật; "chromium" dùng span pageNumber/totalPages
  * (mẫu đầu/chân trang của printToPDF).
  */
+/** Cỡ chữ (pt) và khoảng cách trước/sau đoạn (pt) theo đoạn gốc: sizePt đã sửa, ngược lại w:sz của rPr gốc. */
+export function paragraphMetrics(p: HFParagraph): { sizePt?: number; beforePt: number; afterPt: number } {
+  const sz = p.baseRPr ? /<w:sz w:val="(\d+)"/.exec(p.baseRPr)?.[1] : undefined;
+  const sp = p.basePPr ? /<w:spacing\b[^>]*>/.exec(p.basePPr)?.[0] ?? "" : "";
+  const tw = (k: string) => Math.max(0, Math.min(1440, Number(new RegExp(`w:${k}="(\\d+)"`).exec(sp)?.[1] ?? 0))) / 20;
+  return { sizePt: p.sizePt ?? (sz ? Number(sz) / 2 : undefined), beforePt: tw("before"), afterPt: tw("after") };
+}
+
+/** Chiều cao ước tính (pt) của một phần đầu/chân trang khi in (dòng × cỡ chữ × 1,2 + khoảng cách đoạn). */
+export function partHeightPt(part: HFPart | undefined, defaultSizePt = 10): number {
+  if (!part) return 0;
+  let h = 0;
+  for (const p of part.paragraphs) {
+    const m = paragraphMetrics(p);
+    const lines = 1 + p.segments.reduce((n, s) => n + ((s.text ?? "").match(/\n/g) ?? []).length, 0);
+    h += lines * (m.sizePt ?? defaultSizePt) * 1.2 + m.beforePt + m.afterPt;
+  }
+  return h;
+}
+
 export function partHtml(part: HFPart | undefined, opts: { fields: "values" | "chromium"; page?: number; total?: number } = { fields: "values" }): string {
   if (!part) return "";
   return part.paragraphs
     .map((p) => {
-      const style = [`text-align:${p.align}`, p.bold ? "font-weight:700" : "", p.italic ? "font-style:italic" : "", p.sizePt ? `font-size:${p.sizePt}pt` : "", "white-space:pre-wrap", "margin:0"].filter(Boolean).join(";");
+      const m = paragraphMetrics(p);
+      const style = [`text-align:${p.align}`, p.bold ? "font-weight:700" : "", p.italic ? "font-style:italic" : "", m.sizePt ? `font-size:${m.sizePt}pt` : "", "white-space:pre-wrap", `margin:${m.beforePt}pt 0 ${m.afterPt}pt`].filter(Boolean).join(";");
       const inner = p.segments
         .map((s) => {
           if (s.field === "PAGE") return opts.fields === "chromium" ? '<span class="pageNumber"></span>' : String(opts.page ?? 1);

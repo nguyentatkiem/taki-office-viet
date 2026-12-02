@@ -8,6 +8,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
+// Kiểm thử gửi đường dẫn trực tiếp (không qua hộp thoại Mở): bật móc cấp quyền — chỉ có tác dụng ở bản chưa đóng gói.
+process.env.TAKI_E2E_GRANT_ALL ??= "1";
+
 const require = createRequire(import.meta.url);
 const { _electron: electron } = require("playwright");
 const JSZip = require("jszip");
@@ -173,6 +176,28 @@ try {
     const t = librePdf(fixture);
     check("LibreOffice: đầu trang mới + 'Trang 1/N' + chữ đã sửa", t.includes("CÔNG TY CỔ PHẦN VÍ DỤ") && /Trang 1\s*\/\s*\d/.test(t) && t.includes("Đã duyệt"));
   }
+
+  // ---- 4b) Sửa tiếp rồi lưu lần 2 (sau lần lưu đầu, shell thay đối tượng tài liệu): vẫn giữ định dạng gốc ----
+  await pm.locator("p", { hasText: "Nội dung hư cấu dòng 5." }).first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" Lần hai");
+  await menu("save");
+  await confirmSave();
+  const saved2 = await part(fixture, "word/document.xml");
+  check("Lưu lần 2: có chữ mới của lần 2 và lần 1", saved2.includes("Lần hai") && saved2.includes("Đã duyệt"));
+  const savedParas2 = [...saved2.matchAll(/<w:p\b[^>]*>(?:(?!<\/w:p>)[\s\S])*?Nội dung hư cấu dòng \d+\.[\s\S]*?<\/w:p>/g)].map((m) => m[0]);
+  const untouched = origParas.filter((p, i) => p === savedParas2[i]);
+  check(
+    "Lưu lần 2: 69 đoạn không sửa vẫn giữ nguyên XML gốc (byte)",
+    savedParas2.length === 70 && origParas.every((p, i) => (p.includes(">Nội dung hư cấu dòng 5.<") ? true : p === savedParas2[i])),
+    `${untouched.length}/70`,
+  );
+  const p5 = savedParas2.find((p) => p.includes("Lần hai")) ?? "";
+  const o5 = origParas.find((p) => p.includes(">Nội dung hư cấu dòng 5.<")) ?? "";
+  const pPrOf = (x) => /<w:pPr>[\s\S]*?<\/w:pPr>/.exec(x)?.[0] ?? "";
+  check("Lưu lần 2: đoạn vừa sửa giữ pPr gốc", pPrOf(p5) === pPrOf(o5), pPrOf(p5).slice(0, 120));
+  const p1b = /<w:p\b(?:(?!<\/w:p>)[\s\S])*?Đã duyệt[\s\S]*?<\/w:p>/.exec(saved2)?.[0] ?? "";
+  check("Lưu lần 2: đoạn sửa ở lần 1 vẫn giữ màu đỏ/Times New Roman 13 pt", /<w:color w:val="C00000"\/>/.test(p1b) && /w:ascii="Times New Roman"/.test(p1b) && /<w:sz w:val="26"\/>/.test(p1b));
 
   // ---- 5) Xuất PDF có đầu/chân trang ----
   await menu("export-pdf");

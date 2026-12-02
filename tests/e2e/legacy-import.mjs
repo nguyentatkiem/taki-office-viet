@@ -10,6 +10,9 @@ import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
+// Kiểm thử gửi đường dẫn trực tiếp (không qua hộp thoại Mở): bật móc cấp quyền — chỉ có tác dụng ở bản chưa đóng gói.
+process.env.TAKI_E2E_GRANT_ALL ??= "1";
+
 const require = createRequire(import.meta.url);
 const { _electron: electron } = require("playwright");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");

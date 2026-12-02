@@ -85,4 +85,41 @@ describe("hộp thoại đầu trang/chân trang", () => {
     expect([...doc.querySelectorAll("textarea")].every((t) => t.disabled)).toBe(true);
     await r.done();
   });
+
+  it("xóa đoạn 1: đoạn còn lại giữ pPr/rPr gốc của chính nó; cỡ chữ 16 hiện đúng", async () => {
+    const model: HeaderFooterModel = {
+      evenAndOdd: false,
+      sections: [
+        {
+          titlePg: false,
+          landscape: false,
+          parts: [
+            {
+              kind: "header",
+              type: "default",
+              editable: true,
+              paragraphs: [
+                { align: "center", bold: false, italic: false, segments: [{ text: "Công ty Ví Dụ" }], basePPr: '<w:pPr><w:jc w:val="center"/></w:pPr>', baseRPr: "<w:rPr/>" },
+                { align: "right", bold: false, italic: true, sizePt: 16, segments: [{ text: "Số 1" }], basePPr: '<w:pPr><w:spacing w:after="0"/></w:pPr>', baseRPr: '<w:rPr><w:color w:val="1F4E9C"/></w:rPr>' },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    let applied: HeaderFooterModel | null = null;
+    const r = await render(createElement(HeaderFooterDialog, { model, readOnly: false, focus: "header", onApply: (m: HeaderFooterModel) => (applied = m), onClose: () => undefined }));
+    const header = [...r.div.ownerDocument.querySelectorAll("fieldset")].find((f) => f.querySelector("legend")?.textContent === "Đầu trang")!;
+    const sizes = [...header.querySelectorAll<HTMLSelectElement>("label.dx-hf-size select")];
+    expect(sizes[1].value).toBe("16");
+    const del = [...header.querySelectorAll("button")].find((b) => b.textContent === "Xóa đoạn")!;
+    await click(del);
+    await click([...r.div.ownerDocument.querySelectorAll("button")].find((b) => b.textContent === "Áp dụng")!);
+    const p = (applied as unknown as HeaderFooterModel).sections[0].parts[0].paragraphs;
+    expect(p).toHaveLength(1);
+    expect(p[0].baseRPr).toContain("1F4E9C");
+    expect(p[0].basePPr).toContain("w:spacing");
+    await r.done();
+  });
 });
+

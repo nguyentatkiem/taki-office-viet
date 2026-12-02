@@ -1,4 +1,5 @@
-import type { Para, Shape, Slide, ThemeModel } from "./model";
+import type { Para, Shape, Slide, TableModel, ThemeModel } from "./model";
+import { restyle } from "./table";
 import { child, el, els, find, setAttr, type XDoc } from "./xml";
 
 /** Khóa màu theme theo thứ tự trong a:clrScheme. */
@@ -37,10 +38,23 @@ export function themedShape(s: Shape, theme: ThemeModel): Shape {
   if (s.defaultFontRef) n.defaultFont = s.defaultFontRef === "+mj" ? theme.major : theme.minor;
   if (s.paragraphs) n.paragraphs = themedParas(s.paragraphs, theme);
   if (s.children) n.children = s.children.map((c) => themedShape(c, theme));
+  if (s.table) n.table = themedTable(s.table, theme);
   if (s.chart && !s.chart.target) {
     // Biểu đồ mới: màu chuỗi theo accent của theme
     n.chart = { ...s.chart, series: s.chart.series.map((x, i) => (x.color ? x : { ...x, color: theme.colors[`accent${(i % 6) + 1}`] })) };
   }
+  return n;
+}
+
+/** Bảng: chữ ô theo theme; màu kiểu bảng (tiêu đề/xen kẽ) tính lại theo accent1 của theme hiện tại. */
+function themedTable(t: TableModel, theme: ThemeModel): TableModel {
+  const accent = theme.colors.accent1;
+  const n: TableModel = {
+    ...t,
+    styleInfo: t.styleInfo && accent ? { ...t.styleInfo, accent } : t.styleInfo,
+    rows: t.rows.map((row) => ({ ...row, cells: row.cells.map((c) => ({ ...c, paras: themedParas(c.paras, theme) ?? c.paras })) })),
+  };
+  if (n.styleInfo && n.styleInfo.accent !== t.styleInfo?.accent) restyle(n);
   return n;
 }
 

@@ -52,6 +52,8 @@ import {
   listOptions,
   newChart,
   parseSourceRef,
+  pivotCutBy,
+  pivotInRange,
   precedents,
   removeDuplicates,
   ruleAt,
@@ -156,6 +158,25 @@ function tsvParse(text: string): string[][] {
   return rows;
 }
 const tsvCell = (s: string) => (/[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+
+/** Nguồn lớn hơn mức này: tự làm mới chỉ chạy khi sửa trực tiếp ô nguồn (không theo công thức). */
+const AUTO_PIVOT_INDIRECT_MAX = 200_000;
+function hasFormulaIn(sheet: { cells: Map<string, { f?: string }> }, rg: { r1: number; c1: number; r2: number; c2: number }): boolean {
+  for (const [k, c] of sheet.cells) {
+    if (!c.f) continue;
+    const [r, cc] = parseKey(k);
+    if (r >= rg.r1 && r <= rg.r2 && cc >= rg.c1 && cc <= rg.c2) return true;
+  }
+  return false;
+}
+
+/** Khóa so sánh định nghĩa PivotTable (bỏ các trường tạm: id, phần đã dựng, vùng, cờ). Nguồn chuẩn hóa kèm sheet. */
+function pivotDefKey(p: PivotModel, hostName: string): string {
+  const ref = parseSourceRef(p.source, hostName);
+  const source = ref ? `${ref.sheet.toLowerCase()}!${rangeA1(ref.range)}` : p.source;
+  const { name, rows, cols, values, filters, subtotals, grandRows, grandCols, sort, dateGroups, autoRefresh } = p;
+  return JSON.stringify({ name, source, rows, cols, values, filters, subtotals, grandRows, grandCols, sort, dateGroups: dateGroups ?? null, autoRefresh: !!autoRefresh });
+}
 
 export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetEditor({ doc, host, active }, ref) {
   const modelRef = useRef<WorkbookModel>(newWorkbook());
@@ -313,12 +334,23 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
         let any = false;
         for (const pv of auto) {
           const ref = parseSourceRef(pv.source, hs.name);
-          const cells = ref && touched.get(ref.sheet.toLowerCase());
-          if (!ref || !cells?.some(([r, c]) => r >= ref.range.r1 && r <= ref.range.r2 && c >= ref.range.c1 && c <= ref.range.c2)) continue;
+          if (!ref) continue;
+          const cells = touched.get(ref.sheet.toLowerCase());
+          const direct = !!cells?.some(([r, c]) => r >= ref.range.r1 && r <= ref.range.r2 && c >= ref.range.c1 && c <= ref.range.c2);
+          // Gián tiếp: nguồn có công thức (giá trị có thể đổi sau khi tính lại). Bỏ qua với nguồn rất lớn
+          // để mỗi lần gõ không phải tính lại cả PivotTable — khi đó dùng Làm mới (ghi trong chú thích tùy chọn).
+          const srcSheet = m.sheets.find((x) => x.name.toLowerCase() === ref.sheet.toLowerCase());
+          const area = (ref.range.r2 - ref.range.r1 + 1) * (ref.range.c2 - ref.range.c1 + 1);
+          const indirect = !direct && !!srcSheet && area <= AUTO_PIVOT_INDIRECT_MAX && hasFormulaIn(srcSheet, ref.range);
+          if (!direct && !indirect) continue;
           const res = computePivot(m, pv, hs.name);
           if (!res.ok) continue;
           const rr = renderPivot(hs, pv, res.layout);
-          if (rr.overlap.length) continue;
+          if (rr.overlap.length) {
+            host.notify(`Không tự làm mới PivotTable “${pv.name}”: kết quả mới sẽ đè lên dữ liệu tại ${rr.overlap.slice(0, 3).join(", ")}.`, "warning");
+            continue;
+          }
+          if (!rr.changes.length && !direct) continue;
           const extra = rr.changes.map((x) => ({ sheet: hi, ...x }));
           applyChanges(m, extra, "forward");
           real.push(...extra);
@@ -683,12 +715,7 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
     const rows = what.includes("Row");
     const at = what === "insRowBelow" ? rg.r2 + 1 : what === "insColRight" ? rg.c2 + 1 : rows ? rg.r1 : rg.c1;
     const span = what.startsWith("del") ? (rows ? nRows : nCols) : 0;
-    const cuts = (sh.pivots ?? []).find((pv) => {
-      const e = pv.extent;
-      if (!e) return false;
-      const [a, b] = rows ? [e.r1, e.r2] : [e.c1, e.c2];
-      return span ? at <= b && at + span - 1 >= a && !(at <= a && at + span - 1 >= b) : at > a && at <= b;
-    });
+    const cuts = pivotCutBy(sh, rows ? "rows" : "cols", at, span);
     if (cuts) {
       host.notify(`Không ${span ? "xóa" : "chèn"} ${rows ? "hàng" : "cột"} cắt ngang PivotTable “${cuts.name}” — hãy di chuyển hoặc xóa PivotTable trước.`, "warning");
       return;
@@ -722,6 +749,8 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
 
   const doSort = (range: Range, col: number, dir: "asc" | "desc", header: boolean) => {
     if (!guard()) return;
+    const pvIn = pivotInRange(sheet, range);
+    if (pvIn) return host.notify(`Không sắp xếp được vùng có PivotTable “${pvIn.name}” — dùng tùy chọn Sắp xếp trong Sửa PivotTable.`, "warning");
     const ch: CellChange[] = [];
     const before = new Map<string, CellModel | undefined>();
     for (let r = range.r1; r <= range.r2; r++) for (let c = range.c1; c <= range.c2; c++) before.set(key(r, c), sheet.cells.get(key(r, c)));
@@ -1471,6 +1500,19 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
     // Kiểm tra trước (không đổi model) để hỏi khi đè dữ liệu.
     const probe = computePivot(m, pv, defaultSheet);
     if (!probe.ok) return host.notify(PIVOT_ERROR_TEXT[probe.error], "error");
+    // Lưu nguồn kèm tên sheet: làm mới về sau tính theo sheet chứa PivotTable, không theo sheet đang mở lúc tạo.
+    pv.source = `${quoteSheet(probe.src.sheet.name)}!${rangeA1(probe.src.range).replace(/([A-Z]+)(\d+)/g, "$$$1$$$2")}`;
+    // “Cập nhật” khi định nghĩa không đổi và kết quả không đổi: không tạo bước hoàn tác, không đánh dấu đã sửa.
+    if (edit && hostIdx === edit.sheet && place.kind !== "new") {
+      const prev = m.sheets[edit.sheet].pivots?.find((x) => x.id === edit.id);
+      if (prev && pivotDefKey(prev, m.sheets[edit.sheet].name) === pivotDefKey(pv, m.sheets[edit.sheet].name)) {
+        const same = prev.foreign || prev.readOnly || !renderPivot(m.sheets[edit.sheet], { ...pv, extent: prev.extent }, probe.layout).changes.length;
+        if (same) {
+          setDialog(null);
+          return host.notify("PivotTable không có thay đổi.", "info");
+        }
+      }
+    }
     if (hostIdx >= 0 && m.sheets[hostIdx] === probe.src.sheet) {
       const sr = probe.src.range;
       const er = { r1: anchor.r, c1: anchor.c, r2: anchor.r + probe.layout.height - 1, c2: anchor.c + probe.layout.width - 1 };

@@ -31,6 +31,7 @@ import {
   type HFKind,
   type HFPart,
   type PageSetup,
+  type PrintInfo,
 } from "@taki/docx-engine";
 import { HeaderFooterDialog } from "./HeaderFooter";
 import { buildPdfSections } from "./pdfSections";
@@ -120,10 +121,16 @@ const WARNING_KEYS = Object.keys(WARNING_TEXT);
 
 export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref: ForwardedRef<EditorHandle>) {
   const { doc, host } = props;
-  const [loaded, setLoaded] = useState<{ html: string; warnings: string[]; setup: FullSetup; comments: CommentInfo[]; source?: DocxSource; hf?: HeaderFooterModel } | null>(null);
+  const [loaded, setLoaded] = useState<{ html: string; warnings: string[]; setup: FullSetup; comments: CommentInfo[]; source?: DocxSource; hf?: HeaderFooterModel; print?: PrintInfo } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const docRef = useRef(doc);
+  docRef.current = doc;
 
+  // Chỉ nạp lại khi đúng tài liệu/nội dung đổi (mở tệp khác, tải lại sau sửa ngoài). Sau khi Lưu, shell thay
+  // đối tượng `doc` (tên/định dạng mới) nhưng giữ nguyên bytes: KHÔNG được nhập lại — nhập lại sinh tiền tố
+  // mã khối mới, ảnh chụp khối và HTML trong trình soạn vẫn mang tiền tố cũ → lần lưu sau mất hết định dạng.
   useEffect(() => {
+    const doc = docRef.current;
     let alive = true;
     (async () => {
       try {
@@ -140,7 +147,7 @@ export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref
           margins: r.page?.margins ?? { ...DEFAULT_MARGINS },
         };
         const warnings = [...new Set([...(r.source ? [] : ["formattingSimplified"]), ...r.warnings, ...fromDoc])];
-        if (alive) setLoaded({ html: r.html || "<p></p>", warnings, setup, comments: r.comments, source: r.source, hf: r.headerFooter });
+        if (alive) setLoaded({ html: r.html || "<p></p>", warnings, setup, comments: r.comments, source: r.source, hf: r.headerFooter, print: r.print });
       } catch (e) {
         console.error(e);
         if (alive) setError("Không đọc được nội dung DOCX. Tệp có thể bị hỏng hoặc dùng cấu trúc chưa hỗ trợ.");
@@ -149,7 +156,7 @@ export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref
     return () => {
       alive = false;
     };
-  }, [doc]);
+  }, [doc.docId, doc.bytes]);
 
   if (error) {
     return (
@@ -167,10 +174,10 @@ export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref
       </div>
     );
   }
-  return <DocsInner {...props} ref={ref} initialHtml={loaded.html} initialWarnings={loaded.warnings} initialSetup={loaded.setup} initialComments={loaded.comments} source={loaded.source} initialHf={loaded.hf} host={host} />;
+  return <DocsInner {...props} ref={ref} initialHtml={loaded.html} initialWarnings={loaded.warnings} initialSetup={loaded.setup} initialComments={loaded.comments} source={loaded.source} initialHf={loaded.hf} print={loaded.print} host={host} />;
 });
 
-type InnerProps = EditorProps & { initialHtml: string; initialWarnings: string[]; initialSetup: FullSetup; initialComments: CommentInfo[]; source?: DocxSource; initialHf?: HeaderFooterModel };
+type InnerProps = EditorProps & { initialHtml: string; initialWarnings: string[]; initialSetup: FullSetup; initialComments: CommentInfo[]; source?: DocxSource; initialHf?: HeaderFooterModel; print?: PrintInfo };
 
 /** Đầu/chân trang hiển thị trong khung trang (chỉ đọc, bấm đúp để sửa). */
 function HfBand({ part, kind, page, total, onOpen }: { part: HFPart | undefined; kind: HFKind; page: number; total: number; onOpen: () => void }) {
@@ -196,7 +203,7 @@ function storedAuthor(): string | null {
   }
 }
 
-const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml, initialWarnings, initialSetup, initialComments, source, initialHf }: InnerProps, ref: ForwardedRef<EditorHandle>) {
+const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml, initialWarnings, initialSetup, initialComments, source, initialHf, print }: InnerProps, ref: ForwardedRef<EditorHandle>) {
   const readOnly = doc.readOnly;
   const [setup, setSetup] = useState<FullSetup>(initialSetup);
   const setupRef = useRef(setup);
@@ -802,6 +809,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
             prefix: source?.prefix,
             setup: s,
             setupChanged: JSON.stringify(s) !== JSON.stringify(initialSetup),
+            initialSetup,
+            print,
             title,
             css: DOC_TYPO,
             final: editor ? !!trackKey.getState(editor.state)?.final : false,

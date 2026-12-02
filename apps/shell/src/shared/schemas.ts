@@ -55,7 +55,8 @@ export const ExportRequestSchema = z.object({
         })
         .strict()
         .optional(),
-      sections: z.array(pdfSection).min(1).max(500).optional(),
+      // Khớp MAX_PDF_SECTIONS của trình Word (section tương thích đã được gộp trước khi gửi).
+      sections: z.array(pdfSection).min(1).max(2000).optional(),
       evenAndOdd: z.boolean().optional(),
     })
     .optional(),

@@ -601,7 +601,10 @@ export function readTable(tbl: XEl | undefined, theme: Theme): TableModel {
     }),
   }));
   const out: TableModel = { cols, rows, colKeys: cols.map((_, i) => `c${i}`) };
-  if (hasStyle) out.styleInfo = { firstRow, bandRow, accent };
+  if (hasStyle) {
+    const styleId = textOf(child(tblPr, "a:tableStyleId")).trim();
+    out.styleInfo = { firstRow, bandRow, accent, ...(/^\{[0-9A-Fa-f-]{36}\}$/.test(styleId) ? { styleId } : {}) };
+  }
   return out;
 }
 

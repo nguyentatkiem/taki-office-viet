@@ -6,7 +6,7 @@ import { injectCharts, readCharts, sheetPathsOf } from "./charts";
 import { readCondFormats, writeCondFormats } from "./condfmt";
 import { DEFAULT_COL_PX, key, newSheet, parseKey, parseRangeA1, typeOf, usedExtent, type BorderLine, type CellBorder, type CellModel, type CellStyle, type CellValue, type FilterColumnModel, type SheetModel, type WorkbookModel } from "./model";
 import { readValidations, writeValidations } from "./validation";
-import { injectPivots, readPivots } from "./pivot";
+import { alignPivotFieldsToHeaders, injectPivots, readPivots } from "./pivot";
 
 /** Handle giữ workbook gốc để ghi ngược, bảo toàn phần chưa sửa mà thư viện giữ được. */
 export interface XlsxHandle {
@@ -296,6 +296,8 @@ export async function loadXlsx(bytes: Uint8Array): Promise<LoadResult> {
         all += list.length;
       }
     }
+    // Chỉ số trường trong tệp là chỉ số cache: khớp lại theo tên tiêu đề nguồn hiện tại.
+    for (const s of sheets) for (const p of s.pivots ?? []) alignPivotFieldsToHeaders(model, s, p);
     if (all) {
       const wi = warnings.indexOf("pivotsMayBeLost");
       if (wi >= 0) warnings.splice(wi, 1);
@@ -398,12 +400,22 @@ export async function saveXlsx(model: WorkbookModel, handle?: XlsxHandle): Promi
       sheet.sourceMerges = [];
     }
     // Phát lại chèn/xóa hàng cột để style ô chưa sửa đi theo dữ liệu.
+    // Trang tính chưa có định nghĩa cột (sổ mới, trang thêm trong phiên, trang trống) có `_columns = null`:
+    // ExcelJS.spliceColumns đọc `_columns.length` sau khi đã dời hàng → lỗi. Khởi tạo mảng rỗng trước.
+    const wsCols = ws as unknown as { _columns: unknown[] | null };
+    if (!wsCols._columns) wsCols._columns = [];
     for (const op of sheet.ops) {
-      if (op.kind === "rows") {
-        if (op.delta > 0) ws.spliceRows(op.at + 1, 0, ...Array.from({ length: op.delta }, () => []));
-        else ws.spliceRows(op.at + 1, -op.delta);
-      } else if (op.delta > 0) ws.spliceColumns(op.at + 1, 0, ...Array.from({ length: op.delta }, () => []));
-      else ws.spliceColumns(op.at + 1, -op.delta);
+      // Việc phát lại chỉ để style ô chưa sửa đi theo dữ liệu; giá trị lấy từ model ở dưới.
+      // Một lần phát lại lỗi không được làm hỏng cả lần lưu (nếu không, mọi lần lưu sau cũng lỗi).
+      try {
+        if (op.kind === "rows") {
+          if (op.delta > 0) ws.spliceRows(op.at + 1, 0, ...Array.from({ length: op.delta }, () => []));
+          else ws.spliceRows(op.at + 1, -op.delta);
+        } else if (op.delta > 0) ws.spliceColumns(op.at + 1, 0, ...Array.from({ length: op.delta }, () => []));
+        else ws.spliceColumns(op.at + 1, -op.delta);
+      } catch (e) {
+        console.warn("[xlsx] bỏ qua phát lại chèn/xóa", op, (e as Error).message);
+      }
     }
     sheet.ops = [];
     // Gộp/tách ô theo thay đổi trong phiên.

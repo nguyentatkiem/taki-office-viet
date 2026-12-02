@@ -1,4 +1,4 @@
-import { newId, type Deck, type Para, type Run, type Shape, type Slide } from "@taki/pptx-engine";
+import { newId, schemeKey, type Deck, type Para, type Run, type Shape, type Slide, type ThemeModel } from "@taki/pptx-engine";
 
 /** Thao tác thuần trên deck (bất biến): mỗi hàm trả về deck mới. */
 
@@ -199,3 +199,54 @@ export const parseCm = (s: string) => {
   const v = Number(s.replace(",", "."));
   return Number.isFinite(v) ? Math.round(v * EMU_PER_CM) : null;
 };
+
+// ---------- P1 · Thiết kế / chuyển trang ----------
+
+export const SLIDE_SIZES = { "16:9": { cx: 12192000, cy: 6858000 }, "4:3": { cx: 9144000, cy: 6858000 } } as const;
+export type SlideRatio = keyof typeof SLIDE_SIZES;
+
+/** Các đối tượng sửa được nằm (một phần) ngoài khung slide mới. */
+export function overflowingShapes(deck: Deck, size: { cx: number; cy: number }): number {
+  let n = 0;
+  for (const s of deck.slides) for (const sh of s.shapes) if (sh.editable && (sh.x + sh.w > size.cx + 1 || sh.y + sh.h > size.cy + 1 || sh.x < -1 || sh.y < -1)) n++;
+  return n;
+}
+
+/**
+ * Đổi kích thước slide. "scale": co giãn vị trí/kích thước đối tượng sửa được theo tỉ lệ (layout/master co giãn khi lưu);
+ * "keep": giữ nguyên đối tượng (có thể tràn ra ngoài — UI cảnh báo trước).
+ */
+export function resizeDeck(deck: Deck, size: { cx: number; cy: number }, mode: "scale" | "keep"): Deck {
+  const fx = size.cx / deck.size.cx;
+  const fy = size.cy / deck.size.cy;
+  const slides =
+    mode === "keep"
+      ? deck.slides
+      : deck.slides.map((s) => ({
+          ...s,
+          shapes: s.shapes.map((sh) => (sh.editable ? { ...sh, x: Math.round(sh.x * fx), y: Math.round(sh.y * fy), w: Math.round(sh.w * fx), h: Math.round(sh.h * fy) } : sh)),
+        }));
+  return { ...deck, size: { ...size }, sizeMode: mode, slides };
+}
+
+/** Áp dụng thay đổi cho slide hiện tại hoặc mọi slide. */
+export function mapSlides(deck: Deck, idx: number, all: boolean, fn: (s: Slide) => Slide): Deck {
+  return all ? { ...deck, slides: deck.slides.map(fn) } : updateSlide(deck, idx, fn);
+}
+
+/** Bỏ tham chiếu theme (schemeClr / +mj) của run khi người dùng đã đổi màu/phông trực tiếp. */
+export function dropStaleRefs(paras: Para[], theme: ThemeModel | undefined): Para[] {
+  if (!theme) return paras;
+  return paras.map((p) => ({
+    ...p,
+    runs: p.runs.map((r) => {
+      if (!r.colorRef && !r.fontRef) return r;
+      const n = { ...r };
+      const exp = r.colorRef ? theme.colors[schemeKey(r.colorRef)] : undefined;
+      if (r.colorRef && exp && r.color && r.color.toUpperCase() !== exp.toUpperCase()) delete n.colorRef;
+      if (r.fontRef && r.font && r.font !== (r.fontRef === "+mj" ? theme.major : theme.minor)) delete n.fontRef;
+      return n;
+    }),
+  }));
+}
+

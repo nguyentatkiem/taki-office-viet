@@ -117,3 +117,100 @@
 .ps-present-sep { width: 1px; height: 18px; background: rgba(255,255,255,.3); }
 
 @media (max-width: 1100px) { .ps-format { width: 230px; } .ps-rail { width: 170px; } }
+
+/* P1 · bố cục giữa: canvas + khung ghi chú */
+.ps-center { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.ps-center > .ps-canvas { flex: 1; min-height: 0; position: relative; }
+.ps-notes-pane { border-top: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; flex-shrink: 0; }
+.ps-notes-label { font-size: 11px; color: var(--text-3); padding: 4px 14px 0; }
+.ps-notes-input { border: 0; resize: vertical; min-height: 56px; height: 72px; max-height: 260px; padding: 4px 14px 8px; font: 13px/1.45 var(--font-ui); background: transparent; color: var(--text); outline: none; }
+.ps-notes-input:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+
+/* P1 · bảng, media */
+.ps-table { border-collapse: collapse; table-layout: fixed; }
+.ps-table td { border: 1px solid #fff; padding: 4px 6px; overflow: hidden; }
+.ps-media { position: relative; background: #111; }
+.ps-media-empty { width: 100%; height: 100%; background: linear-gradient(135deg, #2b2b2b, #111); }
+.ps-media-badge { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 54px; height: 54px; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; display: grid; place-items: center; font-size: 24px; pointer-events: none; }
+.ps-media-label { position: absolute; left: 6px; bottom: 6px; background: rgba(0,0,0,.6); color: #fff; font: 12px var(--font-ui, sans-serif); padding: 2px 7px; border-radius: 3px; pointer-events: none; }
+
+/* P1 · ribbon thiết kế / chuyển tiếp / hoạt ảnh */
+.ps-themes { display: flex; gap: 6px; }
+.ps-theme { display: flex; flex-direction: column; align-items: center; gap: 2px; border: 1px solid transparent; background: transparent; padding: 2px; border-radius: var(--radius-sm); cursor: pointer; }
+.ps-theme:hover:not(:disabled) { border-color: var(--border-strong); }
+.ps-theme.is-active { border-color: var(--c-slides); box-shadow: 0 0 0 1px var(--c-slides); }
+.ps-theme:disabled { opacity: .5; cursor: not-allowed; }
+.ps-theme-face { position: relative; width: 66px; height: 40px; border: 1px solid var(--border); border-radius: 3px; display: grid; place-items: center; font-size: 16px; font-weight: 600; overflow: hidden; }
+.ps-theme-bar { position: absolute; left: 0; right: 0; bottom: 0; display: flex; height: 6px; }
+.ps-theme-bar i { flex: 1; }
+.ps-theme-name { font-size: 11px; color: var(--text-2); white-space: nowrap; }
+.ps-chip { height: 26px; padding: 0 10px; border: 1px solid var(--border); background: var(--surface); border-radius: 999px; cursor: pointer; font-size: 12.5px; color: var(--text); }
+.ps-chip:hover:not(:disabled) { background: var(--surface-2); }
+.ps-chip.is-active { border-color: var(--c-slides); color: var(--c-slides); font-weight: 600; }
+.ps-chip:disabled { cursor: default; }
+.ps-big { position: relative; }
+.ps-check { position: absolute; top: 2px; right: 4px; color: var(--c-slides); font-weight: 700; }
+.ps-anim-list { max-height: 64px; min-width: 260px; overflow-y: auto; font-size: 12.5px; }
+.ps-anim-item { padding: 1px 0; }
+.ps-anim-n { display: inline-grid; place-items: center; min-width: 18px; height: 18px; border-radius: 3px; background: var(--surface-3); font-size: 11px; margin-right: 4px; }
+
+/* P1 · hộp thoại biểu đồ */
+.ps-modal-backdrop { position: fixed; inset: 0; z-index: 1500; background: rgba(0,0,0,.35); display: grid; place-items: center; }
+.ps-modal { background: var(--surface); color: var(--text); border-radius: var(--radius); box-shadow: var(--shadow-lg); padding: 16px 18px; max-width: min(920px, 96vw); max-height: 92vh; overflow: auto; }
+.ps-modal h2 { margin: 0 0 10px; font-size: 16px; }
+.ps-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.ps-chart-cfg { display: flex; gap: 16px; flex-wrap: wrap; }
+.ps-chart-left { display: flex; flex-direction: column; gap: 8px; min-width: 0; flex: 1; }
+.ps-chart-left label { font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; }
+.ps-field { display: flex !important; flex-direction: column; align-items: stretch !important; }
+.ps-chart-preview { border: 1px solid var(--border); border-radius: var(--radius-sm); background: #fff; align-self: flex-start; }
+.ps-grid-wrap { max-height: 280px; overflow: auto; }
+.ps-grid { border-collapse: collapse; }
+.ps-grid th, .ps-grid td { padding: 2px; border: 1px solid var(--border); white-space: nowrap; }
+.ps-grid thead th { background: var(--surface-2); }
+.ps-grid input { width: 110px; }
+.ps-grid .ps-numcell { width: 80px; text-align: right; }
+.ps-x { border: 0; background: transparent; cursor: pointer; color: var(--text-3); font-size: 15px; padding: 0 4px; }
+.ps-x:hover:not(:disabled) { color: var(--danger, #c62828); }
+.ps-x:disabled { opacity: .3; }
+
+/* P1 · xem trước chuyển trang (trên canvas) */
+.ps-trpreview { position: absolute; inset: 0; z-index: 20; background: rgba(0,0,0,.55); display: grid; place-items: center; cursor: pointer; }
+.ps-trpreview-box { background: #000; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+
+/* P1 · hiệu ứng chuyển trang (dùng chung trình chiếu + xem trước) */
+.ps-tr { animation-timing-function: ease-out; animation-fill-mode: both; }
+.ps-tr-fade { animation-name: ps-tr-fade; }
+.ps-tr-push-l, .ps-tr-cover-l { animation-name: ps-tr-from-right; }
+.ps-tr-push-r, .ps-tr-cover-r { animation-name: ps-tr-from-left; }
+.ps-tr-push-u, .ps-tr-cover-u { animation-name: ps-tr-from-bottom; }
+.ps-tr-push-d, .ps-tr-cover-d { animation-name: ps-tr-from-top; }
+.ps-tr-cover-l, .ps-tr-cover-r, .ps-tr-cover-u, .ps-tr-cover-d { box-shadow: 0 0 24px rgba(0,0,0,.6); }
+.ps-tr-wipe-r { animation-name: ps-tr-wipe-r; }
+.ps-tr-wipe-l { animation-name: ps-tr-wipe-l; }
+.ps-tr-wipe-u { animation-name: ps-tr-wipe-u; }
+.ps-tr-wipe-d { animation-name: ps-tr-wipe-d; }
+.ps-tr-split { animation-name: ps-tr-split; }
+@keyframes ps-tr-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ps-tr-from-right { from { transform: translateX(100%); } to { transform: none; } }
+@keyframes ps-tr-from-left { from { transform: translateX(-100%); } to { transform: none; } }
+@keyframes ps-tr-from-bottom { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes ps-tr-from-top { from { transform: translateY(-100%); } to { transform: none; } }
+@keyframes ps-tr-wipe-r { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes ps-tr-wipe-l { from { clip-path: inset(0 0 0 100%); } to { clip-path: inset(0 0 0 0); } }
+@keyframes ps-tr-wipe-u { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes ps-tr-wipe-d { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes ps-tr-split { from { clip-path: inset(0 50% 0 50%); } to { clip-path: inset(0 0 0 0); } }
+@media (prefers-reduced-motion: reduce) { .ps-tr { animation-duration: 1ms !important; } }
+
+/* P1 · chế độ người thuyết trình */
+.ps-presenter { position: absolute; inset: 0; display: flex; gap: 24px; padding: 24px 24px 80px; color: #eee; font-family: var(--font-ui); background: #1b1b1b; }
+.ps-presenter-main { flex: 1.9; min-width: 0; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.ps-presenter-side { flex: 1; min-width: 260px; display: flex; flex-direction: column; gap: 8px; cursor: default; }
+.ps-presenter-label { font-size: 13px; color: #aaa; text-transform: uppercase; letter-spacing: .04em; }
+.ps-presenter-timer { display: flex; align-items: center; gap: 8px; font-size: 28px; font-variant-numeric: tabular-nums; }
+.ps-presenter-clock { margin-left: auto; font-size: 16px; color: #aaa; }
+.ps-presenter-none { color: #888; padding: 20px 0; }
+.ps-presenter-notes { flex: 1; min-height: 80px; overflow-y: auto; background: #262626; border-radius: 6px; padding: 10px 12px; font-size: 18px; line-height: 1.5; white-space: pre-wrap; user-select: text; }
+.ps-presenter-hint { font-size: 12px; color: #888; }
+.ps-present.is-presenter { cursor: default; }

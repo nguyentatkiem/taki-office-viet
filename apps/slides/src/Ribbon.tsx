@@ -1,15 +1,18 @@
 import { useState, type ReactNode } from "react";
+import { THEME_PRESETS, type ChartType, type ThemeModel, type Transition, type TransitionType } from "@taki/pptx-engine";
 import { Icon, ToolButton } from "@taki/ui";
-import type { FormatState, SlideActions } from "./actions";
+import type { DesignState, FormatState, SlideActions } from "./actions";
 
 export const FONTS = ["Arial", "Calibri", "Calibri Light", "Cambria", "Georgia", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", "Roboto", "Noto Sans", "Montserrat"];
 export const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 72, 96];
 
-type Tab = "home" | "insert" | "design" | "show" | "view";
+type Tab = "home" | "insert" | "design" | "trans" | "anim" | "show" | "view";
 const TABS: [Tab, string][] = [
   ["home", "Trang đầu"],
   ["insert", "Chèn"],
   ["design", "Thiết kế"],
+  ["trans", "Chuyển tiếp"],
+  ["anim", "Hoạt ảnh"],
   ["show", "Trình chiếu"],
   ["view", "Xem"],
 ];
@@ -24,6 +27,46 @@ function Big({ icon, label, onClick, disabled, children, title }: { icon: string
   );
 }
 
+const TRANSITIONS: [TransitionType, string, string][] = [
+  ["none", "Không", "close"],
+  ["fade", "Mờ dần", "eye"],
+  ["push", "Đẩy", "chevronRight"],
+  ["wipe", "Quét", "split"],
+  ["split", "Tách đôi", "layers"],
+  ["cover", "Che phủ", "copy"],
+];
+const DIRS: [NonNullable<Transition["dir"]>, string][] = [
+  ["l", "Từ phải sang trái"],
+  ["r", "Từ trái sang phải"],
+  ["u", "Từ dưới lên"],
+  ["d", "Từ trên xuống"],
+];
+const CHARTS: [ChartType, string][] = [
+  ["col", "Cột"],
+  ["bar", "Thanh ngang"],
+  ["line", "Đường"],
+  ["pie", "Tròn"],
+];
+
+function ThemeCard({ t, active, onClick, disabled }: { t: ThemeModel & { name?: string }; active: boolean; onClick: () => void; disabled?: boolean }) {
+  const c = t.colors;
+  return (
+    <button type="button" className={`ps-theme ${active ? "is-active" : ""}`} onClick={onClick} disabled={disabled} aria-pressed={active} title={`${t.name} · ${t.major} / ${t.minor}`}>
+      <span className="ps-theme-face" style={{ background: "#" + (c.lt1 ?? "FFFFFF"), color: "#" + (c.dk1 ?? "000000"), fontFamily: t.major }}>
+        Aa
+        <span className="ps-theme-bar">
+          {["accent1", "accent2", "accent3", "accent4"].map((k) => <i key={k} style={{ background: "#" + (c[k] ?? "999999") }} />)}
+        </span>
+      </span>
+      <span className="ps-theme-name">{t.name}</span>
+    </button>
+  );
+}
+
+function sameTheme(a?: ThemeModel, b?: ThemeModel) {
+  return !!a && !!b && a.major === b.major && a.minor === b.minor && ["accent1", "accent2", "dk1", "lt1"].every((k) => a.colors[k]?.toUpperCase() === b.colors[k]?.toUpperCase());
+}
+
 function Group({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="ps-group" role="group" aria-label={label}>
@@ -33,9 +76,19 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-export function Ribbon({ f, a, readOnly, sizeInfo, panelOpen, hiddenCurrent }: { f: FormatState; a: SlideActions; readOnly: boolean; sizeInfo: string; panelOpen: boolean; hiddenCurrent: boolean }) {
+export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }: { f: FormatState; a: SlideActions; d: DesignState; readOnly: boolean; sizeInfo: string; panelOpen: boolean; hiddenCurrent: boolean }) {
   const [tab, setTab] = useState<Tab>("home");
   const [shapeMenu, setShapeMenu] = useState(false);
+  const [chartMenu, setChartMenu] = useState(false);
+  const [sizeMode, setSizeMode] = useState<"scale" | "keep">("scale");
+  const [bgAll, setBgAll] = useState(false);
+  const tr: Transition = d.transition ?? { type: "none", duration: 700 };
+  const setTr = (patch: Partial<Transition>, all = false) => {
+    const n: Transition = { ...tr, ...patch };
+    delete n.original;
+    if (n.type === "split" || n.type === "fade" || n.type === "none") delete n.dir;
+    a.setTransition(n.type === "none" ? undefined : n, all);
+  };
   const noText = readOnly || !f.hasText;
   const noSel = readOnly || !f.count;
   const font = f.font === "mixed" ? "" : f.font ?? "";
@@ -151,20 +204,128 @@ export function Ribbon({ f, a, readOnly, sizeInfo, panelOpen, hiddenCurrent }: {
               <Big icon="minus" label="Đường thẳng" onClick={() => a.insert("line")} disabled={readOnly} />
               <Big icon="image" label="Hình ảnh" onClick={a.insertImage} disabled={readOnly} />
             </Group>
-            <Group label="Chưa hỗ trợ (P1)">
-              <Big icon="table" label="Bảng" disabled title="Bảng trong slide thuộc bản nâng cao (P1)" />
-              <Big icon="sheet" label="Biểu đồ" disabled title="Biểu đồ thuộc bản nâng cao (P1 · PPT-06)" />
+            <Group label="Biểu đồ">
+              <div className="ps-menuwrap">
+                <Big icon="sheet" label="Biểu đồ ▾" onClick={() => setChartMenu((v) => !v)} disabled={readOnly} title="Chèn biểu đồ thật (cột, thanh, đường, tròn) kèm bảng dữ liệu" />
+                {chartMenu && (
+                  <div className="ps-menu" role="menu" onMouseLeave={() => setChartMenu(false)}>
+                    {CHARTS.map(([t, label]) => (
+                      <button key={t} type="button" role="menuitem" onClick={() => { a.insertChart(t); setChartMenu(false); }}>Biểu đồ {label.toLowerCase()}</button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <Big icon="pen" label="Sửa dữ liệu" onClick={a.editChart} disabled={readOnly || d.chartSel === undefined || d.chartSel !== ""}
+                title={d.chartSel ? `Biểu đồ chỉ xem: ${d.chartSel}` : "Chọn một biểu đồ để sửa dữ liệu"} />
+              <Big icon="table" label="Bảng" disabled title="Bảng có sẵn được hiển thị và di chuyển được; chèn/sửa ô bảng chưa hỗ trợ trong bản này" />
             </Group>
           </>
         )}
         {tab === "design" && (
           <>
-            <Group label="Kích thước slide">
-              <div className="ps-info">{sizeInfo}<br /><span className="ps-muted">Tệp mới dùng 16:9; tệp mở giữ nguyên kích thước gốc.</span></div>
+            <Group label="Chủ đề (theme)">
+              <div className="ps-themes" role="list">
+                {THEME_PRESETS.map((t) => (
+                  <ThemeCard key={t.name} t={t} active={sameTheme(t, d.theme)} disabled={readOnly || !d.theme} onClick={() => a.applyTheme(t)} />
+                ))}
+              </div>
             </Group>
-            <Group label="Theme và master (P1)">
-              <Big icon="template" label="Theme" disabled title="Chỉnh theme/master thuộc bản nâng cao (P1 · PPT-05)" />
-              <Big icon="layers" label="Master" disabled title="Chỉnh theme/master thuộc bản nâng cao (P1 · PPT-05)" />
+            <Group label="Tùy biến theme">
+              <div className="ps-stack">
+                <div className="ps-row">
+                  {(["accent1", "accent2", "accent3", "accent4", "accent5", "accent6"] as const).map((k, i) => (
+                    <label key={k} className="ps-color" title={`Màu nhấn ${i + 1}`}>
+                      <span className="ps-swatch" style={{ background: "#" + (d.theme?.colors[k] ?? "CCCCCC") }} />
+                      <input type="color" aria-label={`Màu nhấn ${i + 1}`} disabled={readOnly || !d.theme} value={"#" + (d.theme?.colors[k] ?? "CCCCCC")}
+                        onChange={(e) => d.theme && a.applyTheme({ ...d.theme, colors: { ...d.theme.colors, [k]: e.target.value.slice(1).toUpperCase() } })} />
+                    </label>
+                  ))}
+                </div>
+                <div className="ps-row">
+                  <select className="tk-select ps-font" aria-label="Phông tiêu đề (theme)" disabled={readOnly || !d.theme} value={d.theme?.major ?? ""} onChange={(e) => d.theme && a.applyTheme({ ...d.theme, major: e.target.value })}>
+                    {[...new Set([d.theme?.major ?? "", ...FONTS])].filter(Boolean).map((x) => <option key={x} value={x}>Tiêu đề: {x}</option>)}
+                  </select>
+                  <select className="tk-select ps-font" aria-label="Phông nội dung (theme)" disabled={readOnly || !d.theme} value={d.theme?.minor ?? ""} onChange={(e) => d.theme && a.applyTheme({ ...d.theme, minor: e.target.value })}>
+                    {[...new Set([d.theme?.minor ?? "", ...FONTS])].filter(Boolean).map((x) => <option key={x} value={x}>Nội dung: {x}</option>)}
+                  </select>
+                </div>
+              </div>
+            </Group>
+            <Group label="Kích thước slide">
+              <div className="ps-stack">
+                <div className="ps-row">
+                  <button type="button" className={`ps-chip ${d.ratio === "16:9" ? "is-active" : ""}`} disabled={readOnly || d.ratio === "16:9"} onClick={() => a.setSlideSize("16:9", sizeMode)}>16:9</button>
+                  <button type="button" className={`ps-chip ${d.ratio === "4:3" ? "is-active" : ""}`} disabled={readOnly || d.ratio === "4:3"} onClick={() => a.setSlideSize("4:3", sizeMode)}>4:3</button>
+                </div>
+                <div className="ps-row" role="radiogroup" aria-label="Khi đổi kích thước">
+                  <label><input type="radio" name="ps-sizemode" checked={sizeMode === "scale"} onChange={() => setSizeMode("scale")} /> Thu phóng</label>
+                  <label><input type="radio" name="ps-sizemode" checked={sizeMode === "keep"} onChange={() => setSizeMode("keep")} /> Giữ nguyên</label>
+                </div>
+                <span className="ps-muted">{sizeInfo}</span>
+              </div>
+            </Group>
+            <Group label="Nền slide">
+              <div className="ps-stack">
+                <div className="ps-row">
+                  <label className="ps-color" title="Màu nền">
+                    <Icon name="palette" size={16} />
+                    <span className="ps-swatch" style={{ background: "#" + (d.background ?? "FFFFFF") }} />
+                    <input type="color" aria-label="Màu nền" disabled={readOnly} value={"#" + (d.background ?? "FFFFFF")} onChange={(e) => a.setBackground(e.target.value.slice(1).toUpperCase(), bgAll)} />
+                  </label>
+                  <ToolButton icon="image" label="Ảnh nền…" onClick={() => a.backgroundImage(bgAll)} disabled={readOnly} />
+                  <ToolButton icon="close" label="Đặt lại nền theo bố cục" onClick={() => a.setBackground(null, bgAll)} disabled={readOnly} />
+                </div>
+                <label><input type="checkbox" checked={bgAll} onChange={(e) => setBgAll(e.target.checked)} /> Áp dụng cho tất cả slide</label>
+                {d.hasBgImage && <span className="ps-muted">Slide đang dùng ảnh nền.</span>}
+              </div>
+            </Group>
+          </>
+        )}
+        {tab === "trans" && (
+          <>
+            <Group label="Hiệu ứng chuyển trang">
+              {TRANSITIONS.map(([t, label, icon]) => (
+                <Big key={t} icon={icon} label={label} onClick={() => setTr({ type: t })} disabled={readOnly} title={label}>
+                  {tr.type === t && <span className="ps-check" aria-label="đang chọn">✓</span>}
+                </Big>
+              ))}
+            </Group>
+            <Group label="Tùy chọn">
+              <div className="ps-stack">
+                <select className="tk-select" aria-label="Hướng" disabled={readOnly || !["push", "wipe", "cover"].includes(tr.type)} value={tr.dir ?? (tr.type === "push" ? "u" : tr.type === "wipe" ? "r" : "l")} onChange={(e) => setTr({ dir: e.target.value as Transition["dir"] })}>
+                  {DIRS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+                <label className="ps-row">Thời lượng
+                  <select className="tk-select" aria-label="Thời lượng" disabled={readOnly || tr.type === "none"} value={tr.duration <= 600 ? 500 : tr.duration <= 900 ? 750 : 1000} onChange={(e) => setTr({ duration: Number(e.target.value) })}>
+                    <option value={500}>Nhanh · 0,5 giây</option>
+                    <option value={750}>Vừa · 0,75 giây</option>
+                    <option value={1000}>Chậm · 1 giây</option>
+                  </select>
+                </label>
+                {d.transition?.original && <span className="ps-muted">Hiệu ứng gốc "{d.transition.original}" — xem trước dạng mờ dần; giữ nguyên khi lưu nếu không đổi.</span>}
+              </div>
+            </Group>
+            <Group label="Áp dụng">
+              <Big icon="play" label="Xem trước" onClick={a.previewTransition} disabled={tr.type === "none"} />
+              <Big icon="copy" label="Áp dụng cho tất cả" onClick={() => setTr({}, true)} disabled={readOnly} />
+            </Group>
+          </>
+        )}
+        {tab === "anim" && (
+          <>
+            <Group label="Hoạt ảnh có sẵn (giữ nguyên khi lưu)">
+              <div className="ps-anim-list" role="list" aria-label="Hoạt ảnh có sẵn trên slide">
+                {d.animations.length ? (
+                  d.animations.map((x, i) => (
+                    <div key={i} role="listitem" className="ps-anim-item"><span className="ps-anim-n">{i + 1}</span> {x.kind} · {x.target}</div>
+                  ))
+                ) : (
+                  <div className="ps-muted">Slide này không có hoạt ảnh.</div>
+                )}
+              </div>
+            </Group>
+            <Group label="Phạm vi">
+              <div className="ps-info">Hoạt ảnh từ PowerPoint được giữ nguyên trong tệp khi lưu.<br /><span className="ps-muted">Thêm/sửa hoạt ảnh và chạy hoạt ảnh khi trình chiếu chưa có trong bản này.</span></div>
             </Group>
           </>
         )}
@@ -173,6 +334,7 @@ export function Ribbon({ f, a, readOnly, sizeInfo, panelOpen, hiddenCurrent }: {
             <Group label="Bắt đầu trình chiếu">
               <Big icon="play" label="Từ đầu" onClick={() => a.present(false)} title="Trình chiếu từ đầu (F5)" />
               <Big icon="slide" label="Từ slide hiện tại" onClick={() => a.present(true)} title="Từ slide hiện tại (Shift+F5)" />
+              <Big icon="note" label="Người thuyết trình" onClick={() => a.present(true, true)} title="Chế độ người thuyết trình: slide hiện tại, slide kế, ghi chú, đồng hồ (phím P khi trình chiếu)" />
             </Group>
             <Group label="Thiết lập">
               <Big icon={hiddenCurrent ? "eye" : "eyeOff"} label={hiddenCurrent ? "Hiện slide" : "Ẩn slide"} onClick={a.toggleHidden} disabled={readOnly} />

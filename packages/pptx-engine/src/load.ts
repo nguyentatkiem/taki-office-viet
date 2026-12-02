@@ -1,10 +1,13 @@
 import type JSZip from "jszip";
 import { openZipSafely } from "@taki/zip-gate";
-import { type Deck, type Para, type PptxWarning, type Run, type Shape, type ShapeKind, type Slide } from "./model";
+import { parseChartXml } from "./charts";
+import { type Deck, type Para, type PptxWarning, type Run, type Shape, type ShapeKind, type Slide, type TableCell, type TableModel, type ThemeModel } from "./model";
 import { IMAGE_MIME, readRels, readXml, REL_LAYOUT, REL_MASTER, REL_NOTES, REL_SLIDE, REL_THEME, toBase64, type Rel } from "./opc";
+import { parseTransition, readAnimations } from "./transitions";
 import { attr, child, childrenNamed, els, find, findAll, path, textOf, type XDoc, type XEl } from "./xml";
 
 export interface Theme {
+  name?: string;
   colors: Record<string, string>;
   major: string;
   minor: string;
@@ -25,6 +28,15 @@ export interface LoadedSlidePart {
   original: Map<string, string>;
   hidden: boolean;
   rels: Rel[];
+  /** Ảnh chụp thuộc tính cấp slide (chuyển trang, nền, ghi chú) để biết cần ghi lại hay không. */
+  slideOrig: string;
+  /** Part ghi chú hiện có. */
+  notesPath?: string;
+}
+
+/** Thuộc tính cấp slide dùng để phát hiện thay đổi. */
+export function slideSnapshot(s: Slide): string {
+  return JSON.stringify({ t: s.transition ?? null, bg: s.background ?? null, bgRef: s.backgroundRef ?? null, bgImg: s.backgroundImage?.dataUri.length ?? null, notes: s.notesText ?? "" });
 }
 
 /** Giữ zip và XML đã parse để lưu không mất dữ liệu. */
@@ -36,6 +48,10 @@ export interface PptxHandle {
   presRels: Rel[];
   slides: Map<string, LoadedSlidePart>;
   theme: Theme;
+  /** Theme part của slide master đầu tiên (để ghi theme). */
+  themePath?: string;
+  /** Kích thước slide gốc. */
+  size: { cx: number; cy: number };
 }
 
 export interface LoadResult {
@@ -64,7 +80,7 @@ function parseTheme(doc: XDoc | null): Theme {
   }
   const major = attr(path(find(doc.root, "a:majorFont"), "a:latin"), "typeface") ?? DEFAULT_THEME.major;
   const minor = attr(path(find(doc.root, "a:minorFont"), "a:latin"), "typeface") ?? DEFAULT_THEME.minor;
-  return { colors, major, minor };
+  return { name: attr(scheme, "name"), colors, major, minor };
 }
 
 /** Đọc màu từ phần tử chứa (solidFill / color). */
@@ -89,6 +105,14 @@ export function readColor(node: XEl | undefined, theme: Theme): string | undefin
   const prst = child(node, "a:prstClr");
   if (prst) return ({ black: "000000", white: "FFFFFF", red: "FF0000", blue: "0000FF", green: "00FF00" } as Record<string, string>)[attr(prst, "val") ?? ""] ?? "000000";
   return undefined;
+}
+
+/** Khóa scheme (accent1, tx1…) nếu màu lấy thẳng từ theme không chỉnh độ sáng. */
+export function readColorRef(node: XEl | undefined): string | undefined {
+  const scheme = child(node, "a:schemeClr");
+  if (!scheme || els(scheme).length) return undefined;
+  const v = attr(scheme, "val");
+  return v && v !== "phClr" ? v : undefined;
 }
 
 function adjustLum(hex: string, mod: number, off: number): string {
@@ -148,6 +172,7 @@ interface PhInfo {
   geom: ReturnType<typeof readXfrm>;
   sz?: number;
   color?: string;
+  colorRef?: string;
   anchor?: Shape["anchor"];
   font?: string;
 }
@@ -173,6 +198,7 @@ function findPh(part: PartCtx | null, ph: { type?: string; idx?: string }, theme
     geom: readXfrm(path(hit, "p:spPr", "a:xfrm")),
     sz: sz ? Number(sz) / 100 : undefined,
     color: readColor(child(lvl1, "a:solidFill"), theme),
+    colorRef: readColorRef(child(lvl1, "a:solidFill")),
     anchor: attr(path(hit, "p:txBody", "a:bodyPr"), "anchor") as Shape["anchor"],
   };
 }
@@ -183,7 +209,7 @@ function masterTextDefaults(master: PartCtx | null, kind: "title" | "body" | "ot
   const def = path(style, "a:lvl1pPr", "a:defRPr");
   const sz = attr(def, "sz");
   const latin = attr(child(def, "a:latin"), "typeface");
-  return { sz: sz ? Number(sz) / 100 : undefined, color: readColor(child(def, "a:solidFill"), theme), font: latin };
+  return { sz: sz ? Number(sz) / 100 : undefined, color: readColor(child(def, "a:solidFill"), theme), colorRef: readColorRef(child(def, "a:solidFill")), font: latin };
 }
 
 export function resolveFont(f: string | undefined, theme: Theme): string | undefined {
@@ -252,8 +278,13 @@ function readRunProps(rPr: XEl | undefined, run: Run, theme: Theme) {
   if (sz) run.sz = Number(sz) / 100;
   const c = readColor(child(rPr, "a:solidFill"), theme);
   if (c) run.color = c;
-  const f = resolveFont(attr(child(rPr, "a:latin"), "typeface") ?? attr(child(rPr, "a:cs"), "typeface"), theme);
+  const cr = readColorRef(child(rPr, "a:solidFill"));
+  if (cr) run.colorRef = cr;
+  const rawFont = attr(child(rPr, "a:latin"), "typeface") ?? attr(child(rPr, "a:cs"), "typeface");
+  const f = resolveFont(rawFont, theme);
   if (f) run.font = f;
+  if (rawFont?.startsWith("+mj")) run.fontRef = "+mj";
+  else if (rawFont?.startsWith("+mn")) run.fontRef = "+mn";
 }
 
 function readFill(spPr: XEl | undefined, theme: Theme): string | null | undefined {
@@ -271,6 +302,11 @@ function readLine(spPr: XEl | undefined, theme: Theme): Shape["line"] | undefine
   const w = Number(attr(ln, "w") ?? 12700);
   return c ? { color: c, width: w } : undefined;
 }
+function styleColorRef(sp: XEl, ref: string): string | undefined {
+  const r = path(sp, "p:style", ref);
+  if (!r || attr(r, "idx") === "0") return undefined;
+  return readColorRef(r);
+}
 /** Fill/line từ p:style (fillRef/lnRef) khi spPr không ghi rõ. */
 function styleColor(sp: XEl, ref: string, theme: Theme): string | undefined {
   const r = path(sp, "p:style", ref);
@@ -279,7 +315,8 @@ function styleColor(sp: XEl, ref: string, theme: Theme): string | undefined {
 }
 
 export function snapshotOf(s: Shape): string {
-  return JSON.stringify({ name: s.name ?? "", x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, fill: s.fill, line: s.line, anchor: s.anchor ?? null, paragraphs: s.paragraphs ?? null, image: s.image?.dataUri.length ?? null });
+  const chart = s.chart ? { type: s.chart.type, title: s.chart.title ?? null, c: s.chart.categories, s: s.chart.series, l: !!s.chart.showLabels, g: s.chart.showLegend !== false } : null;
+  return JSON.stringify({ name: s.name ?? "", x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, fill: s.fill, line: s.line, anchor: s.anchor ?? null, paragraphs: s.paragraphs ?? null, image: s.image?.dataUri.length ?? null, chart });
 }
 
 interface Ctx {
@@ -386,11 +423,15 @@ async function readShape(node: XEl, ctx: Ctx, nodes: Map<string, XEl>, seq: { n:
       shape.kind = kind = "text";
     }
     shape.fill = fill !== undefined ? fill : kind !== "text" ? styleColor(node, "a:fillRef", ctx.theme) : undefined;
+    const fRef = fill !== undefined ? readColorRef(child(spPr, "a:solidFill")) : kind !== "text" ? styleColorRef(node, "a:fillRef") : undefined;
+    if (fRef && shape.fill) shape.fillRef = fRef;
     const line = lnNode;
     shape.line = line !== undefined ? line : kind !== "text" ? (() => {
       const c = styleColor(node, "a:lnRef", ctx.theme);
       return c ? { color: c, width: 12700 } : undefined;
     })() : undefined;
+    const lRef = line !== undefined ? readColorRef(child(child(spPr, "a:ln"), "a:solidFill")) : kind !== "text" ? styleColorRef(node, "a:lnRef") : undefined;
+    if (lRef && shape.line) shape.lineRef = lRef;
     const txBody = child(node, "p:txBody");
     if (txBody) {
       shape.paragraphs = readParagraphs(txBody, ctx.theme);
@@ -399,7 +440,10 @@ async function readShape(node: XEl, ctx: Ctx, nodes: Map<string, XEl>, seq: { n:
       const md = masterTextDefaults(ctx.master, ph && (ph.type === "title" || ph.type === "ctrTitle") ? "title" : ph ? "body" : "other", ctx.theme);
       shape.defaultSz = phInfo?.sz ?? md.sz ?? 18;
       shape.defaultColor = phInfo?.color ?? md.color ?? ctx.theme.colors.dk1;
+      const dRef = phInfo?.color ? phInfo.colorRef : md.color ? md.colorRef : "tx1";
+      if (dRef) shape.defaultColorRef = dRef;
       shape.defaultFont = resolveFont(md.font, ctx.theme) ?? (ph && (ph.type === "title" || ph.type === "ctrTitle") ? ctx.theme.major : ctx.theme.minor);
+      if (!md.font || md.font.startsWith("+")) shape.defaultFontRef = md.font?.startsWith("+mn") ? "+mn" : md.font?.startsWith("+mj") || (ph && (ph.type === "title" || ph.type === "ctrTitle")) ? "+mj" : "+mn";
       for (const p of shape.paragraphs) for (const r of p.runs) if (r.font) ctx.fonts.add(r.font);
       if (shape.defaultFont) ctx.fonts.add(shape.defaultFont);
     } else if (kind === "text") {
@@ -412,10 +456,22 @@ async function readShape(node: XEl, ctx: Ctx, nodes: Map<string, XEl>, seq: { n:
     const blip = find(node, "a:blip");
     const rid = attr(blip, "r:embed");
     const shape: Shape = { ...base, kind: "image", x: g?.x ?? 0, y: g?.y ?? 0, w: g?.w ?? 0, h: g?.h ?? 0, rot: g?.rot ?? 0 };
-    if (find(node, "a:videoFile") || find(node, "a:audioFile") || find(node, "p14:media")) {
+    const vf = find(node, "a:videoFile");
+    const af = find(node, "a:audioFile");
+    const p14 = find(node, "p14:media");
+    if (vf || af || p14) {
       ctx.warnings.add("media");
       shape.editable = false;
-      shape.label = "Video/âm thanh";
+      shape.label = vf ? "Video" : af ? "Âm thanh" : "Video/âm thanh";
+      const relOf = (rid: string | undefined) => ctx.rels.find((r) => r.id === rid);
+      const embed = relOf(attr(p14, "r:embed"));
+      const link = relOf(attr(vf ?? af, "r:link"));
+      const rel = embed && !embed.external ? embed : link;
+      const ext = (rel?.resolved.split(".").pop() ?? "").toLowerCase();
+      const MEDIA_MIME: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm", wmv: "video/x-ms-wmv", avi: "video/x-msvideo", mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", wma: "audio/x-ms-wma", ogg: "audio/ogg" };
+      shape.media = { kind: vf || (!af && /^video/.test(MEDIA_MIME[ext] ?? "")) ? "video" : "audio", mime: MEDIA_MIME[ext] };
+      if (rel?.external) shape.media.external = rel.target;
+      else if (rel) shape.media.target = rel.resolved;
     }
     shape.image = await imageUri(ctx, rid);
     return shape;
@@ -427,27 +483,97 @@ async function readShape(node: XEl, ctx: Ctx, nodes: Map<string, XEl>, seq: { n:
     return { ...base, kind: "line", x: g?.x ?? 0, y: g?.y ?? 0, w: g?.w ?? 0, h: g?.h ?? 0, rot: g?.rot ?? 0, flipH: g?.flipH, flipV: g?.flipV, line: line ?? { color: styleColor(node, "a:lnRef", ctx.theme) ?? "000000", width: 12700 } };
   }
   if (node.name === "p:grpSp") {
-    const g = readXfrm(path(node, "p:grpSpPr", "a:xfrm"));
+    const xf = path(node, "p:grpSpPr", "a:xfrm");
+    const g = readXfrm(xf);
     ctx.warnings.add("groups");
-    return { ...base, kind: "group", editable: false, label: "Nhóm đối tượng", x: g?.x ?? 0, y: g?.y ?? 0, w: g?.w ?? 0, h: g?.h ?? 0, rot: g?.rot ?? 0 };
+    const ch = { x: Number(attr(child(xf, "a:chOff"), "x") ?? g?.x ?? 0), y: Number(attr(child(xf, "a:chOff"), "y") ?? g?.y ?? 0), w: Number(attr(child(xf, "a:chExt"), "cx") ?? g?.w ?? 0), h: Number(attr(child(xf, "a:chExt"), "cy") ?? g?.h ?? 0) };
+    const box = { x: g?.x ?? 0, y: g?.y ?? 0, w: g?.w ?? 0, h: g?.h ?? 0 };
+    const children: Shape[] = [];
+    const cseq = { n: 1 };
+    for (const c of els(node)) {
+      if (c.name === "p:nvGrpSpPr" || c.name === "p:grpSpPr") continue;
+      const cs = await readShape(c, ctx, new Map(), cseq);
+      if (!cs) continue;
+      cs.id = `${id}/${cs.id}`;
+      cs.editable = false;
+      children.push(transformShape(cs, box, ch));
+    }
+    return { ...base, kind: "group", editable: false, label: "Nhóm đối tượng", ...box, rot: g?.rot ?? 0, children };
   }
   // graphicFrame / AlternateContent
   const g = readXfrm(child(target, "p:xfrm")) ?? readXfrm(find(target, "a:xfrm"));
   const uri = attr(find(target, "a:graphicData"), "uri") ?? "";
   let kind: ShapeKind = "other";
   let label = "Đối tượng";
+  const geom = { x: g?.x ?? 0, y: g?.y ?? 0, w: g?.w ?? 0, h: g?.h ?? 0, rot: g?.rot ?? 0 };
   if (uri.endsWith("/table")) {
-    kind = "table";
-    label = "Bảng";
     ctx.warnings.add("tables");
-  } else if (uri.includes("chart")) {
-    label = "Biểu đồ";
+    // Bảng: hiển thị đầy đủ; di chuyển/đổi kích thước được, nội dung ô chỉ xem.
+    const table = readTable(find(target, "a:tbl"), ctx.theme);
+    return { ...base, kind: "table", editable: target.name === "p:graphicFrame", label: "Bảng", ...geom, table };
+  }
+  if (uri.includes("chart")) {
     ctx.warnings.add("charts");
+    const rid = attr(find(target, "c:chart"), "r:id");
+    const rel = ctx.rels.find((r) => r.id === rid);
+    const xml = rel && !rel.external ? await ctx.zip.file(rel.resolved)?.async("string") : undefined;
+    if (xml) {
+      try {
+        const chart = parseChartXml(xml, rel!.resolved);
+        return { ...base, kind: "chart", editable: target.name === "p:graphicFrame", label: "Biểu đồ", ...geom, chart };
+      } catch {
+        /* biểu đồ hỏng: hiển thị khung giữ chỗ */
+      }
+    }
+    label = "Biểu đồ";
   } else if (uri.includes("diagram")) {
     label = "SmartArt";
     ctx.warnings.add("smartArt");
   }
-  return { ...base, kind, editable: false, label, x: g?.x ?? 0, y: g?.y ?? 0, w: g?.w ?? 0, h: g?.h ?? 0, rot: g?.rot ?? 0 };
+  return { ...base, kind, editable: false, label, ...geom };
+}
+
+/** Quy toạ độ con (không gian chOff/chExt) về toạ độ của nhóm trên slide; áp đệ quy cho nhóm lồng. */
+export function groupTransform(box: { x: number; y: number; w: number; h: number }, ch: { x: number; y: number; w: number; h: number }) {
+  const sx = ch.w ? box.w / ch.w : 1;
+  const sy = ch.h ? box.h / ch.h : 1;
+  return (g: { x: number; y: number; w: number; h: number }) => ({ x: box.x + (g.x - ch.x) * sx, y: box.y + (g.y - ch.y) * sy, w: g.w * sx, h: g.h * sy });
+}
+
+function transformShape(s: Shape, box: { x: number; y: number; w: number; h: number }, ch: { x: number; y: number; w: number; h: number }): Shape {
+  const f = groupTransform(box, ch);
+  const g = f(s);
+  return { ...s, ...g, children: s.children?.map((c) => transformShape(c, box, ch)) };
+}
+
+function readTable(tbl: XEl | undefined, theme: Theme): TableModel {
+  const cols = childrenNamed(child(tbl, "a:tblGrid"), "a:gridCol").map((c) => Number(attr(c, "w") ?? 0));
+  const tblPr = child(tbl, "a:tblPr");
+  const firstRow = attr(tblPr, "firstRow") === "1";
+  const bandRow = attr(tblPr, "bandRow") === "1";
+  const hasStyle = !!child(tblPr, "a:tableStyleId");
+  const accent = theme.colors.accent1 ?? "4472C4";
+  const rows = childrenNamed(tbl, "a:tr").map((tr, ri) => ({
+    h: Number(attr(tr, "h") ?? 0),
+    cells: childrenNamed(tr, "a:tc").map((tc): TableCell => {
+      const tcPr = child(tc, "a:tcPr");
+      const explicit = readColor(child(tcPr, "a:solidFill"), theme);
+      // Kiểu bảng mặc định (Medium Style 2): hàng tiêu đề màu accent1, hàng xen kẽ nhạt.
+      const styled = hasStyle && !child(tcPr, "a:noFill") ? (firstRow && ri === 0 ? accent : bandRow ? (ri % 2 ? "CFD5EA" : "E9EBF5") : undefined) : undefined;
+      const paras = readParagraphs(child(tc, "a:txBody"), theme);
+      if (hasStyle && firstRow && ri === 0 && !explicit) for (const p of paras) for (const r of p.runs) if (!r.color) Object.assign(r, { color: "FFFFFF", b: r.b ?? true });
+      const anchor = attr(tcPr, "anchor");
+      return {
+        paras,
+        fill: explicit ?? styled,
+        span: Number(attr(tc, "gridSpan") ?? 1) > 1 ? Number(attr(tc, "gridSpan")) : undefined,
+        rowSpan: Number(attr(tc, "rowSpan") ?? 1) > 1 ? Number(attr(tc, "rowSpan")) : undefined,
+        merged: attr(tc, "hMerge") === "1" || attr(tc, "vMerge") === "1" ? true : undefined,
+        anchor: anchor === "ctr" || anchor === "b" || anchor === "t" ? (anchor as "t" | "ctr" | "b") : undefined,
+      };
+    }),
+  }));
+  return { cols, rows };
 }
 
 function readBackground(doc: XDoc, theme: Theme): string | undefined {
@@ -456,6 +582,12 @@ function readBackground(doc: XDoc, theme: Theme): string | undefined {
   const bgRef = path(doc.root, "p:cSld", "p:bg", "p:bgRef");
   if (bgRef) return readColor(bgRef, theme);
   return undefined;
+}
+
+function readBackgroundRef(doc: XDoc): string | undefined {
+  const bgPr = path(doc.root, "p:cSld", "p:bg", "p:bgPr");
+  if (bgPr) return readColorRef(child(bgPr, "a:solidFill"));
+  return readColorRef(path(doc.root, "p:cSld", "p:bg", "p:bgRef"));
 }
 
 export async function readSlidePart(zip: JSZip, slidePath: string, theme: Theme, warnings: Set<PptxWarning>, fonts: Set<string>, media: Map<string, string>, partCache: Map<string, PartCtx | null>) {
@@ -498,26 +630,41 @@ export async function readSlidePart(zip: JSZip, slidePath: string, theme: Theme,
   };
   if (attr(layout?.doc.root, "showMasterSp") !== "0" && attr(doc.root, "showMasterSp") !== "0") await decor(master);
   if (attr(doc.root, "showMasterSp") !== "0") await decor(layout);
-  if (child(doc.root, "p:transition")) warnings.add("transitions");
+  const transition = parseTransition(doc.root);
+  if (transition) warnings.add("transitions");
   if (child(doc.root, "p:timing")) warnings.add("animations");
   const hidden = attr(doc.root, "show") === "0";
   if (hidden) warnings.add("hiddenSlides");
   let notesText: string | undefined;
   const notesRel = rels.find((r) => r.type === REL_NOTES);
+  const notesPath = notesRel?.resolved;
   if (notesRel) {
     const nd = await readXml(zip, notesRel.resolved);
     if (nd) {
       const body = findAll(nd.root, "p:sp").find((s) => placeholderOf(child(s, "p:nvSpPr"))?.type === "body");
       notesText = body ? readParagraphs(child(body, "p:txBody"), theme).map((p) => p.runs.map((r) => r.text).join("")).join("\n") : undefined;
-      if (notesText?.trim()) warnings.add("masterNotes");
+
     }
   }
-  const background = readBackground(doc, theme) ?? (layout ? readBackground(layout.doc, theme) : undefined) ?? (master ? readBackground(master.doc, theme) : undefined);
+  const bgSrc = [doc, layout?.doc, master?.doc].find((d) => d && readBackground(d, theme) !== undefined);
+  const background = bgSrc ? readBackground(bgSrc, theme) : undefined;
+  const backgroundRef = bgSrc ? readBackgroundRef(bgSrc) : undefined;
+  let backgroundImage: Slide["backgroundImage"];
+  const blipOwner = [{ d: doc, r: rels }, { d: layout?.doc, r: layout?.rels }, { d: master?.doc, r: master?.rels }].find((x) => x.d && path(x.d.root, "p:cSld", "p:bg", "p:bgPr", "a:blipFill"));
+  if (blipOwner?.d) {
+    const rid = attr(find(path(blipOwner.d.root, "p:cSld", "p:bg", "p:bgPr", "a:blipFill"), "a:blip"), "r:embed");
+    backgroundImage = await imageUri({ ...ctx, rels: blipOwner.r ?? [] }, rid);
+  }
   const layoutName = layout ? attr(path(layout.doc.root, "p:cSld"), "name") : undefined;
   const original = new Map<string, string>();
   for (const s of shapes) original.set(s.id, snapshotOf(s));
-  const part: LoadedSlidePart = { path: slidePath, doc, nodes, original, hidden, rels };
+  const animations = readAnimations(doc.root, shapes);
   const slide: Slide = { key: slidePath, path: slidePath, hidden, layoutName, layoutPath: layout?.path, background, shapes, underlay, notesText };
+  if (backgroundRef) slide.backgroundRef = backgroundRef;
+  if (backgroundImage) slide.backgroundImage = backgroundImage;
+  if (transition) slide.transition = transition;
+  if (animations.length) slide.animations = animations;
+  const part: LoadedSlidePart = { path: slidePath, doc, nodes, original, hidden, rels, slideOrig: slideSnapshot(slide), notesPath };
   return { slide, part };
 }
 
@@ -530,13 +677,20 @@ export async function loadPptx(bytes: Uint8Array): Promise<LoadResult> {
   const size = { cx: Number(attr(sz, "cx") ?? 12192000), cy: Number(attr(sz, "cy") ?? 6858000) };
   const masterRel = presRels.find((r) => r.type === REL_MASTER);
   let theme = DEFAULT_THEME;
+  let themePath: string | undefined;
   if (masterRel) {
     const { rels: mRels } = await readRels(zip, masterRel.resolved);
     const t = mRels.find((r) => r.type === REL_THEME);
-    if (t) theme = parseTheme(await readXml(zip, t.resolved));
+    if (t) {
+      theme = parseTheme(await readXml(zip, t.resolved));
+      themePath = t.resolved;
+    }
   } else {
     const t = presRels.find((r) => r.type === REL_THEME);
-    if (t) theme = parseTheme(await readXml(zip, t.resolved));
+    if (t) {
+      theme = parseTheme(await readXml(zip, t.resolved));
+      themePath = t.resolved;
+    }
   }
   const warnings = new Set<PptxWarning>();
   const fonts = new Set<string>();
@@ -553,5 +707,6 @@ export async function loadPptx(bytes: Uint8Array): Promise<LoadResult> {
     slides.push(res.slide);
     parts.set(rel.resolved, res.part);
   }
-  return { deck: { size, slides }, warnings: [...warnings], fonts: [...fonts], handle: { bytes, zip, presentation, presRels, slides: parts, theme } };
+  const themeModel: ThemeModel = { name: theme.name, colors: { ...theme.colors }, major: theme.major, minor: theme.minor };
+  return { deck: { size, slides, theme: themeModel }, warnings: [...warnings], fonts: [...fonts], handle: { bytes, zip, presentation, presRels, slides: parts, theme, themePath, size: { ...size } } };
 }

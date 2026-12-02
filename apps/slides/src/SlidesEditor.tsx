@@ -1,28 +1,29 @@
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { EMU_PER_INCH, loadPptx, newDeck, newId, savePptx, type Deck, type Para, type PptxHandle, type PptxWarning, type Run, type Shape, type Slide } from "@taki/pptx-engine";
+import { EMU_PER_INCH, loadPptx, newDeck, newId, readPart, sampleChart, savePptx, themedShape, type ChartModel, type Deck, type Para, type PptxHandle, type PptxWarning, type Run, type Shape, type Slide } from "@taki/pptx-engine";
 import { TakiError } from "@taki/core";
 import { Banner, Icon, isComposing, printDocument, type EditorHandle, type EditorProps } from "@taki/ui";
-import type { FormatState, SlideActions } from "./actions";
+import type { DesignState, FormatState, SlideActions } from "./actions";
+import { ChartDialog } from "./ChartDialog";
 import { Canvas } from "./Canvas";
 import { FormatPanel } from "./FormatPanel";
-import { alignShapes, allRuns, commonRunValue, distributeShapes, duplicateSlide, mapParas, mapRuns, moveSlides, newSlide, reorderLayers, updateShapes, updateSlide, EMU_PER_CM } from "./ops";
-import { Present } from "./Present";
+import { alignShapes, allRuns, commonRunValue, distributeShapes, dropStaleRefs, duplicateSlide, mapParas, mapRuns, mapSlides, moveSlides, newSlide, overflowingShapes, reorderLayers, resizeDeck, SLIDE_SIZES, updateShapes, updateSlide, EMU_PER_CM } from "./ops";
+import { Present, transitionStyle } from "./Present";
 import { px, ScaledSlide, SlideView } from "./render";
 import { domToParagraphs, sameParagraphs } from "./richtext";
 import { Ribbon, SIZES } from "./Ribbon";
 
 const WARN_TEXT: Record<PptxWarning, string> = {
-  masterNotes: "Ghi chú người thuyết trình được giữ nguyên nhưng chưa sửa được trong bản này.",
-  media: "Video/âm thanh được giữ nguyên khi lưu nhưng không phát trong ứng dụng.",
-  charts: "Biểu đồ hiển thị dạng khung giữ chỗ, được giữ nguyên khi lưu.",
-  transitions: "Hiệu ứng chuyển trang được giữ trong tệp nhưng không chạy khi trình chiếu trong ứng dụng.",
-  animations: "Hoạt ảnh được giữ trong tệp nhưng không chạy khi trình chiếu trong ứng dụng.",
+  masterNotes: "Ghi chú dùng mẫu ghi chú riêng của tệp; vẫn sửa được ở khung ghi chú dưới slide.",
+  media: "Video/âm thanh hiển thị khung giữ chỗ và phát được khi trình chiếu; được giữ nguyên khi lưu.",
+  charts: "Biểu đồ cột/thanh/đường/tròn/vùng hiển thị và sửa dữ liệu được; loại biểu đồ khác chỉ xem, giữ nguyên khi lưu.",
+  transitions: "Hiệu ứng chuyển trang chạy khi trình chiếu; loại chưa hỗ trợ được xem trước dạng mờ dần và giữ nguyên khi lưu.",
+  animations: "Hoạt ảnh được giữ nguyên trong tệp (xem danh sách ở tab Hoạt ảnh) nhưng chưa chạy khi trình chiếu.",
   hiddenSlides: "Bản trình chiếu có slide ẩn (bỏ qua khi trình chiếu và khi xuất PDF).",
   smartArt: "SmartArt hiển thị dạng khung giữ chỗ, được giữ nguyên khi lưu.",
   customGeometry: "Có hình vẽ tùy biến chưa hỗ trợ sửa; được giữ nguyên khi lưu.",
-  groups: "Nhóm đối tượng chưa sửa được từng phần; được giữ nguyên khi lưu.",
-  tables: "Bảng trong slide chưa sửa được; được giữ nguyên khi lưu.",
+  groups: "Nhóm đối tượng hiển thị đầy đủ nhưng chưa sửa được từng phần; được giữ nguyên khi lưu.",
+  tables: "Bảng hiển thị và di chuyển được; nội dung ô chưa sửa được trong bản này.",
 };
 
 const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.25, 1.5, 2, 3];
@@ -42,8 +43,12 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   const [zoom, setZoom] = useState<number | "fit">("fit");
   const [fitZoom, setFitZoom] = useState(0.6);
   const [panel, setPanel] = useState(true);
-  const [presenting, setPresenting] = useState<{ start: number } | null>(null);
+  const [presenting, setPresenting] = useState<{ start: number; presenter?: boolean } | null>(null);
   const [showWarn, setShowWarn] = useState(true);
+  const [chartDlg, setChartDlg] = useState<{ id: string | null; model: ChartModel } | null>(null);
+  const [trPreview, setTrPreview] = useState(0);
+  const bgInput = useRef<HTMLInputElement>(null);
+  const bgAllRef = useRef(false);
   const handleRef = useRef<PptxHandle | null>(null);
   const deckRef = useRef<Deck | null>(null);
   const undoStack = useRef<Deck[]>([]);
@@ -147,12 +152,13 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   /** Đọc đoạn hiện tại từ vùng đang sửa (không thoát chế độ sửa). null nếu không có gì khác so với model. */
   const readEditing = (): { id: string; paras: Para[] } | null => {
     if (!editingId || !editorRef.current) return null;
-    const s = slide?.shapes.find((x) => x.id === editingId);
+    const raw = slide?.shapes.find((x) => x.id === editingId);
+    const s = raw && deck?.theme ? themedShape(raw, deck.theme) : raw;
     const first = s?.paragraphs?.[0]?.runs[0];
     const { text: _t, ...props } = first ?? { text: "" };
     const paras = domToParagraphs(editorRef.current, props);
     if (s && sameParagraphs(paras, s.paragraphs)) return null;
-    return { id: editingId, paras };
+    return { id: editingId, paras: dropStaleRefs(paras, deck?.theme) };
   };
 
   /** Kết thúc chế độ sửa chữ, trả về đoạn đã đổi (null nếu không đổi — tránh đánh dấu thay đổi giả). */
@@ -302,11 +308,19 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
         document.execCommand("foreColor", false, "#" + patch.color);
         return;
       }
-      withFlushed((d, ids) => updateShapes(d, cur, ids, (s) => mapRuns(s, (r) => {
-        const n = { ...r, ...patch };
-        if ("highlight" in patch && patch.highlight === undefined) delete n.highlight;
-        return n;
-      })));
+      withFlushed((d, ids) => updateShapes(d, cur, ids, (s) => {
+        const n0 = mapRuns(s, (r) => {
+          const n = { ...r, ...patch };
+          if ("highlight" in patch && patch.highlight === undefined) delete n.highlight;
+          if (patch.color) delete n.colorRef;
+          if (patch.font) delete n.fontRef;
+          return n;
+        });
+        // Màu/phông mặc định của shape cũng thôi theo theme
+        if (patch.color) delete n0.defaultColorRef;
+        if (patch.font) delete n0.defaultFontRef;
+        return n0;
+      }));
     },
     fontStep(dir) {
       withFlushed((d, ids) =>
@@ -330,11 +344,19 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     },
     fill(color) {
       if (!deckRef.current) return;
-      commit(updateShapes(deckRef.current, cur, selShapes.filter((s) => s.kind !== "line" && s.kind !== "image").map((s) => s.id), (s) => ({ ...s, fill: color })));
+      commit(updateShapes(deckRef.current, cur, selShapes.filter((s) => s.kind !== "line" && s.kind !== "image").map((s) => s.id), (s) => {
+        const n = { ...s, fill: color };
+        delete n.fillRef;
+        return n;
+      }));
     },
     line(line) {
       if (!deckRef.current) return;
-      commit(updateShapes(deckRef.current, cur, selShapes.filter((s) => s.kind !== "image" || true).map((s) => s.id), (s) => ({ ...s, line })));
+      commit(updateShapes(deckRef.current, cur, selShapes.filter((s) => s.kind !== "image" || true).map((s) => s.id), (s) => {
+        const n = { ...s, line };
+        delete n.lineRef;
+        return n;
+      }));
     },
     insert(kind) {
       if (readOnly || !deckRef.current) return;
@@ -435,9 +457,65 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       if (!s) return;
       geoUpdate(new Map([[s.id, patch]]));
     },
-    present(fromCurrent) {
+    present(fromCurrent, presenter) {
       flushAndCommit();
-      setPresenting({ start: fromCurrent ? cur : 0 });
+      setPresenting({ start: fromCurrent ? cur : 0, presenter });
+    },
+    applyTheme(theme) {
+      const d = deckRef.current;
+      if (!d || readOnly) return;
+      flushAndCommit();
+      commit({ ...deckRef.current!, theme: { ...theme, colors: { ...(d.theme?.colors ?? {}), ...theme.colors } } });
+    },
+    async setSlideSize(ratio, mode) {
+      const d = deckRef.current;
+      if (!d || readOnly) return;
+      const size = SLIDE_SIZES[ratio];
+      if (size.cx === d.size.cx && size.cy === d.size.cy) return;
+      if (mode === "keep") {
+        const n = overflowingShapes(d, size);
+        if (n > 0) {
+          const ok = await host.confirm(`${n} đối tượng sẽ nằm một phần ngoài khung slide ${ratio} khi giữ nguyên kích thước. Tiếp tục?`, { title: "Đổi kích thước slide", okLabel: "Vẫn đổi" });
+          if (!ok) return;
+        }
+      }
+      flushAndCommit();
+      commit(resizeDeck(deckRef.current!, size, mode));
+      setZoom("fit");
+    },
+    setBackground(color, all) {
+      const d = deckRef.current;
+      if (!d || readOnly) return;
+      commit(mapSlides(d, cur, all, (s) => {
+        const n = { ...s, background: color ?? undefined };
+        delete n.backgroundRef;
+        delete n.backgroundImage;
+        if (color === null) n.background = undefined;
+        return n;
+      }));
+    },
+    backgroundImage(all) {
+      if (readOnly) return;
+      bgAllRef.current = all;
+      bgInput.current?.click();
+    },
+    setTransition(t, all) {
+      const d = deckRef.current;
+      if (!d || readOnly) return;
+      commit(mapSlides(d, cur, all, (s) => ({ ...s, transition: t ? { ...t } : undefined })));
+      if (all) host.notify(t ? "Đã áp dụng hiệu ứng chuyển trang cho tất cả slide." : "Đã bỏ hiệu ứng chuyển trang của tất cả slide.", "info");
+    },
+    previewTransition() {
+      setTrPreview((n) => n + 1);
+    },
+    insertChart(type) {
+      if (readOnly) return;
+      setChartDlg({ id: null, model: sampleChart(type) });
+    },
+    editChart() {
+      const s = selShapes[0];
+      if (!s?.chart || s.chart.readOnlyReason || readOnly) return;
+      setChartDlg({ id: s.id, model: s.chart });
     },
     zoom(dir) {
       if (dir === 0) return setZoom("fit");
@@ -478,10 +556,57 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     reader.readAsDataURL(file);
   };
 
+  const onBgFile = (file: File | undefined) => {
+    if (!file || !deckRef.current) return;
+    if (!/^image\/(png|jpeg|gif|bmp)$/.test(file.type)) {
+      host.notify("Ảnh nền hỗ trợ PNG, JPG, GIF, BMP.", "warning");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const uri = String(reader.result);
+      commit(mapSlides(deckRef.current!, cur, bgAllRef.current, (s) => {
+        const n = { ...s, backgroundImage: { dataUri: uri } };
+        delete n.backgroundRef;
+        return n;
+      }));
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const onChartOk = (m: ChartModel) => {
+    const dlg = chartDlg;
+    setChartDlg(null);
+    const d = deckRef.current;
+    if (!dlg || !d) return;
+    if (dlg.id) {
+      commit(updateShapes(d, cur, [dlg.id], (s) => ({ ...s, chart: { ...m, target: s.chart?.target } })));
+      return;
+    }
+    const inch = EMU_PER_INCH;
+    const w = Math.min(d.size.cx * 0.7, 7 * inch);
+    const h = Math.min(d.size.cy * 0.65, 4.2 * inch);
+    addShape({ id: newId("sh"), kind: "chart", name: m.title || "Biểu đồ", ...centerBox(Math.round(w), Math.round(h)), rot: 0, editable: true, chart: m });
+  };
+
+  const setNotes = (text: string) => {
+    const d = deckRef.current;
+    if (!d || readOnly || (d.slides[cur]?.notesText ?? "") === text) return;
+    commit(updateSlide(d, cur, (s) => ({ ...s, notesText: text })));
+  };
+  const notesRef = useRef<HTMLTextAreaElement>(null);
+  const flushNotes = () => {
+    const el = notesRef.current;
+    if (el && el.dataset.slide === String(cur)) setNotes(el.value);
+  };
+
+  const loadMedia = useCallback((path: string) => (handleRef.current ? readPart(handleRef.current, path) : Promise.resolve(null)), []);
+
   // ---------- handle cho shell ----------
   useImperativeHandle(ref, () => ({
     async serialize() {
       // Không thoát chế độ sửa (bộ lưu nháp gọi định kỳ); chỉ commit khi nội dung thực sự đổi.
+      flushNotes();
       const f = readEditing();
       let d = deckRef.current;
       if (f && d) {
@@ -501,7 +626,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       const pages = visible
         .map((s) => `<section class="pg">${renderToStaticMarkup(<SlideView slide={s} deck={d} />)}</section>`)
         .join("");
-      const css = `.pg{width:${wIn}in;height:${hIn}in;overflow:hidden;position:relative;page-break-after:always;break-after:page}.pg:last-child{page-break-after:auto;break-after:auto}.ps-slide{position:relative;overflow:hidden;transform-origin:0 0}.ps-slide p{margin:0}.ps-unsupported{background:repeating-linear-gradient(45deg,#f3f4f6,#f3f4f6 8px,#e5e7eb 8px,#e5e7eb 16px);border:1px dashed #9ca3af;display:flex;align-items:center;justify-content:center;font:12px sans-serif;color:#4b5563;text-align:center}`;
+      const css = `.ps-table{border-collapse:collapse;table-layout:fixed}.ps-table td{border:1px solid #fff;padding:4px 6px;overflow:hidden}.ps-media{position:relative;background:#111}.ps-media-badge,.ps-media-label{display:none}.pg{width:${wIn}in;height:${hIn}in;overflow:hidden;position:relative;page-break-after:always;break-after:page}.pg:last-child{page-break-after:auto;break-after:auto}.ps-slide{position:relative;overflow:hidden;transform-origin:0 0}.ps-slide p{margin:0}.ps-unsupported{background:repeating-linear-gradient(45deg,#f3f4f6,#f3f4f6 8px,#e5e7eb 8px,#e5e7eb 16px);border:1px dashed #9ca3af;display:flex;align-items:center;justify-content:center;font:12px sans-serif;color:#4b5563;text-align:center}`;
       return {
         printHtml: printDocument(pages, { title: doc.displayName, css, page: `${wIn}in ${hIn}in` }),
         pdfOptions: { pageSize: { width: wIn, height: hIn }, landscape: false },
@@ -573,9 +698,21 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   const ratio = Math.abs(wIn / hIn - 16 / 9) < 0.02 ? "16:9" : Math.abs(wIn / hIn - 4 / 3) < 0.02 ? "4:3" : (wIn / hIn).toFixed(2);
   const sizeInfo = `${ratio} · ${((deck.size.cx / EMU_PER_CM)).toFixed(2).replace(".", ",")} × ${(deck.size.cy / EMU_PER_CM).toFixed(2).replace(".", ",")} cm`;
 
+  const selChart = selShapes.length === 1 && selShapes[0].kind === "chart" ? selShapes[0].chart : undefined;
+  const design: DesignState = {
+    theme: deck.theme,
+    ratio,
+    background: slide?.background,
+    hasBgImage: !!slide?.backgroundImage,
+    transition: slide?.transition,
+    animations: slide?.animations ?? [],
+    chartSel: selChart ? selChart.readOnlyReason ?? "" : undefined,
+  };
+  const trp = trPreview && slide ? transitionStyle(slide) : null;
+
   return (
     <div className="tk-editor ps-root" onKeyDown={onRootKey}>
-      <Ribbon f={fmt} a={actions} readOnly={readOnly} sizeInfo={sizeInfo} panelOpen={panel} hiddenCurrent={!!slide?.hidden} />
+      <Ribbon f={fmt} a={actions} d={design} readOnly={readOnly} sizeInfo={sizeInfo} panelOpen={panel} hiddenCurrent={!!slide?.hidden} />
       {showWarn && warnings.length > 0 && (
         <Banner kind="info" onClose={() => setShowWarn(false)}>
           {warnings.map((w) => WARN_TEXT[w]).filter(Boolean).join(" ")}
@@ -649,6 +786,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
             </div>
           </div>
         </nav>
+        <div className="ps-center">
         <div className="tk-canvas ps-canvas" ref={canvasWrap}>
           <Canvas
             deck={deck}
@@ -682,18 +820,34 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
             <button type="button" className="ps-zoomval" onClick={() => actions.zoom(0)} title="Vừa cửa sổ">{Math.round(z * 100)}%</button>
             <button type="button" className="tk-tool" aria-label="Phóng to" onClick={() => actions.zoom(1)}><Icon name="plus" size={14} /></button>
           </div>
-          {slide?.notesText?.trim() && (
-            <div className="ps-notes" aria-label="Ghi chú người thuyết trình (chỉ xem)"><strong>Ghi chú:</strong> {slide.notesText}</div>
+          {trp && slide && (
+            <div className="ps-trpreview" role="presentation" onAnimationEnd={() => setTimeout(() => setTrPreview(0), 300)} onClick={() => setTrPreview(0)}>
+              <div className="ps-trpreview-box">
+                <ScaledSlide key={trPreview} slide={slide} deck={deck} width={Math.min(640, (canvasWrap.current?.clientWidth ?? 800) - 80)} className={trp.className} style={trp.style} />
+              </div>
+            </div>
           )}
+        </div>
+        <div className="ps-notes-pane">
+          <label htmlFor="ps-notes-input" className="ps-notes-label">Ghi chú người thuyết trình</label>
+          <textarea id="ps-notes-input" ref={notesRef} key={`${slide?.key}-${cur}`} data-slide={cur} className="ps-notes-input" defaultValue={slide?.notesText ?? ""}
+            placeholder={readOnly ? "" : "Bấm để thêm ghi chú cho slide này…"} readOnly={readOnly} spellCheck lang="vi"
+            onBlur={(e) => setNotes(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+        </div>
         </div>
         {panel && <FormatPanel f={fmt} a={actions} readOnly={readOnly} onClose={() => setPanel(false)} />}
       </div>
+      <input ref={bgInput} type="file" accept="image/png,image/jpeg,image/gif,image/bmp" hidden onChange={(e) => {
+        onBgFile(e.target.files?.[0]);
+        e.target.value = "";
+      }} />
+      {chartDlg && <ChartDialog initial={chartDlg.model} title={chartDlg.id ? "Sửa dữ liệu biểu đồ" : "Chèn biểu đồ"} onOk={onChartOk} onCancel={() => setChartDlg(null)} />}
       <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/bmp,image/webp" hidden onChange={(e) => {
         onImageFile(e.target.files?.[0]);
         e.target.value = "";
       }} />
       {presenting && (
-        <Present deck={deck} startIndex={presenting.start} onExit={(i) => {
+        <Present deck={deck} startIndex={presenting.start} presenter={presenting.presenter} loadMedia={loadMedia} onExit={(i) => {
           setPresenting(null);
           setCur(i);
           setSlideSel(new Set([deck.slides[i]?.key].filter(Boolean) as string[]));

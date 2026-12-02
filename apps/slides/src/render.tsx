@@ -1,5 +1,6 @@
-import type { CSSProperties, ReactNode } from "react";
-import { EMU_PER_PX, type Deck, type Para, type Run, type Shape, type Slide } from "@taki/pptx-engine";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
+import { EMU_PER_PX, themedSlide, type Deck, type Para, type Run, type Shape, type Slide, type TableModel } from "@taki/pptx-engine";
+import { ChartView } from "./chart";
 
 export const px = (emu: number) => emu / EMU_PER_PX;
 /** pt → px ở 96 dpi. */
@@ -80,9 +81,78 @@ export function shapeBoxStyle(s: Shape): CSSProperties {
   };
 }
 
+/** Dời một shape (và mọi con) theo dx/dy — để vẽ con của nhóm tương đối với khung nhóm. */
+function shiftShape(s: Shape, dx: number, dy: number): Shape {
+  return { ...s, x: s.x + dx, y: s.y + dy, children: s.children?.map((c) => shiftShape(c, dx, dy)) };
+}
+
+export function TableView({ table, width, height }: { table: TableModel; width: number; height: number }) {
+  const totalW = table.cols.reduce((a, b) => a + b, 0) || 1;
+  const totalH = table.rows.reduce((a, r) => a + r.h, 0) || 1;
+  const fakeShape: Shape = { id: "tbl", kind: "text", name: "", x: 0, y: 0, w: 0, h: 0, rot: 0, editable: false, defaultSz: 18, defaultColor: "000000" };
+  return (
+    <table className="ps-table" style={{ width, height: Math.max(height, px(totalH)) }}>
+      <colgroup>
+        {table.cols.map((c, i) => (
+          <col key={i} style={{ width: `${(c / totalW) * 100}%` }} />
+        ))}
+      </colgroup>
+      <tbody>
+        {table.rows.map((r, ri) => (
+          <tr key={ri} style={{ height: px(r.h) }}>
+            {r.cells.map((c, ci) =>
+              c.merged ? null : (
+                <td key={ci} colSpan={c.span} rowSpan={c.rowSpan} style={{ background: c.fill ? "#" + c.fill : undefined, verticalAlign: c.anchor === "ctr" ? "middle" : c.anchor === "b" ? "bottom" : "top" }}>
+                  <ParagraphsView shape={{ ...fakeShape, paragraphs: c.paras }} />
+                </td>
+              ),
+            )}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 export function ShapeView({ shape, placeholder, children }: { shape: Shape; placeholder?: string; children?: ReactNode }) {
   const s = shape;
   const box = shapeBoxStyle(s);
+  if (s.kind === "group" && s.children?.length) {
+    return (
+      <div style={box} data-shape={s.id}>
+        {s.children.map((c) => (
+          <ShapeView key={c.id} shape={shiftShape(c, -s.x, -s.y)} />
+        ))}
+      </div>
+    );
+  }
+  if (s.kind === "chart" && s.chart) {
+    return (
+      <div style={{ ...box, background: "transparent" }} data-shape={s.id}>
+        <ChartView chart={s.chart} width={px(s.w)} height={px(s.h)} />
+      </div>
+    );
+  }
+  if (s.kind === "table" && s.table) {
+    return (
+      <div style={{ ...box, overflow: "visible" }} data-shape={s.id}>
+        <TableView table={s.table} width={px(s.w)} height={px(s.h)} />
+      </div>
+    );
+  }
+  if (s.media) {
+    return (
+      <div style={box} data-shape={s.id} className="ps-media">
+        {s.image?.dataUri && !/x-emf|x-wmf|tiff/.test(s.image.dataUri.slice(0, 30)) ? (
+          <img src={s.image.dataUri} alt={s.name || ""} draggable={false} style={{ width: "100%", height: "100%", display: "block", objectFit: "fill" }} />
+        ) : (
+          <div className="ps-media-empty" />
+        )}
+        <span className="ps-media-badge" aria-hidden="true">{s.media.kind === "video" ? "▶" : "♪"}</span>
+        <span className="ps-media-label">{s.media.kind === "video" ? "Video" : "Âm thanh"} · phát khi trình chiếu</span>
+      </div>
+    );
+  }
   if (s.kind === "line") {
     const w = Math.max(1, px(s.w));
     const h = Math.max(1, px(s.h));
@@ -143,22 +213,31 @@ export function ShapeView({ shape, placeholder, children }: { shape: Shape; plac
   );
 }
 
+export function slideBackground(slide: Slide): CSSProperties {
+  if (slide.backgroundImage?.dataUri) return { backgroundColor: "#" + (slide.background ?? "FFFFFF"), backgroundImage: `url("${slide.backgroundImage.dataUri}")`, backgroundSize: "100% 100%" };
+  return { background: "#" + (slide.background ?? "FFFFFF") };
+}
+
 export function SlideView({ slide, deck, placeholder, renderShape }: { slide: Slide; deck: Deck; placeholder?: string; renderShape?: (s: Shape) => ReactNode | undefined }) {
+  // Màu/phông lấy từ theme được giải theo theme hiện tại của deck.
+  const sl = useMemo(() => themedSlide(slide, deck.theme), [slide, deck.theme]);
   return (
-    <div className="ps-slide" style={{ width: px(deck.size.cx), height: px(deck.size.cy), background: "#" + (slide.background ?? "FFFFFF") }}>
-      {slide.underlay?.map((s) => <ShapeView key={s.id} shape={s} />)}
-      {slide.shapes.map((s) => renderShape?.(s) ?? <ShapeView key={s.id} shape={s} placeholder={placeholder} />)}
+    <div className="ps-slide" style={{ width: px(deck.size.cx), height: px(deck.size.cy), ...slideBackground(sl) }}>
+      {sl.underlay?.map((s) => <ShapeView key={s.id} shape={s} />)}
+      {sl.shapes.map((s) => renderShape?.(s) ?? <ShapeView key={s.id} shape={s} placeholder={placeholder} />)}
     </div>
   );
 }
 
 /** Slide thu nhỏ: render thật rồi scale. */
-export function ScaledSlide({ slide, deck, width }: { slide: Slide; deck: Deck; width: number }) {
+export function ScaledSlide({ slide, deck, width, className, style }: { slide: Slide; deck: Deck; width: number; className?: string; style?: CSSProperties }) {
   const scale = width / px(deck.size.cx);
   return (
     <div style={{ width, height: px(deck.size.cy) * scale, overflow: "hidden", position: "relative" }}>
-      <div style={{ transform: `scale(${scale})`, transformOrigin: "0 0", position: "absolute", top: 0, left: 0 }}>
-        <SlideView slide={slide} deck={deck} />
+      <div className={className} style={{ ...style, position: "absolute", inset: 0 }}>
+        <div style={{ transform: `scale(${scale})`, transformOrigin: "0 0", position: "absolute", top: 0, left: 0 }}>
+          <SlideView slide={slide} deck={deck} />
+        </div>
       </div>
     </div>
   );

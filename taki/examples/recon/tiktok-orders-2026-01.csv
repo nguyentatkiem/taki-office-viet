@@ -1,0 +1,4 @@
+﻿Order ID,Order Status,Order create time,Currency,Order Amount,Refund Amount
+579201110001,Completed,2026-01-10 14:22:01,VND,2000000,0
+579201110002,Completed,2026-01-11 09:05:00,USD,12.50,0
+579201110003,Completed,2026-01-18 19:40:10,VND,1500000,0

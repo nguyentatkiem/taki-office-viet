@@ -4,6 +4,16 @@ Bộ văn phòng desktop **miễn phí, chạy trên máy (local-first), mặc �
 
 > Đây là bản **P0** theo đặc tả [`docs/TAKI_OFFICE_VIET_01_DAC_TA_CHUC_NANG.md`](docs/TAKI_OFFICE_VIET_01_DAC_TA_CHUC_NANG.md). Trạng thái thực của từng chức năng nằm ở [`taki/AUDIT.md`](taki/AUDIT.md) và trong ứng dụng (Cài đặt → Năng lực bản build). Tính năng P1/P2 được hiển thị là “Không khả dụng trong build” kèm lý do — không có nút giả.
 
+![TAKI Office Việt — Trang chủ](docs/images/01-trang-chu.png)
+
+📘 **[Hướng dẫn sử dụng chi tiết (có ảnh chụp)](docs/HUONG_DAN_SU_DUNG.md)** — cài đặt, sáu trình biên tập, nhập CSV, trình chiếu, PDF, lưu/khôi phục, Claude Code/Codex, phím tắt, hỏi đáp.
+
+| Văn bản | Bảng tính | Trình chiếu |
+| --- | --- | --- |
+| ![Word](docs/images/10-word-soan-thao.png) | ![Excel](docs/images/20-excel-bang-tinh.png) | ![PowerPoint](docs/images/30-powerpoint-chinh-sua.png) |
+| **PDF** | **HTML** | **Markdown** |
+| ![PDF](docs/images/40-pdf-doc-chu-thich.png) | ![HTML](docs/images/50-html-ma-va-xem-truoc.png) | ![Markdown](docs/images/51-markdown-chia-doi.png) |
+
 ## Bắt đầu nhanh
 
 ```bash
@@ -27,6 +37,8 @@ npm run dev
 | `npm run build:all` | Sinh mẫu, build giao diện (Vite), main/preload/CLI (esbuild) |
 | `node taki/smoke.mjs` | Smoke CLI + MCP stdio headless |
 | `xvfb-run -a npm run test:e2e` | E2E Electron thật (Linux cần Xvfb), lưu ảnh chụp ở `tests/e2e/.tmp/screenshots` |
+| `xvfb-run -a node tests/e2e/editors.mjs` | E2E thao tác từng trình biên tập, đọc lại tệp bằng LibreOffice |
+| `xvfb-run -a npm run docs:screenshots` | Chụp lại toàn bộ ảnh trong `docs/images` từ ứng dụng thật |
 | `npm run dist:linux` / `dist:mac` / `dist:win` | Đóng gói AppImage+DEB / DMG+ZIP / NSIS |
 
 ## CLI và MCP

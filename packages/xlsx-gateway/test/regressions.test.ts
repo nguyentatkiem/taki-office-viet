@@ -218,3 +218,14 @@ describe("tên định nghĩa dời theo chèn hàng", () => {
     expect(model.sheets[0].cells.get(key(1, 2))?.v).toBe(190000);
   });
 });
+
+describe("nhập CSV tự giãn cột", () => {
+  it("cột chữ dài rộng hơn mặc định, cột ngắn giữ mặc định", async () => {
+    const { csvToModel } = await import("../src/csv");
+    const csv = "SKU;Tên hàng\r\n0010;Tai nghe chụp tai không dây chống ồn\r\n";
+    const { model } = csvToModel(new TextEncoder().encode(csv), { hasHeader: true });
+    const s = model.sheets[0];
+    expect(s.colWidths[1]).toBeGreaterThan(200);
+    expect(s.colWidths[0]).toBeUndefined();
+  });
+});

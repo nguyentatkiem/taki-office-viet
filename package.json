@@ -21,12 +21,14 @@
     "smoke": "node taki/smoke.mjs",
     "dist:linux": "npm run build:all && electron-builder --config apps/shell/electron-builder.cjs --linux",
     "dist:mac": "npm run build:all && electron-builder --config apps/shell/electron-builder.cjs --mac",
-    "dist:win": "npm run build:all && electron-builder --config apps/shell/electron-builder.cjs --win"
+    "dist:win": "npm run build:all && electron-builder --config apps/shell/electron-builder.cjs --win",
+    "docs:screenshots": "node tests/e2e/screenshots.mjs"
   },
   "dependencies": {
     "@codemirror/lang-html": "6.4.9",
     "@codemirror/lang-markdown": "6.3.1",
     "@codemirror/search": "6.5.8",
+    "@fontsource/jetbrains-mono": "5.1.1",
     "@modelcontextprotocol/sdk": "1.0.4",
     "@tiptap/extension-color": "2.10.3",
     "@tiptap/extension-font-family": "2.10.3",

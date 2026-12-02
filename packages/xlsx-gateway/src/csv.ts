@@ -45,6 +45,19 @@ export function sheetFromImport(result: ImportResult, schema: ColumnSpec[], name
     });
   });
   s.frozen = { rows: 1, cols: 0 };
+  // Tự giãn cột theo nội dung (ước lượng ~7,5 px/ký tự, tối đa 360 px) để không cắt chữ sau khi nhập.
+  cols.forEach((c, ci) => {
+    let longest = c.name.length;
+    for (let r = 1; r <= Math.min(result.rows.length, 500); r++) {
+      const cell = s.cells.get(key(r, ci));
+      if (!cell || cell.v === null) continue;
+      const shown = cell.v instanceof Date ? 10 : typeof cell.v === "number" ? new Intl.NumberFormat("vi-VN").format(cell.v).length + (cell.numFmt?.includes("₫") ? 2 : 0) : String(cell.v).length;
+      longest = Math.max(longest, shown);
+    }
+    const px = Math.min(360, Math.max(64, Math.round(longest * 7.5 + 18)));
+    if (px > 88) s.colWidths[ci] = px;
+  });
+  if (Object.keys(s.colWidths).length) s.colWidthsChanged = true;
   const ext = usedExtent(s);
   s.rowCount = Math.max(100, ext.rows + 50);
   s.colCount = Math.max(26, ext.cols + 5);

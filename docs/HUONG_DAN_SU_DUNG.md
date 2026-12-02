@@ -1,0 +1,498 @@
+# Hướng dẫn sử dụng TAKI Office Việt
+
+Phiên bản 0.1.0 (bản P0) · Ảnh chụp lấy trực tiếp từ ứng dụng thật bằng `tests/e2e/screenshots.mjs`; mọi dữ liệu trong ảnh là dữ liệu hư cấu.
+
+TAKI Office Việt là bộ văn phòng **miễn phí, chạy hoàn toàn trên máy bạn, mặc định tiếng Việt**. Một cửa sổ có sáu trình biên tập: **Văn bản (DOCX), Bảng tính (XLSX/CSV), Trình chiếu (PPTX), PDF, Trang web (HTML) và Markdown**. Ứng dụng không cần đăng nhập, không gửi tài liệu lên mạng và vẫn dùng được khi mất kết nối.
+
+---
+
+## Mục lục
+
+1. [Cài đặt và mở ứng dụng](#1-cài-đặt-và-mở-ứng-dụng)
+2. [Làm quen giao diện](#2-làm-quen-giao-diện)
+3. [Mở, tạo và tìm tệp](#3-mở-tạo-và-tìm-tệp)
+4. [Kho mẫu tiếng Việt](#4-kho-mẫu-tiếng-việt)
+5. [Văn bản (Word · DOCX)](#5-văn-bản-word--docx)
+6. [Bảng tính (Excel · XLSX) và nhập CSV](#6-bảng-tính-excel--xlsx-và-nhập-csv)
+7. [Trình chiếu (PowerPoint · PPTX)](#7-trình-chiếu-powerpoint--pptx)
+8. [PDF: đọc, chú thích, tổ chức trang](#8-pdf-đọc-chú-thích-tổ-chức-trang)
+9. [Trang web HTML](#9-trang-web-html)
+10. [Ghi chú Markdown](#10-ghi-chú-markdown)
+11. [Lưu, Lưu thành, Lưu bản sao, Xuất và In](#11-lưu-lưu-thành-lưu-bản-sao-xuất-và-in)
+12. [Tự phục hồi bản nháp và xung đột tệp](#12-tự-phục-hồi-bản-nháp-và-xung-đột-tệp)
+13. [Cài đặt, chế độ tối và phím tắt](#13-cài-đặt-chế-độ-tối-và-phím-tắt)
+14. [Dùng với Claude Code / Codex (MCP) và dòng lệnh (CLI)](#14-dùng-với-claude-code--codex-mcp-và-dòng-lệnh-cli)
+15. [Giới hạn của bản hiện tại](#15-giới-hạn-của-bản-hiện-tại)
+16. [Hỏi đáp và xử lý sự cố](#16-hỏi-đáp-và-xử-lý-sự-cố)
+
+---
+
+## 1. Cài đặt và mở ứng dụng
+
+### Cách 1 — Chạy từ mã nguồn (Windows, macOS, Linux)
+
+Yêu cầu: **Node.js 20 trở lên** (tải tại [nodejs.org](https://nodejs.org)) và Git. Không cần Rust, Python hay SDK nào khác.
+
+```bash
+git clone https://github.com/nguyentatkiem/taki-office-viet
+```
+
+```bash
+cd taki-office-viet
+```
+
+```bash
+node taki/office.mjs setup
+```
+
+Lệnh `setup` kiểm tra phiên bản Node, cài thư viện và build ứng dụng (vài phút ở lần đầu). Sau đó mở ứng dụng:
+
+```bash
+node taki/office.mjs open
+```
+
+Mở kèm tệp ngay khi khởi động:
+
+```bash
+node taki/office.mjs open "Báo giá.docx" "Thu chi.xlsx"
+```
+
+### Cách 2 — Bộ cài đặt
+
+Workflow `taki-desktop` trên GitHub Actions đóng gói **AppImage/DEB (Linux), DMG/ZIP (macOS), NSIS (Windows)** kèm tệp `SHA256SUMS.txt`. Vào tab **Actions** của repo → lần chạy mới nhất → mục **Artifacts** để tải. Các bản cài chưa được ký số: Windows SmartScreen và macOS Gatekeeper có thể hỏi xác nhận ở lần mở đầu tiên.
+
+> Ứng dụng **không tự giành quyền mở tệp mặc định**. Muốn mở tệp bằng TAKI Office Việt, chuột phải tệp → *Open with / Mở bằng* → chọn TAKI Office Việt.
+
+---
+
+## 2. Làm quen giao diện
+
+![Trang chủ](images/01-trang-chu.png)
+
+| Vùng | Chức năng |
+| --- | --- |
+| **Thanh tab** (trên cùng) | Logo, tab *Trang chủ* và một tab cho mỗi tài liệu đang mở. Mỗi tab có nhãn định dạng màu (DOCX xanh dương, XLSX xanh lá, PPTX cam, PDF đỏ, HTML tím, MD xám), dấu `*` khi có thay đổi chưa lưu, nút `×` để đóng. Nút `+` tạo tài liệu mới. Kéo tab để đổi thứ tự (hoặc `Alt + ←/→`), bấm chuột giữa để đóng. |
+| **Thanh lệnh chung** | *Tạo mới*, *Mở… (Ctrl+O)*, *Lưu (Ctrl+S)*, *Lưu thành*, *In… (Ctrl+P)*, *Xuất…*, *Hoàn tác*, *Làm lại*, *Tìm… (Ctrl+F)*, ô tìm tệp gần đây và *Cài đặt*. Các lệnh mờ khi không áp dụng được. |
+| **Thanh bên trái** (Trang chủ) | *Trang chủ*, *Gần đây*, *Đã ghim*, *Kho mẫu*, *Công cụ*, nhóm *Tạo nhanh* sáu định dạng và *Cài đặt*. |
+| **Thanh công cụ của từng trình biên tập** | Nằm ngay dưới thanh lệnh chung khi bạn mở tài liệu (xem các mục 5–10). |
+| **Thanh trạng thái** (dưới cùng) | Thông tin của trình biên tập (số trang/từ, tổng vùng chọn, số slide…), trạng thái *Sửa được / Chỉ xem*, *Đã lưu / Chưa lưu*, đường dẫn tệp và nút thu phóng `− 100% +`. |
+
+Trên Mac, mọi phím tắt dùng `Cmd` thay cho `Ctrl`.
+
+---
+
+## 3. Mở, tạo và tìm tệp
+
+### Tạo tài liệu mới
+
+- Bấm một trong sáu thẻ ở Trang chủ, hoặc mục trong *Tạo nhanh*, hoặc nút `+` / *Tạo mới ▾*.
+- Văn bản mới dùng khổ **A4**, phông Times New Roman 13; trình chiếu mới dùng tỉ lệ **16:9**.
+- Tài liệu mới chưa có tên tệp; lần *Lưu* đầu tiên sẽ mở hộp thoại để chọn nơi lưu.
+
+### Mở tệp có sẵn
+
+- **Mở… (Ctrl+O)**, hoặc **kéo thả** tệp từ thư mục vào cửa sổ, hoặc bấm tên tệp trong danh sách gần đây.
+- Tệp đang mở rồi sẽ không mở thêm tab trùng — ứng dụng chuyển tới tab hiện có.
+- Định dạng hỗ trợ: `.docx .xlsx .csv .tsv .pptx .pdf .html .htm .md .markdown`.
+
+### Mở nhiều tệp cùng lúc
+
+Khi chọn hoặc kéo thả nhiều tệp, ứng dụng **phân loại trước** rồi cho bạn mở những tệp sẵn sàng. Một tệp lỗi không chặn các tệp còn lại.
+
+![Mở nhiều tệp](images/02-mo-nhieu-tep.png)
+
+| Trạng thái | Ý nghĩa |
+| --- | --- |
+| ✅ **Sẵn sàng** | Mở và sửa được. |
+| ⚠️ **Cần chuyển đổi** | Định dạng cũ (DOC/XLS/PPT/ODF). Hãy mở bằng ứng dụng khác và lưu thành DOCX/XLSX/PPTX. |
+| 🔒 **Có bảo vệ** | Tệp đặt mật khẩu — chưa hỗ trợ trong bản này. |
+| ❌ **Không mở được** | Tệp hỏng, sai cấu trúc, hoặc là tệp ZIP bị đổi đuôi. Thông báo nói rõ nguyên nhân và cách xử lý. |
+
+Tệp có macro VBA vẫn mở được nhưng **macro không bao giờ được chạy**; ứng dụng cảnh báo rằng macro có thể không được giữ khi lưu.
+
+### Tệp gần đây, ghim và tìm kiếm
+
+![Gần đây và tìm kiếm không dấu](images/03-gan-day-tim-khong-dau.png)
+
+- **Tìm có dấu hoặc không dấu:** gõ `bao gia` vẫn tìm ra *Báo giá An Phát.docx*. Gõ có dấu thì chỉ khớp đúng dấu.
+- **Lọc theo định dạng** bằng các nút DOCX/XLSX/PPTX/PDF/HTML/MD.
+- **Ghim** (biểu tượng ghim) để tệp luôn ở nhóm *Đã ghim* trên đầu danh sách.
+- Menu `···` của mỗi tệp: *Mở*, *Mở thư mục chứa*, *Ghim/Bỏ ghim*, *Bỏ khỏi danh sách* (chỉ bỏ khỏi danh sách, **không xóa tệp**).
+- Tệp đã bị di chuyển hoặc xóa hiện chữ đỏ *Không tìm thấy tệp* kèm nút **Định vị lại** để chỉ cho ứng dụng vị trí mới.
+
+---
+
+## 4. Kho mẫu tiếng Việt
+
+![Kho mẫu](images/04-kho-mau.png)
+
+Bản P0 có ba mẫu: **Báo giá** (DOCX, có bảng tính tiền và thuế GTGT), **Thu chi** (XLSX, có công thức tổng và số dư lũy kế, định dạng VND và ngày dd/mm/yyyy), **Báo cáo tuần** (PPTX 16:9).
+
+- Bấm **Sử dụng** để mở mẫu thành **bản sao chưa đặt tên** — mẫu gốc không bao giờ bị sửa.
+- Dữ liệu trong mẫu là dữ liệu giả; hãy thay bằng thông tin của bạn rồi *Lưu*.
+
+Trang **Công cụ** liệt kê các tính năng nâng cao (P1) như chuyển bảng mã TCVN3/VNI, hồ sơ doanh nghiệp, đối soát Shopee/TikTok Shop, OCR, trợ lý AI. Chúng được hiển thị rõ là *chưa khả dụng trong bản này* thay vì nút giả.
+
+![Công cụ P1](images/05-cong-cu-p1.png)
+
+---
+
+## 5. Văn bản (Word · DOCX)
+
+![Soạn thảo văn bản](images/10-word-soan-thao.png)
+
+**Thanh công cụ dạng ribbon** gồm bốn thẻ:
+
+| Thẻ | Lệnh |
+| --- | --- |
+| **Trang đầu** | Dán/Cắt/Sao chép; phông chữ, cỡ chữ, tăng/giảm cỡ; **B** *I* <u>U</u> ~~S~~; màu chữ, tô sáng; căn trái/giữa/phải/đều; danh sách dấu chấm, đánh số; tăng/giảm lề; **Kiểu** (Văn bản thường, Tiêu đề, Đề mục 1–3…); Tìm, Thay. |
+| **Chèn** | Bảng (thêm/xóa hàng cột, gộp/tách ô khi con trỏ trong bảng), ảnh (kèm chữ thay thế), ngắt trang, liên kết. |
+| **Bố cục** | Khổ giấy (A4, Letter), hướng dọc/ngang, lề trang (có sẵn lề văn bản hành chính). |
+| **Xem** | Bật/tắt *Dàn ý*, thu phóng, vừa chiều rộng, xuất PDF, in. |
+
+- **Dàn ý** bên trái tự cập nhật theo các đề mục; bấm một mục để cuộn tới.
+- Thanh trạng thái hiện **số trang, số từ, số ký tự**.
+- Thu phóng không làm tài liệu bị đánh dấu là đã sửa.
+
+### Tìm và thay thế (có/không dấu)
+
+![Tìm không dấu trong Word](images/11-word-tim-thay-khong-dau.png)
+
+Nhấn `Ctrl+F` (tìm) hoặc `Ctrl+H` (thay). Gõ `dao tao` sẽ tìm thấy cả *đào tạo* và *ĐÀO TẠO*. **Thay tất cả** ghi rõ phạm vi (*toàn văn bản*) và chỉ tạo **một bước hoàn tác** — nhấn `Ctrl+Z` một lần là trả lại như cũ.
+
+> **Lưu ý về độ trung thực:** khi mở một DOCX có sẵn, ứng dụng giữ cấu trúc (đề mục, danh sách, bảng, ảnh, đậm/nghiêng/gạch chân, liên kết) nhưng **phông, cỡ chữ, màu và khoảng cách gốc có thể không được giữ khi lưu đè**. Header/footer, nhận xét và theo dõi thay đổi chưa được hỗ trợ. Ứng dụng luôn hiện cảnh báo ở đầu tài liệu và hỏi lại trước khi lưu đè — khi cần giữ nguyên tệp gốc, hãy dùng **Lưu bản sao**.
+
+---
+
+## 6. Bảng tính (Excel · XLSX) và nhập CSV
+
+![Bảng tính](images/20-excel-bang-tinh.png)
+
+### Thao tác cơ bản
+
+- **Hộp tên** (góc trái thanh công thức): gõ `B12` hoặc `C9:C14` rồi Enter để nhảy tới ô/vùng.
+- **Thanh công thức** với nút ✕ (hủy), ✓ (xác nhận), *fx*. Gõ `=` để nhập công thức; khi đang gõ công thức, bấm vào ô khác để chèn tham chiếu.
+- Gõ trực tiếp vào ô, `F2` hoặc nhấp đúp để sửa; `Enter`/`Tab` để đi tiếp; `Ctrl + mũi tên` để nhảy tới cuối vùng dữ liệu; `Ctrl+D` điền xuống.
+- Kéo **ô vuông nhỏ ở góc vùng chọn** để điền tiếp chuỗi số.
+- Dán nhiều ô từ Excel/Google Sheets: cả lần dán là **một bước hoàn tác**.
+- Thanh trạng thái hiện **Trung bình · Số lượng · Tổng** của vùng chọn theo định dạng Việt Nam.
+
+### Số, tiền, ngày theo kiểu Việt Nam
+
+- Gõ `1.250.000` → số 1250000; `12,5%` → 0,125; `15/01/2026` → ngày 15 tháng 1.
+- **Mã có số 0 ở đầu** (mã đơn, SKU, điện thoại như `00027`) **được giữ nguyên dạng chữ**.
+- Chọn định dạng hiển thị ở ô *Số*: Chung, Số `1.234`, **VND ₫**, `%`, Ngày `dd/mm/yyyy`, Văn bản. Đổi định dạng chỉ đổi cách hiển thị, không đổi giá trị.
+
+### Công thức
+
+Hỗ trợ SUM, AVERAGE, IF, SUMIF/SUMIFS, COUNT/COUNTIF(S), VLOOKUP/HLOOKUP, INDEX/MATCH, XLOOKUP, ROUND, MAX/MIN, TEXTJOIN và nhiều hàm khác, tham chiếu sang sheet khác và tên định nghĩa (named range). Lỗi hiển thị đúng như Excel: `#DIV/0!`, `#REF!`, `#VALUE!`, `#NAME?`. Hàm chưa hỗ trợ **giữ nguyên công thức và giá trị đã lưu trong tệp**, ô được đánh dấu *Chưa tính lại*.
+
+Chèn/xóa hàng cột, sắp xếp, đổi tên sheet đều tự cập nhật tham chiếu trong công thức.
+
+### Sheet, cố định, lọc, sắp xếp
+
+- Thanh sheet ở dưới: thêm (`+`), nhấp đúp để đổi tên, chuột phải để nhân bản/xóa/di chuyển. Sheet ẩn được giữ nguyên; sheet bị bảo vệ mở ở chế độ chỉ xem.
+- **Cố định hàng/cột** (thẻ *Xem*), **Sắp xếp A→Z / Z→A** (hỏi lại phạm vi và dòng tiêu đề, hoàn tác được), **Lọc** theo giá trị hoặc theo chữ chứa trong ô.
+
+### Nhập CSV (ba bước)
+
+Mở một tệp `.csv`/`.tsv`, hoặc chọn *Dữ liệu → Nhập CSV* trong một bảng tính đang mở.
+
+**Bước 2 — Thiết lập dữ liệu:** chọn dấu phân cách, bảng mã (UTF-8, UTF-8 BOM, UTF-16, Windows-1258…), dòng đầu là tiêu đề, và **kiểu của từng cột** (Văn bản, Số, Số nguyên VND, Ngày dd/MM/yyyy, Ngày MM/dd/yyyy, Bỏ qua). Ứng dụng tự gợi ý; cột có số 0 ở đầu được gợi ý là Văn bản.
+
+![Nhập CSV bước 2](images/21-nhap-csv-buoc-2.png)
+
+**Bước 3 — Xem trước và nhập:** so sánh *Dữ liệu nguồn* với *Dữ liệu sau khi phân tích*. Khi có giá trị **mơ hồ** (ví dụ `01/04/26` có thể là 1/4 hoặc 4/1, `350.000` có thể là ba trăm năm mươi nghìn hoặc 350), ứng dụng nêu rõ và yêu cầu bạn tích xác nhận trước khi nhập.
+
+![Nhập CSV bước 3](images/22-nhap-csv-buoc-3.png)
+
+Sau khi nhập, ứng dụng báo số dòng đã nhập và các **dòng lỗi** (đúng số dòng trong tệp gốc, đúng cột, lý do) — có thể đưa dòng lỗi sang sheet riêng *Dòng lỗi*. Cột được tự giãn theo nội dung.
+
+![Sau khi nhập CSV](images/23-csv-sau-khi-nhap.png)
+
+Tệp CSV khi lưu sẽ được lưu thành **XLSX** (ứng dụng hỏi tên tệp mới, tệp CSV gốc giữ nguyên). Muốn ra CSV, dùng *Xuất… → CSV* (UTF-8 có BOM, cảnh báo nếu sheet có công thức hoặc ô có thể bị hiểu nhầm là công thức).
+
+---
+
+## 7. Trình chiếu (PowerPoint · PPTX)
+
+![Chỉnh sửa slide](images/30-powerpoint-chinh-sua.png)
+
+- **Cột hình thu nhỏ** bên trái: bấm để chọn, `Shift`/`Ctrl` để chọn nhiều, kéo để đổi thứ tự (hoặc `Alt + ↑/↓`). Các nút dưới cùng: nhân bản, ẩn/hiện, xóa, lên/xuống; **+ Thêm slide**.
+- **Khung slide**: bấm chọn đối tượng — khung xanh có 8 tay nắm đổi kích thước và tay nắm tròn để xoay. Kéo để di chuyển (có đường gióng bắt dính), phím mũi tên để dịch từng chút, `Delete` để xóa.
+- **Nhấp đúp** vào hộp chữ để sửa trực tiếp (an toàn khi gõ Telex/VNI); `Esc` để thoát.
+- Thẻ **Trang đầu**: phông, cỡ, **B** *I* <u>U</u> ~~S~~, màu, căn lề, danh sách; **Hình dạng ▾**, **Hình ảnh**, **Văn bản** để chèn đối tượng mới (đối tượng mới tự đặt vào chỗ trống).
+- **Bảng Định dạng** bên phải gồm ba thẻ: *Văn bản* (phông, căn ngang/dọc, giãn dòng, khoảng cách đoạn), *Hình dạng* (màu nền, viền), *Sắp xếp* (thứ tự lớp, căn/phân bố nhiều đối tượng, vị trí X/Y và kích thước theo cm).
+- Nhóm, bảng, biểu đồ, SmartArt có sẵn trong tệp hiển thị dạng khung giữ chỗ và **được giữ nguyên khi lưu**.
+
+### Trình chiếu
+
+Thẻ **Trình chiếu** → *Từ đầu* (`F5`) hoặc *Từ slide hiện tại* (`Shift+F5`).
+
+![Trình chiếu](images/31-trinh-chieu.png)
+
+Điều hướng bằng `→`, `Space`, `Page Down`, bấm chuột (tiến) và `←`, `Page Up` (lùi); gõ số slide rồi `Enter` để nhảy; `Esc` để thoát. Slide ẩn được bỏ qua. Thanh điều khiển ở giữa đáy màn hình tự ẩn khi không di chuột.
+
+---
+
+## 8. PDF: đọc, chú thích, tổ chức trang
+
+![Đọc PDF](images/40-pdf-doc-chu-thich.png)
+
+- **Đọc:** thanh bên có *Hình thu nhỏ*, *Dấu trang (mục lục)* và *Chú thích*; ô số trang, thu phóng (vừa chiều rộng, vừa trang). Trang chỉ được dựng khi cuộn tới, nên PDF hàng trăm trang vẫn mở nhanh.
+- **Tìm** có/không dấu trên toàn bộ tài liệu. Trang **không có lớp chữ** (bản scan) được báo rõ — bản này chưa có OCR.
+- **Chú thích** (thanh công cụ): *Chọn*, *Di chuyển*, **Bút đánh dấu ▾** (tô sáng hoặc gạch chân đoạn chữ đã chọn, 5 màu), **Ghi chú** (bấm vào trang để đặt), **Hình** (khung chữ nhật), **Bút** (vẽ tay), **Xóa**. Chú thích được ghi thành **chú thích PDF thật**, mở bằng Adobe Reader, Foxit hay trình duyệt vẫn thấy.
+- Sửa trực tiếp chữ/ảnh trong PDF chưa hỗ trợ — ứng dụng **không dùng lớp phủ để giả là đã sửa**.
+
+### Tổ chức trang
+
+Bấm **Tổ chức trang** để chuyển sang lưới trang:
+
+![Tổ chức trang PDF](images/41-pdf-to-chuc-trang.png)
+
+- Chọn trang (`Ctrl` để chọn nhiều, `Shift` để chọn liên tiếp), rồi **Xoay trái/phải**, **Xóa trang**, kéo để **sắp xếp lại** (hoặc `Alt + ←/→`).
+- **Trích trang**: lưu các trang đã chọn thành một PDF mới. **Tách**: chia tài liệu thành hai tệp. **Gộp**: ghép thêm một PDF khác vào cuối.
+- Liên kết nội bộ và mục lục được giữ đúng khi sắp xếp; PDF có **chữ ký số hoặc biểu mẫu** sẽ được cảnh báo trước khi thay đổi (chữ ký sẽ mất hiệu lực).
+- Mọi thay đổi chỉ ghi vào tệp khi bạn **Lưu** hoặc **Lưu bản sao**.
+
+---
+
+## 9. Trang web HTML
+
+![Mã HTML và xem trước](images/50-html-ma-va-xem-truoc.png)
+
+- Ba chế độ: **Mã nguồn**, **Chia đôi**, **Xem trước**. Xem trước tự làm mới sau 0,3 giây; nút **Chạy xem** để làm mới ngay.
+- Chọn khung xem: **Máy tính để bàn (1024 px)**, **Máy tính bảng (768 px)**, **Điện thoại (375 px)**.
+- **Định dạng** tự căn lề mã (một bước hoàn tác).
+- **An toàn:** script trong tệp **không bao giờ chạy**, tài nguyên ngoài (ảnh/CSS trên mạng) bị chặn và được liệt kê ở dải thông báo màu xanh. Mã nguồn của bạn không bị thay đổi.
+- Lưu giữ nguyên bảng mã UTF-8, BOM và kiểu xuống dòng (LF/CRLF) của tệp. Xuất được sang **PDF** và **DOCX**.
+
+---
+
+## 10. Ghi chú Markdown
+
+![Markdown chia đôi](images/51-markdown-chia-doi.png)
+
+- Hỗ trợ GFM: đề mục, danh sách, **danh sách việc** `- [ ]`, trích dẫn, **bảng**, khối mã, liên kết, ảnh.
+- **Dàn ý** bên trái (thu gọn được) — bấm để nhảy tới đề mục ở cả mã và bản xem trước; bật/tắt **cuộn đồng bộ**.
+- Thanh công cụ chèn nhanh: đề mục, đậm, nghiêng, mã, liên kết, việc cần làm, ảnh, bảng, danh sách, trích dẫn — mỗi lần chèn là một bước hoàn tác.
+- Thanh trạng thái: kích thước, số từ, dòng/cột, bảng mã, kiểu xuống dòng.
+- Xuất **HTML độc lập** (không phụ thuộc CDN), **DOCX**, **PDF** (A4, lề 2 cm).
+
+---
+
+## 11. Lưu, Lưu thành, Lưu bản sao, Xuất và In
+
+| Lệnh | Khi nào dùng | Tab sau đó trỏ tới |
+| --- | --- | --- |
+| **Lưu** (`Ctrl+S`) | Ghi đè tệp đang mở. Tài liệu chưa có tên hoặc khác định dạng (ví dụ CSV → XLSX) sẽ tự chuyển thành *Lưu thành*. | Tệp cũ |
+| **Lưu thành…** (`Ctrl+Shift+S`) | Lưu sang tên/thư mục mới và **tiếp tục làm việc trên tệp mới**. | Tệp mới |
+| **Lưu bản sao…** | Ghi một bản sao nhưng **vẫn làm việc trên tệp cũ** (tab vẫn còn dấu *chưa lưu* nếu chưa lưu tệp cũ). | Tệp cũ |
+
+**Cách lưu an toàn:** ứng dụng ghi ra tệp tạm cùng thư mục, kiểm tra kích thước, rồi mới thay tệp đích. Nếu đĩa đầy, mất quyền ghi hay tệp đang bị chương trình khác khóa, **tệp gốc và bản nháp đều được giữ nguyên** và ứng dụng báo rõ lý do.
+
+### Xuất tệp
+
+Bấm **Xuất…** trên thanh lệnh chung:
+
+![Xuất tệp](images/60-xuat-tep.png)
+
+- Chọn định dạng ở cột trái (tùy trình biên tập: PDF, HTML, MD, DOCX, CSV…), đặt tên tệp, tùy chọn *Mở tệp sau khi xuất*. Với PDF có **xem trước trang in** ở cột phải.
+- Bản xuất được chốt tại thời điểm bấm — sửa tiếp trong lúc xuất không làm lẫn nội dung; **tệp nguồn không bị thay đổi**.
+- **Hàng đợi xuất** liệt kê các lần xuất trong phiên, trạng thái và nút mở thư mục.
+
+![Hàng đợi xuất](images/61-hang-doi-xuat.png)
+
+`Ctrl+Shift+E` xuất PDF ngay; `Ctrl+P` mở hộp thoại in của hệ điều hành.
+
+### Đóng tài liệu chưa lưu
+
+![Hỏi lưu khi đóng](images/62-dong-tab-chua-luu.png)
+
+Chọn **Lưu**, **Không lưu** hoặc **Hủy** (giữ nguyên tab và trạng thái). Khi thoát ứng dụng mà còn tài liệu chưa lưu, bạn có thể *Quay lại để lưu*, *Thoát và giữ bản nháp phục hồi*, hoặc *Thoát và bỏ thay đổi*.
+
+---
+
+## 12. Tự phục hồi bản nháp và xung đột tệp
+
+### Bản nháp phục hồi
+
+Khi tài liệu có thay đổi chưa lưu, ứng dụng định kỳ (mặc định 15 giây, chỉ lúc bạn tạm ngừng gõ) ghi **bản nháp riêng** trong thư mục dữ liệu ứng dụng — **không bao giờ ghi vào tệp gốc**. Nếu máy tắt đột ngột hoặc ứng dụng bị đóng bất thường, lần mở sau sẽ hiện:
+
+![Khôi phục bản nháp](images/80-khoi-phuc-ban-nhap.png)
+
+- **Mở bản khôi phục**: mở nội dung bản nháp (đánh dấu chưa lưu) — hãy *Lưu* để giữ.
+- **Mở bản gốc**: mở tệp trên đĩa, bản nháp vẫn được giữ cho tới khi bạn bỏ.
+- **Bỏ bản nháp**: xóa bản nháp.
+
+Nếu tệp gốc đã bị sửa sau thời điểm lưu nháp, ứng dụng cảnh báo và **hỏi trước khi ghi đè**. Bản nháp tự xóa khi bạn lưu thành công hoặc chọn bỏ.
+
+### Tệp bị sửa bởi chương trình khác
+
+Ứng dụng theo dõi các tệp đang mở. Nếu một chương trình khác sửa tệp:
+
+- Tab **chưa có thay đổi**: hiện thông báo kèm nút **Tải lại**.
+- Tab **đang có thay đổi**: ứng dụng **không tự ghi đè tệp mới hơn**. Bạn có thể *Lưu bản nháp thành bản sao*, *Giữ bản nháp*, hoặc *Tải bản ngoài (bỏ nháp)*. Nếu vẫn bấm *Lưu*, hộp thoại **Xung đột khi lưu** sẽ hỏi lại.
+
+---
+
+## 13. Cài đặt, chế độ tối và phím tắt
+
+Mở bằng nút **Cài đặt** (góc phải thanh lệnh) hoặc `Ctrl+,`.
+
+![Cài đặt giao diện](images/70-cai-dat-giao-dien.png)
+
+| Mục | Nội dung |
+| --- | --- |
+| **Giao diện và ngôn ngữ** | Chủ đề *Theo hệ thống / Sáng / Tối*; ngôn ngữ (Tiếng Việt mặc định, English một phần); ẩn/hiện thanh menu hệ thống. |
+| **Lưu và khôi phục** | Mở lại các tab của phiên trước; chu kỳ lưu bản nháp (10–120 giây); thư mục xuất mặc định; khôi phục cài đặt gốc (có xác nhận, không ảnh hưởng tài liệu). |
+| **Phím tắt** | Bảng phím tắt đầy đủ. |
+| **Claude Code / Codex** | Xem mục 14. |
+| **Năng lực bản build** | Trạng thái thật của từng chức năng theo đặc tả: *Đã kiểm thử*, *Có, cần kiểm thử*, *Không khả dụng trong build* kèm lý do. |
+| **Giới thiệu** | Phiên bản, hệ điều hành, thư mục dữ liệu, giấy phép, quyền riêng tư. |
+
+![Năng lực bản build](images/72-nang-luc-ban-build.png)
+
+### Chế độ tối
+
+![Chế độ tối](images/73-che-do-toi.png)
+
+Giao diện đổi màu theo chủ đề; nội dung tài liệu (trang giấy, slide) giữ màu gốc để bạn thấy đúng bản in.
+
+![Bảng tính ở chế độ tối](images/74-che-do-toi-excel.png)
+
+### Phím tắt chính
+
+| Thao tác | Windows / Linux | macOS |
+| --- | --- | --- |
+| Mở tệp | `Ctrl+O` | `Cmd+O` |
+| Văn bản mới | `Ctrl+N` | `Cmd+N` |
+| Lưu / Lưu thành | `Ctrl+S` / `Ctrl+Shift+S` | `Cmd+S` / `Cmd+Shift+S` |
+| Xuất PDF / In | `Ctrl+Shift+E` / `Ctrl+P` | `Cmd+Shift+E` / `Cmd+P` |
+| Đóng tab | `Ctrl+W` | `Cmd+W` |
+| Tab tiếp / trước | `Ctrl+Tab` / `Ctrl+Shift+Tab` | như Windows |
+| Hoàn tác / Làm lại | `Ctrl+Z` / `Ctrl+Y` | `Cmd+Z` / `Cmd+Shift+Z` |
+| Tìm / Thay | `Ctrl+F` / `Ctrl+H` | `Cmd+F` / `Cmd+H` |
+| Thu phóng | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | `Cmd+=` / `Cmd+-` / `Cmd+0` |
+| Trình chiếu từ đầu / từ slide hiện tại | `F5` / `Shift+F5` | như Windows |
+| Cài đặt | `Ctrl+,` | `Cmd+,` |
+
+Phím tắt **không chạy khi bạn đang gõ dấu** bằng Unikey/EVKey (Telex, VNI), nên không bị mất ký tự.
+
+---
+
+## 14. Dùng với Claude Code / Codex (MCP) và dòng lệnh (CLI)
+
+TAKI Office Việt có **máy chủ MCP** để trợ lý lập trình AI đọc, chuyển đổi và tạo tài liệu trên máy bạn.
+
+![Tích hợp Claude Code / Codex](images/71-cai-dat-claude-codex.png)
+
+### Đăng ký trong ứng dụng
+
+Vào *Cài đặt → Claude Code / Codex*. Ứng dụng tự phát hiện lệnh `claude` / `codex` trong PATH:
+
+- **Đã đăng ký**: sẵn sàng sử dụng.
+- **Chưa đăng ký**: bấm **Đăng ký** — ứng dụng chạy `claude mcp add` / `codex mcp add` chính thức của trợ lý (**không tự sửa tệp cấu hình của trợ lý**).
+- **Chưa cài**: cài Claude Code hoặc Codex trước, hoặc dùng khối **Cấu hình cục bộ** (nút *Sao chép*) để tự thêm vào trợ lý khác hỗ trợ MCP.
+
+Hoặc từ dòng lệnh:
+
+```bash
+node taki/office.mjs mcp-register claude
+```
+
+```bash
+node taki/office.mjs mcp-config codex
+```
+
+### Công cụ MCP và quy tắc an toàn
+
+| Công cụ | Việc làm |
+| --- | --- |
+| `taki_info` | Thông tin cấu trúc tệp (định dạng, trang, sheet, cảnh báo). |
+| `taki_read` | Đọc nội dung dạng Markdown (DOCX/HTML/MD), CSV (một sheet XLSX) hoặc văn bản (PPTX). |
+| `taki_convert` | Chuyển đổi docx→html/md, md→html/docx, html→docx/md, csv/tsv→xlsx, xlsx→csv. |
+| `taki_pdf_pages` | Xoay, xóa, trích, gộp trang PDF. |
+| `taki_templates_list`, `taki_template_create` | Liệt kê mẫu và tạo tài liệu từ mẫu. |
+| `taki_capabilities` | Năng lực của bản build. |
+
+- Trợ lý **chỉ đọc/ghi trong thư mục được cấp** (mặc định thư mục *Tài liệu*; giải cả symlink để không thoát ra ngoài).
+- Mọi thao tác ghi **luôn tạo tệp mới** và **từ chối ghi đè** tệp có sẵn.
+- Chế độ `--read-only` tắt hẳn các công cụ ghi.
+- Mỗi thao tác ghi được ghi nhật ký tại `~/.taki-office/mcp-audit.log`.
+
+### Dòng lệnh (CLI)
+
+```bash
+node taki/office.mjs cli info "Báo giá.docx"
+```
+
+```bash
+node taki/office.mjs cli read "Thu chi.xlsx" --sheet "Thu chi tháng 01"
+```
+
+```bash
+node taki/office.mjs cli convert "Ghi chú họp.md" "Ghi chú họp.docx"
+```
+
+```bash
+node taki/office.mjs cli convert "đơn hàng.csv" "đơn hàng.xlsx"
+```
+
+```bash
+node taki/office.mjs cli pdf extract "Hồ sơ.pdf" "Trang 1-2.pdf" --pages 1-2
+```
+
+```bash
+node taki/office.mjs cli templates create bao-gia "Báo giá Minh An.docx"
+```
+
+Kết quả là JSON trên stdout, tiến độ trên stderr. Mã thoát: `0` thành công · `2` sai cú pháp · `3` tệp/định dạng không hợp lệ · `4` quyền/đường dẫn · `5` tệp đích đã tồn tại (thêm `--overwrite` nếu thật sự muốn ghi đè) · `6` tính năng chưa khả dụng. Xem đủ lệnh: `node taki/office.mjs cli --help`.
+
+---
+
+## 15. Giới hạn của bản hiện tại
+
+Bản 0.1.0 là bản P0. Trạng thái chi tiết từng chức năng ở [`taki/AUDIT.md`](../taki/AUDIT.md) và trong *Cài đặt → Năng lực bản build*.
+
+- **Word:** mở DOCX có sẵn rồi lưu đè có thể mất phông/cỡ/màu/khoảng cách gốc; chưa sửa header/footer, nhận xét, theo dõi thay đổi; trang hiển thị liền mạch (đường kẻ “Trang N”), số trang là ước lượng.
+- **Excel:** chưa sửa đường viền, định dạng có điều kiện, xác thực dữ liệu, biểu đồ, pivot; biểu đồ và pivot có thể mất khi lưu (ứng dụng cảnh báo khi mở).
+- **PowerPoint:** chưa sửa ghi chú người thuyết trình, nền, theme/master, hiệu ứng chuyển trang.
+- **PDF:** chưa có OCR, chưa sửa chữ/ảnh trong PDF, chưa mở PDF có mật khẩu, chưa điền biểu mẫu/ký số.
+- **Định dạng cũ** DOC/XLS/PPT/ODF và tệp Office có mật khẩu chưa mở được.
+- **Tính năng P1** (công cụ tiếng Việt TCVN3/VNI, hồ sơ doanh nghiệp, đối soát sàn TMĐT, trợ lý AI có duyệt) chưa có trong bản này.
+- Bản cài Windows/macOS chưa ký số; tự cập nhật đang tắt.
+
+---
+
+## 16. Hỏi đáp và xử lý sự cố
+
+**Tôi có cần Internet hay tài khoản không?** Không. Mọi thứ chạy trên máy; ứng dụng không gửi tài liệu hay thống kê sử dụng ra ngoài.
+
+**Mở tệp báo “Tệp không đúng cấu trúc Office”.** Tệp có thể bị hỏng khi tải về, hoặc là tệp ZIP/định dạng khác bị đổi đuôi. Hãy tải lại từ nguồn. Nếu thông báo nói nội dung là định dạng khác (ví dụ XLSX nhưng đuôi DOCX), hãy đổi đuôi cho đúng.
+
+**Lưu báo “Tệp đang bị chương trình khác khóa”.** Đóng tệp đó trong Word/Excel/Zalo… rồi lưu lại, hoặc dùng *Lưu thành* với tên khác. Bản nháp của bạn vẫn còn.
+
+**Lưu báo “Ổ đĩa đã đầy” / “Không có quyền ghi”.** Giải phóng dung lượng hoặc chọn thư mục khác bằng *Lưu thành*. Tệp gốc không bị ảnh hưởng.
+
+**Chữ tiếng Việt bị lỗi dấu trong tệp CSV.** Ở bước 2 của trình nhập CSV, đổi *Bảng mã* sang Windows-1258 (tệp xuất từ phần mềm cũ) hoặc UTF-16.
+
+**Dữ liệu ứng dụng nằm ở đâu?** Xem *Cài đặt → Giới thiệu → Dữ liệu ứng dụng* (chứa cài đặt, danh sách gần đây, bản nháp phục hồi). Gỡ ứng dụng không xóa tài liệu của bạn.
+
+**Báo lỗi hoặc góp ý?** Tạo *Issue* trên GitHub, kèm hệ điều hành, phiên bản (trong *Giới thiệu*), các bước tái hiện và — nếu được — tệp mẫu đã xóa dữ liệu nhạy cảm.
+
+---
+
+### Dành cho người đóng góp: chụp lại ảnh trong hướng dẫn
+
+Ảnh trong tài liệu được tạo tự động từ ứng dụng thật nên luôn khớp phiên bản hiện tại:
+
+```bash
+npm run build:all
+```
+
+```bash
+xvfb-run -a -s "-screen 0 1600x1000x24" npm run docs:screenshots
+```
+
+Trên Windows/macOS bỏ `xvfb-run -a -s "-screen 0 1600x1000x24"`. Ảnh được ghi vào `docs/images/` (1440×900). Cần LibreOffice để tạo PDF mẫu có tiếng Việt.

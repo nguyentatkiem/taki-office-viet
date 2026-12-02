@@ -61,7 +61,8 @@ import {
 
 const MAX_ROWS = 1048576;
 const MAX_COLS = 16384;
-const nf = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 10 });
+/** Thanh trạng thái: tối đa 2 chữ số thập phân như Excel hiển thị (giá trị trong ô không bị làm tròn). */
+const nfStatus = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 });
 
 type Dialog =
   | null
@@ -864,9 +865,9 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
         cnt++;
         if (typeof v === "number") { sum += v; nums++; }
       });
-      if (nums) parts.push(`Trung bình: ${nf.format(sum / nums)}`);
+      if (nums) parts.push(`Trung bình: ${nfStatus.format(sum / nums)}`);
       parts.push(`Số lượng: ${cnt}`);
-      if (nums) parts.push(`Tổng: ${nf.format(sum)}`);
+      if (nums) parts.push(`Tổng: ${nfStatus.format(sum)}`);
     }
     if (layout.filtered) parts.push(`Đã lọc: ${layout.filtered.shown} / ${layout.filtered.total} dòng`);
     if (readOnly) parts.push(sheet.protected ? "Trang tính được bảo vệ — chỉ xem" : "Chỉ xem");

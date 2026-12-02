@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { EXPORTS, NATIVE_SAVE, replaceExt, type DocFormat, type EditorKind, type ExportFormat, type RecoverySnapshotMeta } from "@taki/core";
 import { formatBytes, t } from "@taki/i18n";
 import { Button, Icon, Modal } from "@taki/ui";
@@ -265,7 +265,7 @@ export function ExportDialog({ editor, displayName, preview, jobs, onPreview, on
         <div className="ex-preview">
           <div className="ex-h">Xem trước khi in</div>
           {fmt === "pdf" ? (
-            preview ? <iframe title="Xem trước" sandbox="" srcDoc={preview} /> : <div className="ex-empty">Đang dựng bản xem trước…</div>
+            preview ? <PagePreview html={preview} /> : <div className="ex-empty">Đang dựng bản xem trước…</div>
           ) : (
             <div className="ex-empty">
               <FileBadge format={fmt} size={64} />
@@ -315,5 +315,23 @@ export function ExportDialog({ editor, displayName, preview, jobs, onPreview, on
         ))}
       </div>
     </Modal>
+  );
+}
+
+/** Xem trước trang in thu nhỏ vừa khung (A4 ≈ 794 px rộng), cuộn được để xem các trang sau. */
+function PagePreview({ html }: { html: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(0.34);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setScale(Math.max(0.2, (el.clientWidth - 2) / 794)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div className="ex-page" ref={box}>
+      <iframe title="Xem trước" sandbox="" srcDoc={html} style={{ width: 794, height: `${100 / scale}%`, transform: `scale(${scale})` }} />
+    </div>
   );
 }

@@ -204,7 +204,8 @@
 .ex-formats { border-right: 1px solid var(--border); padding: 10px; display: flex; flex-direction: column; gap: 4px; }
 .ex-opts { padding: 10px 16px; border-right: 1px solid var(--border); }
 .ex-preview { padding: 10px; display: flex; flex-direction: column; background: var(--chrome); }
-.ex-preview iframe { flex: 1; width: 100%; border: 1px solid var(--border); background: #fff; min-height: 300px; }
+.ex-page { flex: 1; min-height: 320px; position: relative; overflow: hidden; border: 1px solid var(--border); background: #fff; box-shadow: var(--shadow); }
+.ex-page iframe { position: absolute; left: 0; top: 0; border: none; background: #fff; transform-origin: 0 0; }
 .ex-h { font-weight: 700; margin: 4px 0 8px; }
 .ex-fmt { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: none; background: transparent; border-radius: 6px; cursor: pointer; text-align: left; }
 .ex-fmt.is-active { background: var(--nav-active); color: var(--nav-active-text); font-weight: 600; }
@@ -285,3 +286,7 @@
   .ex-grid { grid-template-columns: 1fr; }
   .sh-brand-name { display: none; }
 }
+
+.sh-fatal { max-width: 640px; margin: 12vh auto; padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.sh-fatal h1 { margin: 0 0 8px; font-size: 22px; }
+.sh-fatal pre { white-space: pre-wrap; background: var(--surface-2); padding: 10px; border-radius: 6px; font-size: 12px; }

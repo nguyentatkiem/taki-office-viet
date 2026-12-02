@@ -39,4 +39,6 @@ TAKI Office Việt (MIT) đóng gói các thư viện mã nguồn mở sau. Gi�
 | react-dom | 18.3.1 | MIT |
 | zod | 3.23.8 | MIT |
 
+| @fontsource/jetbrains-mono (JetBrains Mono) | 5.1.1 | OFL-1.1 |
+
 Electron và Chromium: MIT/BSD — xem `LICENSES.chromium.html` trong gói cài đặt.

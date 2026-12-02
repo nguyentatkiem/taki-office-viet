@@ -69,3 +69,11 @@ Ba agent rà mã độc lập (shell/bảo mật; Word/Excel; PowerPoint/PDF/HTM
 | --- | --- |
 | Linux x64 AppImage/DEB | Cấu hình có (`apps/shell/electron-builder.cjs`), CI build trong `.github/workflows/taki-desktop.yml`; cài đặt trên máy sạch cần kiểm thử |
 | Windows x64 NSIS, macOS arm64/x64 DMG | Cấu hình có, **chưa build/chưa ký số**. Cập nhật tự động tắt (chưa có feed ký) |
+
+## Lỗi phát hiện khi chụp ảnh tài liệu (02/12/2026)
+
+- Font mono mặc định trên Linux (DejaVu Sans Mono) thiếu chữ Việt dựng sẵn → dấu lệch trong khung mã HTML/Markdown. Đã đóng gói JetBrains Mono (OFL, có tập ký tự tiếng Việt, dùng offline).
+- Thanh trạng thái Excel hiển thị trung bình 9 chữ số thập phân → làm tròn 2 chữ số.
+- Nhập CSV giữ độ rộng cột mặc định làm cắt chữ → tự giãn cột theo nội dung.
+- Xem trước khi in trong hộp thoại Xuất hiện trang A4 nguyên cỡ trong khung hẹp → thu nhỏ vừa khung.
+- Thêm lớp bắt lỗi gốc: lỗi giao diện không còn để lại cửa sổ trống.

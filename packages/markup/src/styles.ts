@@ -7,7 +7,7 @@ h2{font-size:1.5em;border-bottom:1px solid #ececE8;padding-bottom:.2em}
 h3{font-size:1.25em}
 p,ul,ol,blockquote,pre,table{margin:0 0 1em}
 a{color:#1f5fbf}
-code{font-family:ui-monospace,Consolas,"DejaVu Sans Mono",monospace;font-size:.9em;background:#f2f2ef;padding:.1em .35em;border-radius:4px}
+code{font-family:"Cascadia Mono",Consolas,"SF Mono","Noto Sans Mono","Liberation Mono","JetBrains Mono",monospace;font-size:.9em;background:#f2f2ef;padding:.1em .35em;border-radius:4px}
 pre{background:#f6f6f3;border:1px solid #e3e3de;border-radius:6px;padding:12px 14px;overflow:auto}
 pre code{background:none;padding:0}
 blockquote{border-left:4px solid #d6d6cf;padding:.2em 1em;color:#55554f}

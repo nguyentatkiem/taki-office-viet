@@ -1,15 +1,19 @@
 export { importDocx, inspectDocx, docxToText, STYLE_MAP, type ImportResult, type ImportWarning } from "./import";
-export { exportDocx, cssColorToHex, cssSizeToHalfPoints, PAGE_SIZES, DEFAULT_MARGINS, DEFAULT_FONT, DEFAULT_FONT_PT, type ExportOptions, type PageSetup, type PageMargins } from "./html-to-docx";
+export { exportDocx, tocXml, stripXmlInvalid, cssColorToHex, cssSizeToHalfPoints, PAGE_SIZES, DEFAULT_MARGINS, DEFAULT_FONT, DEFAULT_FONT_PT, type ExportOptions, type PageSetup, type PageMargins } from "./html-to-docx";
 export { htmlToMarkdown } from "./markdown";
 export { base64ToBytes, bytesToBase64, imageSize } from "./bytes";
+export { applyReviewMarkers, initialsOf, parseComments, preprocessReviewXml, resolveRevisions, stripMarkers, type CommentInfo, type RevisionMeta } from "./review";
+export { compareDocx, compareHtml, type CompareResult } from "./compare";
+export { fileNameFor, fillMergeFields, mergeDocx, mergeFieldsIn, recordsFromTable, type MergeRecord } from "./merge";
 
 import { importDocx } from "./import";
 import { htmlToMarkdown } from "./markdown";
+import { resolveRevisions } from "./review";
 
-/** DOCX → Markdown cho CLI/MCP. */
+/** DOCX → Markdown cho CLI/MCP (bản cuối: thay đổi được theo dõi coi như đã chấp nhận). */
 export async function docxToMarkdown(bytes: Uint8Array): Promise<string> {
   const { html } = await importDocx(bytes);
-  return htmlToMarkdown(html);
+  return htmlToMarkdown(resolveRevisions(html, "accept"));
 }
 
 /** DOCX → HTML độc lập (một tệp). */

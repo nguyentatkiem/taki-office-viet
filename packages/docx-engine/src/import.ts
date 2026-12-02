@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 import mammoth from "mammoth";
 import type { PageSetup } from "./html-to-docx";
+import { applyReviewMarkers, parseComments, preprocessReviewXml, type CommentInfo } from "./review";
 
 /** Ánh xạ style Word → HTML. Title/Subtitle mang class để editor nhận diện. */
 export const STYLE_MAP = [
@@ -26,6 +27,8 @@ export type ImportWarning = "headerFooter" | "trackChanges" | "comments" | "sect
 export interface ImportResult {
   html: string;
   warnings: ImportWarning[];
+  /** Nhận xét (DOC-07); vị trí nằm trong HTML dạng <span data-comment-ids>. */
+  comments: CommentInfo[];
   page?: PageSetup & { pageSize?: "A4" | "Letter" };
 }
 
@@ -40,15 +43,16 @@ export async function inspectDocx(bytes: Uint8Array): Promise<{ warnings: Import
   const warnings = new Set<ImportWarning>();
   const docXml = (await zip.file("word/document.xml")?.async("string")) ?? "";
   if (names.some((n) => /^word\/(header|footer)\d*\.xml$/.test(n)) || /<w:(headerReference|footerReference)\b/.test(docXml)) warnings.add("headerFooter");
-  if (/<w:(ins|del|moveFrom|moveTo)\b/.test(docXml)) warnings.add("trackChanges");
-  const commentsXml = (await zip.file("word/comments.xml")?.async("string")) ?? "";
-  if (/<w:comment\b/.test(commentsXml) || /<w:commentRangeStart\b/.test(docXml)) warnings.add("comments");
+  // Nhận xét và theo dõi thay đổi được hỗ trợ (DOC-07): không còn cảnh báo.
   const sectCount = (docXml.match(/<w:sectPr\b/g) ?? []).length;
   if (sectCount > 1) warnings.add("sections");
   if (/<c:chart\b|<dgm:|<w:object\b|<wps:txbx\b|<v:textbox\b|<m:oMath\b|<w14:|<w:sdt\b/.test(docXml)) warnings.add("unsupportedObjects");
   const fn = (await zip.file("word/footnotes.xml")?.async("string")) ?? "";
   if ((fn.match(/<w:footnote\b/g) ?? []).length > 2) warnings.add("footnotes");
-  if (/<w:fldSimple\b|<w:fldChar\b/.test(docXml)) warnings.add("fields");
+  // Trường khác Mục lục (TOC) chưa được giữ khi lưu.
+  const instrs = [...docXml.matchAll(/<w:instrText\b[^>]*>([^<]*)<\/w:instrText>/g)].map((m) => m[1].trim());
+  const simple = [...docXml.matchAll(/<w:fldSimple\b[^>]*w:instr="([^"]*)"/g)].map((m) => m[1].trim());
+  if ([...instrs, ...simple].some((x) => x && !/^TOC\b/i.test(x))) warnings.add("fields");
   if (names.some((n) => /vbaProject\.bin$/i.test(n))) warnings.add("macro");
 
   // Thiết lập trang của section cuối.
@@ -82,8 +86,23 @@ export async function inspectDocx(bytes: Uint8Array): Promise<{ warnings: Import
 /** DOCX → HTML (ảnh nội tuyến dạng data URI) kèm cảnh báo năng lực. */
 export async function importDocx(bytes: Uint8Array): Promise<ImportResult> {
   const info = await inspectDocx(bytes);
-  const res = await mammoth.convertToHtml(mammothInput(bytes), { styleMap: STYLE_MAP, includeDefaultStyleMap: true, ignoreEmptyParagraphs: false });
-  return { html: res.value, warnings: info.warnings, page: info.page };
+  const zip = await JSZip.loadAsync(bytes);
+  const docXml = (await zip.file("word/document.xml")?.async("string")) ?? "";
+  const hasReview = /<w:(ins|del|moveFrom|moveTo)\b[^/>]*>|<w:commentRangeStart\b/.test(docXml);
+  let input = bytes;
+  let revisions: ReturnType<typeof preprocessReviewXml>["revisions"] = [];
+  if (hasReview) {
+    const pre = preprocessReviewXml(docXml);
+    revisions = pre.revisions;
+    zip.file("word/document.xml", pre.xml);
+    input = await zip.generateAsync({ type: "uint8array" });
+  }
+  const res = await mammoth.convertToHtml(mammothInput(input), { styleMap: STYLE_MAP, includeDefaultStyleMap: true, ignoreEmptyParagraphs: false });
+  const html = hasReview ? applyReviewMarkers(res.value, revisions) : res.value;
+  const commentsXml = await zip.file("word/comments.xml")?.async("string");
+  const extXml = await zip.file("word/commentsExtended.xml")?.async("string");
+  const comments = commentsXml ? parseComments(commentsXml, extXml) : [];
+  return { html, warnings: info.warnings, page: info.page, comments };
 }
 
 export async function docxToText(bytes: Uint8Array): Promise<string> {

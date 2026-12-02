@@ -1,6 +1,11 @@
 import {
   AlignmentType,
   BorderStyle,
+  CommentRangeEnd,
+  CommentRangeStart,
+  CommentReference,
+  DeletedTextRun,
+  InsertedTextRun,
   Document,
   ExternalHyperlink,
   HeadingLevel,
@@ -20,7 +25,9 @@ import {
   type ParagraphChild,
 } from "docx";
 import { parse, NodeType, type HTMLElement, type Node } from "node-html-parser";
+import JSZip from "jszip";
 import { base64ToBytes, bytesToBase64, imageSize } from "./bytes";
+import { escapeXml, type CommentInfo } from "./review";
 
 /** Kích thước trang (twips). 1 inch = 1440 twips, 1 cm ≈ 567 twips. */
 export const PAGE_SIZES = {
@@ -44,6 +51,8 @@ export interface PageSetup {
 
 export interface ExportOptions extends PageSetup {
   title?: string;
+  /** Nhận xét (DOC-07) — vị trí trong HTML là <span data-comment-ids="…">. */
+  comments?: CommentInfo[];
   /** Phông mặc định. */
   font?: string;
   /** Cỡ chữ mặc định (pt). */
@@ -67,6 +76,8 @@ interface RunStyle {
   subScript?: boolean;
   link?: string;
   code?: boolean;
+  /** Thay đổi được theo dõi (w:ins / w:del). */
+  rev?: { kind: "ins" | "del"; author: string; date: string };
 }
 
 interface Ctx {
@@ -78,6 +89,17 @@ interface Ctx {
 }
 
 let instanceCounter = 0;
+/** Trạng thái một lần xuất: phạm vi nhận xét (phần tử đầu/cuối của mỗi id), bộ đếm revision, mục lục. */
+interface ReviewState {
+  firstEl: Map<string, HTMLElement>;
+  lastEl: Map<string, HTMLElement>;
+  num: Map<string, number>;
+  replies: Map<string, string[]>;
+  revCounter: number;
+  tocs: { level: number; text: string }[][];
+}
+let review: ReviewState = { firstEl: new Map(), lastEl: new Map(), num: new Map(), replies: new Map(), revCounter: 0, tocs: [] };
+const TOC_MARK = (k: number) => `\uE000TOC${k}\uE001`;
 /** Giá trị bắt đầu khác 1 của <ol start>, mỗi giá trị một cấu hình đánh số. */
 const usedStarts = new Set<number>();
 
@@ -167,8 +189,13 @@ function styleFromElement(el: HTMLElement, base: RunStyle): RunStyle {
   const s: RunStyle = { ...base };
   if (tag === "strong" || tag === "b") s.bold = true;
   if (tag === "em" || tag === "i") s.italics = true;
-  if (tag === "u" || tag === "ins") s.underline = true;
-  if (tag === "s" || tag === "strike" || tag === "del") s.strike = true;
+  const revAuthor = el.getAttribute("data-author");
+  if ((tag === "ins" || tag === "del") && revAuthor !== undefined) {
+    s.rev = { kind: tag, author: revAuthor || "Không rõ", date: el.getAttribute("data-date") || new Date().toISOString() };
+  } else {
+    if (tag === "u" || tag === "ins") s.underline = true;
+    if (tag === "s" || tag === "strike" || tag === "del") s.strike = true;
+  }
   if (tag === "sup") s.superScript = true;
   if (tag === "sub") s.subScript = true;
   if (tag === "code" || tag === "kbd" || tag === "samp") {
@@ -207,7 +234,22 @@ export function stripXmlInvalid(t: string): string {
 }
 
 function textRun(text: string, s: RunStyle, extra: { break?: number } = {}): TextRun {
-  return new TextRun({
+  if (s.rev) {
+    const opts = runOptions(text, s, extra);
+    const meta = { id: ++review.revCounter, author: s.rev.author, date: normDate(s.rev.date) };
+    // InsertedTextRun/DeletedTextRun là ParagraphChild như TextRun; ép kiểu để dùng chung đường xử lý run.
+    return (s.rev.kind === "ins" ? new InsertedTextRun({ ...opts, ...meta }) : new DeletedTextRun({ ...opts, ...meta })) as unknown as TextRun;
+  }
+  return new TextRun(runOptions(text, s, extra));
+}
+
+function normDate(d: string): string {
+  const t = Date.parse(d);
+  return (Number.isFinite(t) ? new Date(t) : new Date()).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function runOptions(text: string, s: RunStyle, extra: { break?: number }) {
+  return {
     text: stripXmlInvalid(text),
     bold: s.bold,
     italics: s.italics,
@@ -221,7 +263,7 @@ function textRun(text: string, s: RunStyle, extra: { break?: number } = {}): Tex
     subScript: s.subScript,
     style: s.link ? "Hyperlink" : undefined,
     break: extra.break,
-  });
+  };
 }
 
 function decodeText(n: Node): string {
@@ -295,15 +337,39 @@ function inlines(nodes: Node[], s: RunStyle, ctx: Ctx, pre = false): ParagraphCh
     if (tag === "script" || tag === "style" || tag === "colgroup" || tag === "col") continue;
     if (BLOCK_TAGS.has(tag)) continue; // khối lồng xử lý ở cấp block
     const ns = styleFromElement(n, s);
+    const cids = commentIdsOf(n);
+    if (cids.length) {
+      for (const id of cids) if (review.firstEl.get(id) === n) for (const x of withReplies(id)) out.push(new CommentRangeStart(review.num.get(x)!));
+    }
     const kids = inlines(n.childNodes, ns, ctx, pre);
+    if (cids.length) {
+      out.push(...kids);
+      for (const id of cids)
+        if (review.lastEl.get(id) === n)
+          for (const x of withReplies(id)) {
+            out.push(new CommentRangeEnd(review.num.get(x)!));
+            out.push(new TextRun({ children: [new CommentReference(review.num.get(x)!)] }));
+          }
+      continue;
+    }
     if (ns.link && ns.link !== s.link) {
-      const runs = kids.filter((k) => k instanceof TextRun || k instanceof ImageRun || k instanceof PageBreak);
+      const runs = kids.filter((k) => k instanceof TextRun || k instanceof ImageRun || k instanceof PageBreak || k instanceof InsertedTextRun || k instanceof DeletedTextRun);
       if (runs.length) out.push(new ExternalHyperlink({ link: ns.link, children: runs }));
     } else {
       out.push(...kids);
     }
   }
   return out;
+}
+
+function commentIdsOf(el: HTMLElement): string[] {
+  const v = el.getAttribute("data-comment-ids");
+  if (!v) return [];
+  return v.split(",").map((x) => x.trim()).filter((x) => review.num.has(x));
+}
+
+function withReplies(id: string): string[] {
+  return [id, ...(review.replies.get(id) ?? [])];
 }
 
 function alignmentOf(el: HTMLElement): (typeof AlignmentType)[keyof typeof AlignmentType] | undefined {
@@ -387,6 +453,17 @@ function blocks(nodes: Node[], ctx: Ctx, base: RunStyle = {}): (Paragraph | Tabl
     if (el.getAttribute("data-page-break") !== undefined || pst["page-break-before"] === "always" || pst["break-before"] === "page") {
       out.push(new Paragraph({ children: [new PageBreak()] }));
       if (el.getAttribute("data-page-break") !== undefined) continue;
+    }
+    if (el.getAttribute("data-toc") !== undefined) {
+      let entries: { level: number; text: string }[] = [];
+      try {
+        entries = JSON.parse(el.getAttribute("data-entries") ?? "[]");
+      } catch {
+        entries = [];
+      }
+      const k = review.tocs.push(Array.isArray(entries) ? entries.filter((e) => e && typeof e.text === "string") : []) - 1;
+      out.push(new Paragraph({ children: [new TextRun(TOC_MARK(k))] }));
+      continue;
     }
     switch (tag) {
       case "p":
@@ -590,15 +667,28 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
   const contentWidthPx = Math.max(100, Math.round((pageWidth - margins.left - margins.right) / 15));
   instanceCounter = 0;
   usedStarts.clear();
+  review = prepareReview(body, opts.comments ?? []);
   const ctx: Ctx = { listDepth: 0, listRef: null, listInstance: 0, blockquote: 0, contentWidthPx };
   let children = blocks(body.childNodes, ctx);
   if (!children.length || !(children[children.length - 1] instanceof Paragraph)) children = [...children, new Paragraph({ children: [] })];
   const font = opts.font ?? DEFAULT_FONT;
   const sz = Math.round((opts.fontSizePt ?? DEFAULT_FONT_PT) * 2);
   const heading = (pt: number, extra: Record<string, unknown> = {}) => ({ run: { font, size: pt * 2, bold: true, color: "000000", ...extra }, paragraph: { spacing: { before: 240, after: 120 } } });
+  const commentList = (opts.comments ?? []).filter((c) => review.num.has(c.id));
   const doc = new Document({
     creator: "TAKI Office Việt",
     title: opts.title,
+    comments: commentList.length
+      ? {
+          children: commentList.map((c) => ({
+            id: review.num.get(c.id)!,
+            author: c.author || "Không rõ",
+            initials: c.initials || undefined,
+            date: new Date(Number.isFinite(Date.parse(c.date)) ? c.date : Date.now()),
+            children: (c.text || " ").split(/\n/).map((line) => new Paragraph({ children: [new TextRun(stripXmlInvalid(line))] })),
+          })),
+        }
+      : undefined,
     styles: {
       default: {
         document: { run: { font, size: sz }, paragraph: { spacing: { after: 120, line: 288 } } },
@@ -637,7 +727,104 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
     ],
   });
   const b64 = await Packer.toBase64String(doc);
-  return base64ToBytes(b64);
+  const bytes = base64ToBytes(b64);
+  const needToc = review.tocs.length > 0;
+  const needExt = commentList.some((c) => c.parentId || c.done);
+  if (!needToc && !needExt) return bytes;
+  return postProcess(bytes, { tocs: review.tocs, comments: needExt ? commentList : [] });
+}
+
+/** Chuẩn bị phạm vi nhận xét: phần tử đầu/cuối theo thứ tự tài liệu cho mỗi id; trả lời gắn vào phạm vi của nhận xét gốc. */
+function prepareReview(body: HTMLElement, comments: CommentInfo[]): ReviewState {
+  const st: ReviewState = { firstEl: new Map(), lastEl: new Map(), num: new Map(), replies: new Map(), revCounter: 0, tocs: [] };
+  const known = new Set(comments.map((c) => c.id));
+  for (const el of body.querySelectorAll("[data-comment-ids]")) {
+    for (const id of (el.getAttribute("data-comment-ids") ?? "").split(",").map((x) => x.trim())) {
+      if (!known.has(id)) continue;
+      if (!st.firstEl.has(id)) st.firstEl.set(id, el);
+      st.lastEl.set(id, el);
+    }
+  }
+  let n = 0;
+  for (const c of comments) {
+    const root = c.parentId && st.firstEl.has(c.parentId) ? c.parentId : null;
+    if (root) {
+      st.num.set(c.id, n++);
+      st.replies.set(root, [...(st.replies.get(root) ?? []), c.id]);
+    } else if (st.firstEl.has(c.id)) st.num.set(c.id, n++);
+  }
+  return st;
+}
+
+/** Hậu xử lý gói: chèn trường Mục lục (TOC) có nội dung lưu sẵn; commentsExtended cho trả lời/đã giải quyết. */
+async function postProcess(bytes: Uint8Array, p: { tocs: { level: number; text: string }[][]; comments: CommentInfo[] }): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(bytes);
+  if (p.tocs.length) {
+    let xml = (await zip.file("word/document.xml")!.async("string")) as string;
+    p.tocs.forEach((entries, k) => {
+      const re = new RegExp(`<w:p\\b(?:(?!<w:p\\b)[\\s\\S])*?\uE000TOC${k}\uE001[\\s\\S]*?</w:p>`);
+      xml = xml.replace(re, tocXml(entries));
+    });
+    zip.file("word/document.xml", xml);
+  }
+  if (p.comments.length) {
+    let cx = (await zip.file("word/comments.xml")?.async("string")) ?? "";
+    const paraIds = new Map<string, string>();
+    p.comments.forEach((c, i) => {
+      const pid = (0x10000000 + i * 7919).toString(16).toUpperCase().padStart(8, "0");
+      paraIds.set(c.id, pid);
+    });
+    const byNum = new Map<number, CommentInfo>();
+    for (const c of p.comments) byNum.set(review.num.get(c.id)!, c);
+    cx = cx.replace(/<w:comment\b([^>]*)>([\s\S]*?)<\/w:comment>/g, (m, a: string, inner: string) => {
+      const num = Number(/w:id="(\d+)"/.exec(a)?.[1]);
+      const c = byNum.get(num);
+      if (!c) return m;
+      const pid = paraIds.get(c.id)!;
+      const idx = inner.lastIndexOf("<w:p>") >= 0 ? inner.lastIndexOf("<w:p>") : inner.lastIndexOf("<w:p ");
+      if (idx < 0) return m;
+      const patched = inner.slice(0, idx) + inner.slice(idx).replace(/^<w:p\b/, `<w:p w14:paraId="${pid}" w14:textId="${pid}"`);
+      return `<w:comment${a}>${patched}</w:comment>`;
+    });
+    if (!/xmlns:w14=/.test(cx)) cx = cx.replace(/<w:comments\b/, '<w:comments xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"');
+    zip.file("word/comments.xml", cx);
+    const ex = p.comments
+      .map((c) => {
+        const parent = c.parentId ? paraIds.get(c.parentId) : undefined;
+        return `<w15:commentEx w15:paraId="${paraIds.get(c.id)}"${parent ? ` w15:paraIdParent="${parent}"` : ""} w15:done="${c.done ? 1 : 0}"/>`;
+      })
+      .join("");
+    zip.file(
+      "word/commentsExtended.xml",
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w15:commentsEx xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" mc:Ignorable="w15">${ex}</w15:commentsEx>`,
+    );
+    const relsPath = "word/_rels/document.xml.rels";
+    let rels = (await zip.file(relsPath)!.async("string")) as string;
+    if (!rels.includes("commentsExtended.xml"))
+      rels = rels.replace("</Relationships>", '<Relationship Id="rIdTakiCx" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/></Relationships>');
+    zip.file(relsPath, rels);
+    let ct = (await zip.file("[Content_Types].xml")!.async("string")) as string;
+    if (!ct.includes("/word/commentsExtended.xml"))
+      ct = ct.replace("</Types>", '<Override PartName="/word/commentsExtended.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"/></Types>');
+    zip.file("[Content_Types].xml", ct);
+  }
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}
+
+/** Trường TOC phức hợp với kết quả lưu sẵn (Word/LibreOffice hiển thị ngay; "Cập nhật trường" để có số trang). */
+export function tocXml(entries: { level: number; text: string }[]): string {
+  const title = `<w:p><w:pPr><w:spacing w:before="120" w:after="120"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="28"/></w:rPr><w:t xml:space="preserve">Mục lục</w:t></w:r></w:p>`;
+  const list = entries.length ? entries : [{ level: 1, text: "(Chưa có đề mục)" }];
+  const paras = list.map((e, i) => {
+    const lvl = Math.min(3, Math.max(1, e.level || 1));
+    const begin =
+      i === 0
+        ? `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" \\h \\z \\u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>`
+        : "";
+    const end = i === list.length - 1 ? `<w:r><w:fldChar w:fldCharType="end"/></w:r>` : "";
+    return `<w:p><w:pPr><w:pStyle w:val="TOC${lvl}"/><w:ind w:left="${(lvl - 1) * 360}"/><w:spacing w:after="60"/></w:pPr>${begin}<w:r><w:t xml:space="preserve">${escapeXml(stripXmlInvalid(e.text))}</w:t></w:r>${end}</w:p>`;
+  });
+  return title + paras.join("");
 }
 
 export { bytesToBase64 };

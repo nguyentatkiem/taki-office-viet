@@ -94,7 +94,7 @@ describe("vòng lưu import → export → import", () => {
 });
 
 describe("cảnh báo năng lực", () => {
-  it("phát hiện header/footer, track changes, comments, nhiều section", async () => {
+  it("phát hiện header/footer, nhiều section; không cảnh báo nhận xét/track changes", async () => {
     const zip = await JSZip.loadAsync(await exportDocx("<p>a</p>"));
     let doc = await zip.file("word/document.xml")!.async("string");
     doc = doc.replace("<w:body>", '<w:body><w:p><w:pPr><w:sectPr/></w:pPr><w:ins w:id="1" w:author="A"><w:r><w:t>x</w:t></w:r></w:ins></w:p>');
@@ -102,7 +102,10 @@ describe("cảnh báo năng lực", () => {
     zip.file("word/header1.xml", "<w:hdr/>");
     zip.file("word/comments.xml", "<w:comments><w:comment w:id=\"0\"/></w:comments>");
     const info = await inspectDocx(await zip.generateAsync({ type: "uint8array" }));
-    expect(info.warnings).toEqual(expect.arrayContaining(["headerFooter", "trackChanges", "comments", "sections"]));
+    expect(info.warnings).toEqual(expect.arrayContaining(["headerFooter", "sections"]));
+    // Nhận xét và theo dõi thay đổi đã được hỗ trợ (DOC-07) — không còn cảnh báo.
+    expect(info.warnings).not.toContain("trackChanges");
+    expect(info.warnings).not.toContain("comments");
   });
 });
 

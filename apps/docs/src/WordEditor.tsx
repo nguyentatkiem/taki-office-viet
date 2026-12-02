@@ -11,8 +11,35 @@ import Table from "@tiptap/extension-table";
 import TableRow from "@tiptap/extension-table-row";
 import TableCell from "@tiptap/extension-table-cell";
 import TableHeader from "@tiptap/extension-table-header";
-import { Banner, Button, Field, FindBar, Modal, escapeHtml, printDocument, type EditorHandle, type EditorHost, type EditorProps, type ExportPayload } from "@taki/ui";
-import { DEFAULT_MARGINS, exportDocx, htmlToMarkdown, importDocx, PAGE_SIZES, type PageSetup } from "@taki/docx-engine";
+import { AiPanel, Banner, Button, Field, FindBar, Modal, escapeHtml, isComposing, printDocument, type AiStatus, type EditorHandle, type EditorHost, type EditorProps, type ExportPayload } from "@taki/ui";
+import { DEFAULT_MARGINS, exportDocx, htmlToMarkdown, importDocx, initialsOf, PAGE_SIZES, resolveRevisions, type CommentInfo, type PageSetup } from "@taki/docx-engine";
+import { CompareDialog } from "./CompareDialog";
+import { MailMergeDialog, MergeSourceDialog, type MergeData } from "./MailMerge";
+import {
+  addCommentRange,
+  addToDictionary,
+  anchoredCommentIds,
+  CommentMark,
+  commentAnchor,
+  DeletionMark,
+  headingEntries,
+  InsertionMark,
+  listChanges,
+  MergeField,
+  removeCommentIds,
+  resolveChanges,
+  setSpell,
+  setTrack,
+  SpellCheck,
+  spellKey,
+  TocNode,
+  TrackChanges,
+  trackKey,
+  updateAllTocs,
+  type ChangeItem,
+} from "./review";
+import { ReviewPanel } from "./ReviewPanel";
+import { suggest } from "./spell";
 import { DocImage, DocLink, FindHighlight, FontSize, Indent, PageBreak, ParagraphStyle, findInDoc, findKey, type Match } from "./extensions";
 import { BigBtn, Dropdown, DxIcon, Group, HRuler, MenuItem, Swatches, TBtn, VRuler } from "./parts";
 import { DEFAULT_FONT, DEFAULT_SIZE_PT, FONTS, HIGHLIGHTS, MARGIN_PRESETS, SAVE_HINT, SIZES, STYLES, TEXT_COLORS, WARNING_TEXT, type StyleId } from "./strings";
@@ -54,13 +81,21 @@ const DOC_TYPO = `
 .dx-doc a{color:#0563c1;text-decoration:underline}
 .dx-doc hr{border:0;border-top:1px solid #999;margin:8pt 0}
 .dx-doc mark{color:inherit}
+.dx-doc ins{color:#1e6b3a;text-decoration:underline}
+.dx-doc del{color:#b3261e;text-decoration:line-through}
+.dx-doc .dx-toc{margin:0 0 10pt}
+.dx-doc .dx-toc-head strong{font-size:14pt}
+.dx-doc .dx-toc-row{margin:2pt 0}
+.dx-doc .dx-toc-row.lvl-2{padding-left:18pt}
+.dx-doc .dx-toc-row.lvl-3{padding-left:36pt}
+.dx-doc .dx-toc-update{display:none}
 `;
 
 const WARNING_KEYS = Object.keys(WARNING_TEXT);
 
 export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref: ForwardedRef<EditorHandle>) {
   const { doc, host } = props;
-  const [loaded, setLoaded] = useState<{ html: string; warnings: string[]; setup: FullSetup } | null>(null);
+  const [loaded, setLoaded] = useState<{ html: string; warnings: string[]; setup: FullSetup; comments: CommentInfo[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -69,7 +104,7 @@ export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref
       try {
         const fromDoc = doc.warnings.filter((w) => WARNING_KEYS.includes(w));
         if (!doc.bytes) {
-          if (alive) setLoaded({ html: "<p></p>", warnings: fromDoc, setup: { ...DEFAULT_SETUP, margins: { ...DEFAULT_MARGINS } } });
+          if (alive) setLoaded({ html: "<p></p>", warnings: fromDoc, setup: { ...DEFAULT_SETUP, margins: { ...DEFAULT_MARGINS } }, comments: [] });
           return;
         }
         const r = await importDocx(doc.bytes);
@@ -79,7 +114,7 @@ export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref
           margins: r.page?.margins ?? { ...DEFAULT_MARGINS },
         };
         const warnings = [...new Set(["formattingSimplified", ...r.warnings, ...fromDoc])];
-        if (alive) setLoaded({ html: r.html || "<p></p>", warnings, setup });
+        if (alive) setLoaded({ html: r.html || "<p></p>", warnings, setup, comments: r.comments });
       } catch (e) {
         console.error(e);
         if (alive) setError("Không đọc được nội dung DOCX. Tệp có thể bị hỏng hoặc dùng cấu trúc chưa hỗ trợ.");
@@ -106,14 +141,23 @@ export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref
       </div>
     );
   }
-  return <DocsInner {...props} ref={ref} initialHtml={loaded.html} initialWarnings={loaded.warnings} initialSetup={loaded.setup} host={host} />;
+  return <DocsInner {...props} ref={ref} initialHtml={loaded.html} initialWarnings={loaded.warnings} initialSetup={loaded.setup} initialComments={loaded.comments} host={host} />;
 });
 
-type InnerProps = EditorProps & { initialHtml: string; initialWarnings: string[]; initialSetup: FullSetup };
+type InnerProps = EditorProps & { initialHtml: string; initialWarnings: string[]; initialSetup: FullSetup; initialComments: CommentInfo[] };
 
-type RibbonTab = "home" | "insert" | "layout" | "view";
+type RibbonTab = "home" | "insert" | "layout" | "references" | "review" | "view";
 
-const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml, initialWarnings, initialSetup }: InnerProps, ref: ForwardedRef<EditorHandle>) {
+/** Tên tác giả cho nhận xét/thay đổi — lưu cục bộ trên máy. */
+function storedAuthor(): string | null {
+  try {
+    return localStorage.getItem("taki.author");
+  } catch {
+    return null;
+  }
+}
+
+const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml, initialWarnings, initialSetup, initialComments }: InnerProps, ref: ForwardedRef<EditorHandle>) {
   const readOnly = doc.readOnly;
   const [setup, setSetup] = useState<FullSetup>(initialSetup);
   const setupRef = useRef(setup);
@@ -125,7 +169,26 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
   const [bannerOpen, setBannerOpen] = useState(initialWarnings.length > 0);
   const [find, setFind] = useState<{ open: boolean; replace: boolean }>({ open: false, replace: false });
   const [findState, setFindState] = useState<{ query: string; matches: Match[]; current: number }>({ query: "", matches: [], current: -1 });
-  const [modal, setModal] = useState<null | "margins" | "link" | "imageAlt" | "imageInsert">(null);
+  const [modal, setModal] = useState<null | "margins" | "link" | "imageAlt" | "imageInsert" | "compare" | "mergeSource" | "merge" | "author" | "comment">(null);
+  const [comments, setComments] = useState<CommentInfo[]>(initialComments);
+  const commentsRef = useRef(comments);
+  commentsRef.current = comments;
+  const [side, setSide] = useState<null | "review" | "ai">(initialComments.length || /<(ins|del) data-author/.test(initialHtml) ? "review" : null);
+  const [reviewTab, setReviewTab] = useState<"comments" | "changes">(initialComments.length ? "comments" : "changes");
+  const [changes, setChanges] = useState<ChangeItem[]>([]);
+  const [anchored, setAnchored] = useState<Set<string>>(new Set());
+  const [tracking, setTracking] = useState(false);
+  const [showMarkup, setShowMarkup] = useState(true);
+  const [spellOn, setSpellOn] = useState(true);
+  const [activeComment, setActiveComment] = useState<string | null>(null);
+  const [author, setAuthor] = useState<string>(() => storedAuthor() ?? "Tôi");
+  const [pendingAuthorAction, setPendingAuthorAction] = useState<null | "track" | "comment">(null);
+  const [commentDraft, setCommentDraft] = useState<{ from: number; to: number; text: string } | null>(null);
+  const [mergeData, setMergeData] = useState<MergeData | null>(null);
+  const [spellMenu, setSpellMenu] = useState<null | { x: number; y: number; from: number; to: number; word: string; suggestions: string[] }>(null);
+  const [aiTarget, setAiTarget] = useState<null | { from: number; to: number; original: string; scope: string; context?: string }>(null);
+  const aiRange = useRef<{ from: number; to: number; original: string; dirty: boolean } | null>(null);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [pendingImage, setPendingImage] = useState<{ src: string; alt: string; width?: number } | null>(null);
   const [outline, setOutline] = useState<{ level: number; text: string; pos: number }[]>([]);
   const [pages, setPages] = useState({ count: 1, current: 1 });
@@ -156,6 +219,13 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       TableHeader,
       TableCell,
       FindHighlight,
+      CommentMark,
+      InsertionMark,
+      DeletionMark,
+      TocNode,
+      MergeField,
+      TrackChanges.configure({ author: storedAuthor() ?? "Tôi" }),
+      SpellCheck,
     ],
     content: initialHtml,
     editable: !readOnly,
@@ -184,6 +254,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       return node.isBlock && !node.isTextblock;
     });
     setOutline(items);
+    setChanges(listChanges(editor.state.doc));
+    setAnchored(anchoredCommentIds(editor.state.doc));
     const text = editor.state.doc.textBetween(0, editor.state.doc.content.size, " ", " ");
     const words = text.trim() ? text.trim().split(/\s+/u).length : 0;
     setCounts({ words, chars: text.replace(/\s/g, "").length });
@@ -233,6 +305,284 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
   useEffect(() => {
     editor?.setEditable(!readOnly);
   }, [editor, readOnly]);
+
+  /* ------------ Xem lại: tác giả, theo dõi thay đổi, đánh dấu ------------ */
+  useEffect(() => {
+    if (!editor) return;
+    setTrack(editor, { enabled: tracking, author, final: !showMarkup, activeComment });
+  }, [editor, tracking, author, showMarkup, activeComment]);
+
+  useEffect(() => {
+    if (editor && spellKey.getState(editor.state)?.enabled !== spellOn) setSpell(editor, { enabled: spellOn });
+  }, [editor, spellOn]);
+
+  /** Cần tên tác giả trước khi nhận xét/theo dõi (hỏi một lần, lưu trên máy). */
+  const needAuthor = (action: "track" | "comment") => {
+    if (storedAuthor()) return false;
+    setPendingAuthorAction(action);
+    setModal("author");
+    return true;
+  };
+
+  const toggleTracking = () => {
+    if (!tracking && needAuthor("track")) return;
+    setTracking((t) => !t);
+    host.notify(!tracking ? "Đã bật Theo dõi thay đổi: chữ thêm/xóa sẽ được đánh dấu." : "Đã tắt Theo dõi thay đổi.", "info");
+  };
+
+  const startComment = () => {
+    if (!editor || readOnly) return;
+    const { from, to, empty } = editor.state.selection;
+    if (empty) {
+      host.notify("Hãy chọn đoạn chữ cần nhận xét.", "info");
+      return;
+    }
+    if (needAuthor("comment")) return;
+    setCommentDraft({ from, to, text: "" });
+    setModal("comment");
+  };
+
+  const commitComment = (draft: { from: number; to: number; text: string }) => {
+    if (!editor || !draft.text.trim()) return;
+    const id = `c${Date.now().toString(36)}`;
+    const c: CommentInfo = { id, author, initials: initialsOf(author), date: new Date().toISOString(), text: draft.text.trim() };
+    if (!addCommentRange(editor, id, draft.from, draft.to)) return;
+    setComments((l) => [...l, c]);
+    setSide("review");
+    setReviewTab("comments");
+    setActiveComment(id);
+    host.changed();
+  };
+
+  const replyComment = (parentId: string, text: string) => {
+    if (needAuthor("comment")) return;
+    setComments((l) => [...l, { id: `c${Date.now().toString(36)}`, author, initials: initialsOf(author), date: new Date().toISOString(), text, parentId }]);
+    host.changed();
+  };
+
+  const resolveComment = (id: string, done: boolean) => {
+    setComments((l) => l.map((c) => (c.id === id ? { ...c, done } : c)));
+    host.changed();
+  };
+
+  const deleteComment = async (id: string) => {
+    if (!editor) return;
+    const ok = await host.confirm("Xóa nhận xét này và các phản hồi của nó?", { title: "Xóa nhận xét", okLabel: "Xóa", danger: true });
+    if (!ok) return;
+    const ids = [id, ...commentsRef.current.filter((c) => c.parentId === id).map((c) => c.id)];
+    removeCommentIds(editor, ids);
+    setComments((l) => l.filter((c) => !ids.includes(c.id)));
+    if (activeComment === id) setActiveComment(null);
+    host.changed();
+  };
+
+  const gotoComment = (id: string) => {
+    if (!editor) return;
+    setActiveComment(id);
+    const a = commentAnchor(editor.state.doc, id);
+    if (a) {
+      editor.chain().setTextSelection({ from: a.from, to: a.to }).run();
+      const dom = editor.view.domAtPos(a.from).node as HTMLElement;
+      (dom.nodeType === 1 ? dom : dom.parentElement)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  };
+
+  const rootComments = comments.filter((c) => !c.parentId);
+  const navComment = (dir: 1 | -1) => {
+    const list = rootComments.filter((c) => anchored.has(c.id));
+    if (!list.length) return;
+    const i = list.findIndex((c) => c.id === activeComment);
+    const next = list[(i + dir + list.length) % list.length];
+    setSide("review");
+    setReviewTab("comments");
+    gotoComment(next.id);
+  };
+
+  const gotoChange = (ch: ChangeItem) => {
+    if (!editor) return;
+    editor.chain().setTextSelection({ from: ch.from, to: ch.to }).run();
+    const dom = editor.view.domAtPos(ch.from).node as HTMLElement;
+    (dom.nodeType === 1 ? dom : dom.parentElement)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  };
+
+  const navChange = (dir: 1 | -1) => {
+    if (!editor || !changes.length) return;
+    const pos = editor.state.selection.from;
+    const next = dir === 1 ? changes.find((c) => c.from > pos) ?? changes[0] : [...changes].reverse().find((c) => c.to < pos) ?? changes[changes.length - 1];
+    setSide("review");
+    setReviewTab("changes");
+    gotoChange(next);
+  };
+
+  /** Thay đổi trong vùng chọn (hoặc tại con trỏ). */
+  const changesInSelection = (): ChangeItem[] => {
+    if (!editor) return [];
+    const { from, to } = editor.state.selection;
+    return changes.filter((c) => c.from < Math.max(to, from + 1) && c.to > from);
+  };
+
+  const resolveSome = async (scope: "selection" | "all", action: "accept" | "reject") => {
+    if (!editor) return;
+    const items = scope === "all" ? listChanges(editor.state.doc) : changesInSelection();
+    if (!items.length) {
+      host.notify(scope === "all" ? "Không có thay đổi nào." : "Vùng chọn không có thay đổi được theo dõi.", "info");
+      return;
+    }
+    if (scope === "all") {
+      const ok = await host.confirm(`${action === "accept" ? "Chấp nhận" : "Từ chối"} tất cả ${items.length} thay đổi trong tài liệu?`, { title: action === "accept" ? "Chấp nhận tất cả" : "Từ chối tất cả" });
+      if (!ok) return;
+    }
+    resolveChanges(editor, items, action);
+  };
+
+  /* ------------ Mục lục & trộn thư ------------ */
+  const insertToc = () => {
+    if (!editor || readOnly) return;
+    editor.chain().focus().insertContent({ type: "toc", attrs: { entries: JSON.stringify(headingEntries(editor.state.doc)) } }).run();
+  };
+  const refreshTocs = () => {
+    if (!editor) return;
+    const n = updateAllTocs(editor);
+    host.notify(n ? `Đã cập nhật ${n} mục lục.` : "Tài liệu chưa có mục lục. Dùng Tham chiếu → Mục lục để chèn.", "info");
+  };
+  const insertMergeField = (name: string) => {
+    if (!editor || readOnly) return;
+    editor.chain().focus().insertContent({ type: "mergeField", attrs: { name } }).run();
+  };
+
+  /* ------------ Chính tả: menu gợi ý ------------ */
+  const openSpellMenu = (target: HTMLElement, x: number, y: number) => {
+    if (!editor) return false;
+    const el = target.closest(".dx-spell") as HTMLElement | null;
+    if (!el) return false;
+    const word = el.getAttribute("data-spell") ?? el.textContent ?? "";
+    let from: number;
+    try {
+      from = editor.view.posAtDOM(el, 0);
+    } catch {
+      return false;
+    }
+    const to = from + (el.textContent ?? "").length;
+    if (editor.state.doc.textBetween(from, to) !== word) return false;
+    setSpellMenu({ x, y, from, to, word, suggestions: suggest(word) });
+    return true;
+  };
+  const acceptSuggestion = (sug: string) => {
+    if (!editor || !spellMenu) return;
+    // Kiểm tra lại vị trí trước khi thay (tài liệu có thể đã đổi).
+    if (editor.state.doc.textBetween(spellMenu.from, spellMenu.to) === spellMenu.word) editor.view.dispatch(editor.state.tr.insertText(sug, spellMenu.from, spellMenu.to));
+    setSpellMenu(null);
+  };
+  const ignoreWord = (permanent: boolean) => {
+    if (!editor || !spellMenu) return;
+    const key = spellMenu.word.normalize("NFC").toLocaleLowerCase("vi");
+    if (permanent) addToDictionary(spellMenu.word);
+    const st = spellKey.getState(editor.state);
+    setSpell(editor, { ignore: new Set([...(st?.ignore ?? []), key]) });
+    setSpellMenu(null);
+  };
+  const nextSpelling = () => {
+    if (!editor) return;
+    if (!spellOn) setSpellOn(true);
+    const decos = spellKey.getState(editor.state)?.decos.find() ?? [];
+    if (!decos.length) {
+      host.notify("Không phát hiện lỗi chính tả.", "success");
+      return;
+    }
+    const pos = editor.state.selection.to;
+    const d = decos.find((x) => x.from >= pos) ?? decos[0];
+    editor.chain().focus().setTextSelection({ from: d.from, to: d.to }).run();
+    const dom = editor.view.domAtPos(d.from).node as HTMLElement;
+    const el = (dom.nodeType === 1 ? dom : dom.parentElement)?.closest?.(".dx-spell") as HTMLElement | null;
+    if (el) {
+      el.scrollIntoView({ block: "center" });
+      const r = el.getBoundingClientRect();
+      openSpellMenu(el, r.left, r.bottom + 4);
+    }
+  };
+
+  /* ------------ Trợ lý AI ------------ */
+  useEffect(() => {
+    let alive = true;
+    host.ai
+      ?.status()
+      .then((s) => alive && setAiStatus(s))
+      .catch(() => alive && setAiStatus({ enabled: false, local: false, reason: "Không kiểm tra được trạng thái Trợ lý AI." }));
+    return () => {
+      alive = false;
+    };
+  }, [host.ai, side]);
+
+  useEffect(() => {
+    if (!editor) return;
+    const onTr = ({ transaction }: { transaction: import("@tiptap/pm/state").Transaction }) => {
+      const r = aiRange.current;
+      if (!r || !transaction.docChanged) return;
+      const from = transaction.mapping.map(r.from, 1);
+      const to = transaction.mapping.map(r.to, -1);
+      const touched = transaction.steps.some((st) => {
+        let hit = false;
+        st.getMap().forEach((a, b) => {
+          if (a < r.to && b > r.from) hit = true;
+        });
+        return hit;
+      });
+      aiRange.current = { ...r, from, to, dirty: r.dirty || touched || to < from };
+    };
+    editor.on("transaction", onTr);
+    return () => {
+      editor.off("transaction", onTr);
+    };
+  }, [editor]);
+
+  const openAi = () => {
+    if (!editor || !host.ai) return;
+    let { from, to } = editor.state.selection;
+    if (from === to) {
+      const $p = editor.state.doc.resolve(from);
+      from = $p.start();
+      to = $p.end();
+    }
+    const original = editor.state.doc.textBetween(from, to, "\n\n", " ");
+    if (!original.trim()) {
+      host.notify("Hãy chọn đoạn chữ cần Trợ lý AI xử lý.", "info");
+      return;
+    }
+    let para = 0;
+    let heading = "";
+    editor.state.doc.descendants((n, pos) => {
+      if (pos > from) return false;
+      if (n.type.name === "heading") heading = n.textContent;
+      if (n.isTextblock) para++;
+      return n.isBlock && !n.isTextblock;
+    });
+    const words = original.trim().split(/\s+/).length;
+    aiRange.current = { from, to, original, dirty: false };
+    setAiTarget({ from, to, original, scope: `Đoạn ${Math.max(1, para)} · ${words} từ`, context: heading || undefined });
+    setSide("ai");
+  };
+
+  const applyAi = (text: string) => {
+    const r = aiRange.current;
+    if (!editor || !r || r.dirty || editor.state.doc.textBetween(r.from, r.to, "\n\n", " ") !== r.original) {
+      host.notify("Đoạn chữ đã thay đổi trong lúc chờ đề xuất — hãy gửi lại.", "warning");
+      return;
+    }
+    const paras = text.replace(/\r\n?/g, "\n").split(/\n{2,}/).map((x) => x.trim()).filter(Boolean);
+    if (paras.length <= 1) {
+      editor.view.dispatch(editor.state.tr.insertText((paras[0] ?? "").replace(/\n/g, " "), r.from, r.to));
+    } else {
+      // Nhiều đoạn: một lệnh chèn = một bước hoàn tác.
+      editor
+        .chain()
+        .insertContentAt({ from: r.from, to: r.to }, paras.map((t) => ({ type: "paragraph", content: [{ type: "text", text: t.replace(/\n/g, " ") }] })))
+        .run();
+    }
+    aiRange.current = null;
+    setAiTarget(null);
+    setSide(null);
+    host.notify("Đã áp dụng đề xuất. Nhấn Hoàn tác (Ctrl+Z) để khôi phục.", "success");
+  };
 
   /* ------------ Tìm/Thay ------------ */
   const applyFind = useCallback(
@@ -332,6 +682,13 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
 
   /* ------------ Xuất ------------ */
   const contentHtml = useCallback(() => editor?.getHTML() ?? "", [editor]);
+  /** Bản để xuất PDF/HTML/MD: khi ẩn đánh dấu thì coi như đã chấp nhận thay đổi. */
+  const exportHtml = useCallback(() => {
+    // Vùng nhận xét (span.dx-cmt) không có kiểu trong bản in nên để nguyên.
+    const html = contentHtml();
+    const final = editor ? !!trackKey.getState(editor.state)?.final : false;
+    return final ? resolveRevisions(html, "accept") : html;
+  }, [contentHtml, editor]);
 
   const pageCss = useCallback(() => {
     const s = setupRef.current;
@@ -364,8 +721,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
 
   const standaloneHtml = useCallback(
     (title: string) =>
-      `<!doctype html>\n<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><style>body{max-width:${pageDims(setupRef.current).w}px;margin:24px auto;padding:0 24px}${DOC_TYPO}</style></head><body class="dx-doc">\n${contentHtml()}\n</body></html>\n`,
-    [contentHtml],
+      `<!doctype html>\n<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><style>body{max-width:${pageDims(setupRef.current).w}px;margin:24px auto;padding:0 24px}${DOC_TYPO}</style></head><body class="dx-doc">\n${exportHtml()}\n</body></html>\n`,
+    [exportHtml],
   );
 
   const saveWarnings = useCallback(() => {
@@ -378,7 +735,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
     (): EditorHandle => ({
       async serialize() {
         const s = setupRef.current;
-        return exportDocx(contentHtml(), { title: doc.displayName.replace(/\.docx$/i, ""), pageSize: s.pageSize, landscape: s.landscape, margins: s.margins });
+        return exportDocx(contentHtml(), { title: doc.displayName.replace(/\.docx$/i, ""), pageSize: s.pageSize, landscape: s.landscape, margins: s.margins, comments: commentsRef.current });
       },
       async exportAs(format): Promise<ExportPayload> {
         const title = doc.displayName.replace(/\.[^.]+$/, "");
@@ -386,12 +743,12 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
           warnMissingFonts();
           const s = setupRef.current;
           return {
-            printHtml: printDocument(`<div class="dx-doc">${contentHtml()}</div>`, { title, css: `${DOC_TYPO}${pageCss()}`, page: `${s.pageSize} ${s.landscape ? "landscape" : "portrait"}` }),
+            printHtml: printDocument(`<div class="dx-doc">${exportHtml()}</div>`, { title, css: `${DOC_TYPO}${pageCss()}`, page: `${s.pageSize} ${s.landscape ? "landscape" : "portrait"}` }),
             pdfOptions: { pageSize: s.pageSize, landscape: s.landscape },
           };
         }
         if (format === "html") return { bytes: new TextEncoder().encode(standaloneHtml(title)) };
-        if (format === "md") return { bytes: new TextEncoder().encode(htmlToMarkdown(contentHtml())) };
+        if (format === "md") return { bytes: new TextEncoder().encode(htmlToMarkdown(resolveRevisions(exportHtml(), "accept"))) };
         if (format === "docx") return { bytes: await this.serialize() };
         throw new Error(`Định dạng xuất chưa hỗ trợ: ${format}`);
       },
@@ -402,7 +759,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       zoom: (dir) => zoomBy(dir),
       focus: () => editor?.commands.focus(),
     }),
-    [editor, contentHtml, doc.displayName, pageCss, standaloneHtml, saveWarnings, warnMissingFonts, zoomBy, readOnly],
+    [editor, contentHtml, exportHtml, doc.displayName, pageCss, standaloneHtml, saveWarnings, warnMissingFonts, zoomBy, readOnly],
   );
 
   const changeSetup = (next: FullSetup) => {
@@ -535,6 +892,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
             ["home", "Trang đầu"],
             ["insert", "Chèn"],
             ["layout", "Bố cục"],
+            ["references", "Tham chiếu"],
+            ["review", "Xem lại"],
             ["view", "Xem"],
           ] as [RibbonTab, string][]
         ).map(([id, label]) => (
@@ -721,6 +1080,16 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
               <BigBtn icon="search" label="Tìm" shortcut="Ctrl+F" onClick={() => setFind({ open: true, replace: false })} />
               {!readOnly && <BigBtn icon="paper" label="Thay" shortcut="Ctrl+H" onClick={() => setFind({ open: true, replace: true })} />}
             </Group>
+            <Group label="Trợ lý">
+              <BigBtn
+                icon="ai"
+                label="Trợ lý AI"
+                disabled={disabled || !host.ai || aiStatus?.enabled === false}
+                title={!host.ai || aiStatus?.enabled === false ? aiStatus?.reason || "Bật Trợ lý AI trong Cài đặt" : "Đề xuất viết lại cho đoạn đang chọn — bạn duyệt trước khi áp dụng"}
+                className={side === "ai" ? "is-active" : ""}
+                onClick={openAi}
+              />
+            </Group>
           </>
         )}
 
@@ -823,6 +1192,166 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
           </>
         )}
 
+        {tab === "references" && (
+          <>
+            <Group label="Mục lục">
+              <BigBtn icon="toc" label="Mục lục" disabled={disabled} title="Chèn mục lục từ các đề mục 1–3" onClick={insertToc} />
+              <BigBtn icon="redo" label="Cập nhật mục lục" disabled={disabled} onClick={refreshTocs} />
+            </Group>
+            <Group label="Trộn thư">
+              <BigBtn icon="mail" label={mergeData ? "Đổi nguồn…" : "Chọn nguồn…"} disabled={disabled} title="CSV, XLSX hoặc hồ sơ doanh nghiệp" onClick={() => setModal("mergeSource")} />
+              <Dropdown
+                label="Chèn trường trộn"
+                disabled={disabled || !mergeData}
+                width={240}
+                button={
+                  <>
+                    <DxIcon name="field" />
+                    <span className="dx-dd-label">Chèn trường</span>
+                  </>
+                }
+              >
+                {(close) =>
+                  (mergeData?.header ?? []).map((h) => (
+                    <MenuItem
+                      key={h}
+                      onSelect={() => {
+                        insertMergeField(h);
+                        close();
+                      }}
+                    >
+                      «{h}»
+                    </MenuItem>
+                  ))
+                }
+              </Dropdown>
+              <BigBtn icon="mail" label="Xem trước & tạo" disabled={!mergeData} onClick={() => setModal("merge")} />
+            </Group>
+          </>
+        )}
+
+        {tab === "review" && (
+          <>
+            <Group label="Chính tả">
+              <BigBtn icon="spell" label="Kiểm tra chính tả" title="Tìm lỗi chính tả tiếng Việt kế tiếp" onClick={nextSpelling} />
+              <TBtn icon="spell" label={spellOn ? "Tắt gạch chân chính tả" : "Bật gạch chân chính tả"} active={spellOn} onClick={() => setSpellOn((v) => !v)} />
+            </Group>
+            <Group label="Nhận xét">
+              <BigBtn icon="comment" label="Nhận xét mới" disabled={disabled} onClick={startComment} />
+              <div className="dx-stack">
+                <TBtn icon="prev" label="Nhận xét trước" disabled={!rootComments.length} onClick={() => navComment(-1)} />
+                <TBtn icon="next" label="Nhận xét sau" disabled={!rootComments.length} onClick={() => navComment(1)} />
+              </div>
+              <Dropdown
+                label="Giải quyết"
+                disabled={disabled || !rootComments.length}
+                button={
+                  <>
+                    <DxIcon name="accept" />
+                    <span className="dx-dd-label">Giải quyết</span>
+                  </>
+                }
+              >
+                {(close) => (
+                  <>
+                    <MenuItem
+                      onSelect={() => {
+                        if (activeComment) resolveComment(activeComment, true);
+                        close();
+                      }}
+                    >
+                      Giải quyết nhận xét đang chọn
+                    </MenuItem>
+                    <MenuItem
+                      onSelect={() => {
+                        setComments((l) => l.map((c) => ({ ...c, done: true })));
+                        host.changed();
+                        close();
+                      }}
+                    >
+                      Giải quyết tất cả
+                    </MenuItem>
+                  </>
+                )}
+              </Dropdown>
+            </Group>
+            <Group label="Theo dõi">
+              <BigBtn
+                icon="track"
+                label="Theo dõi thay đổi"
+                disabled={disabled}
+                className={`dx-track-btn ${tracking ? "is-active" : ""}`}
+                aria-pressed={tracking}
+                onClick={toggleTracking}
+              />
+              <Dropdown
+                label="Hiển thị đánh dấu"
+                button={
+                  <>
+                    <DxIcon name="markup" />
+                    <span className="dx-dd-label">{showMarkup ? "Mọi đánh dấu" : "Bản cuối"}</span>
+                  </>
+                }
+              >
+                {(close) => (
+                  <>
+                    <MenuItem active={showMarkup} onSelect={() => (setShowMarkup(true), close())}>
+                      Mọi đánh dấu
+                    </MenuItem>
+                    <MenuItem active={!showMarkup} onSelect={() => (setShowMarkup(false), close())}>
+                      Bản cuối (ẩn đánh dấu)
+                    </MenuItem>
+                  </>
+                )}
+              </Dropdown>
+            </Group>
+            <Group label="Thay đổi">
+              <Dropdown
+                label="Chấp nhận"
+                disabled={disabled || !changes.length}
+                button={
+                  <>
+                    <DxIcon name="accept" />
+                    <span className="dx-dd-label">Chấp nhận</span>
+                  </>
+                }
+              >
+                {(close) => (
+                  <>
+                    <MenuItem onSelect={() => (void resolveSome("selection", "accept"), close())}>Chấp nhận thay đổi đang chọn</MenuItem>
+                    <MenuItem onSelect={() => (void resolveSome("all", "accept"), close())}>Chấp nhận tất cả…</MenuItem>
+                  </>
+                )}
+              </Dropdown>
+              <Dropdown
+                label="Từ chối"
+                disabled={disabled || !changes.length}
+                button={
+                  <>
+                    <DxIcon name="reject" />
+                    <span className="dx-dd-label">Từ chối</span>
+                  </>
+                }
+              >
+                {(close) => (
+                  <>
+                    <MenuItem onSelect={() => (void resolveSome("selection", "reject"), close())}>Từ chối thay đổi đang chọn</MenuItem>
+                    <MenuItem onSelect={() => (void resolveSome("all", "reject"), close())}>Từ chối tất cả…</MenuItem>
+                  </>
+                )}
+              </Dropdown>
+              <div className="dx-stack">
+                <TBtn icon="prev" label="Thay đổi trước" disabled={!changes.length} onClick={() => navChange(-1)} />
+                <TBtn icon="next" label="Thay đổi sau" disabled={!changes.length} onClick={() => navChange(1)} />
+              </div>
+            </Group>
+            <Group label="So sánh">
+              <BigBtn icon="compare" label="So sánh…" title="So sánh với một DOCX khác — tạo tài liệu kết quả mới" onClick={() => setModal("compare")} />
+              <BigBtn icon="comment" label={side === "review" ? "Ẩn bảng xem lại" : "Bảng xem lại"} className={side === "review" ? "is-active" : ""} onClick={() => setSide((v) => (v === "review" ? null : "review"))} />
+            </Group>
+          </>
+        )}
+
         {tab === "view" && (
           <>
             <Group label="Hiển thị">
@@ -895,7 +1424,28 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
             )}
           </nav>
         )}
-        <div className="tk-canvas dx-canvas" ref={canvasRef} onScroll={measurePages}>
+        <div
+          className="tk-canvas dx-canvas"
+          ref={canvasRef}
+          onScroll={() => {
+            measurePages();
+            if (spellMenu) setSpellMenu(null);
+          }}
+          onContextMenu={(e) => {
+            if (openSpellMenu(e.target as HTMLElement, e.clientX, e.clientY)) e.preventDefault();
+          }}
+          onClick={(e) => {
+            const el = (e.target as HTMLElement).closest?.(".dx-cmt") as HTMLElement | null;
+            if (el && editor) {
+              const ids = (el.getAttribute("data-comment-ids") ?? "").split(",").filter(Boolean);
+              if (ids.length) {
+                setActiveComment(ids[0]);
+                setSide("review");
+                setReviewTab("comments");
+              }
+            }
+          }}
+        >
           <div className="dx-zoom" style={{ zoom }}>
             <div className="dx-hruler-wrap" style={{ width: dims.w + 30 }}>
               <div className="dx-ruler-corner" />
@@ -929,7 +1479,142 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
             </div>
           </div>
         </div>
+        {side === "review" && (
+          <ReviewPanel
+            tab={reviewTab}
+            setTab={setReviewTab}
+            comments={comments}
+            anchored={anchored}
+            changes={changes}
+            activeComment={activeComment}
+            readOnly={readOnly}
+            onSelectComment={gotoComment}
+            onReply={replyComment}
+            onResolve={resolveComment}
+            onDelete={(id) => void deleteComment(id)}
+            onSelectChange={gotoChange}
+            onResolveChange={(c, a) => resolveChanges(editor, [c], a)}
+            onClose={() => setSide(null)}
+          />
+        )}
+        {side === "ai" && aiTarget && host.ai && (
+          <aside className="dx-aiside" aria-label="Trợ lý AI">
+            <AiPanel
+              ai={host.ai}
+              kind="prose"
+              scopeLabel={aiTarget.scope}
+              context={aiTarget.context}
+              original={aiTarget.original}
+              isStale={() => {
+                const r = aiRange.current;
+                return !r || r.dirty || editor.state.doc.textBetween(r.from, r.to, "\n\n", " ") !== r.original;
+              }}
+              onApply={applyAi}
+              onClose={() => {
+                aiRange.current = null;
+                setAiTarget(null);
+                setSide(null);
+              }}
+            />
+          </aside>
+        )}
       </div>
+
+      {spellMenu && (
+        <div className="dx-spellmenu" role="menu" aria-label={`Gợi ý cho “${spellMenu.word}”`} style={{ left: Math.min(spellMenu.x, window.innerWidth - 240), top: Math.min(spellMenu.y, window.innerHeight - 220) }} onMouseLeave={() => setSpellMenu(null)}>
+          <div className="dx-spellmenu-head">“{spellMenu.word}” có thể sai chính tả</div>
+          {spellMenu.suggestions.length ? (
+            spellMenu.suggestions.map((sg) => (
+              <button key={sg} type="button" role="menuitem" className="dx-spellmenu-sug" disabled={readOnly} onClick={() => acceptSuggestion(sg)}>
+                {sg}
+              </button>
+            ))
+          ) : (
+            <div className="dx-spellmenu-none">Không có gợi ý</div>
+          )}
+          <div className="dx-spellmenu-sep" />
+          <button type="button" role="menuitem" onClick={() => ignoreWord(false)}>
+            Bỏ qua
+          </button>
+          <button type="button" role="menuitem" onClick={() => ignoreWord(true)}>
+            Thêm vào từ điển
+          </button>
+          <button type="button" role="menuitem" onClick={() => setSpellMenu(null)}>
+            Đóng
+          </button>
+        </div>
+      )}
+
+      {modal === "author" && (
+        <AuthorModal
+          initial={author}
+          onClose={() => (setModal(null), setPendingAuthorAction(null))}
+          onSave={(name) => {
+            try {
+              localStorage.setItem("taki.author", name);
+            } catch {
+              /* vẫn dùng trong phiên */
+            }
+            setAuthor(name);
+            setModal(null);
+            const next = pendingAuthorAction;
+            setPendingAuthorAction(null);
+            if (next === "track") {
+              setTracking(true);
+              host.notify("Đã bật Theo dõi thay đổi.", "info");
+            } else if (next === "comment") setTimeout(startComment, 0);
+          }}
+        />
+      )}
+      {modal === "comment" && commentDraft && (
+        <Modal
+          title="Nhận xét mới"
+          onClose={() => setModal(null)}
+          footer={
+            <>
+              <Button onClick={() => setModal(null)}>Hủy</Button>
+              <Button
+                variant="primary"
+                disabled={!commentDraft.text.trim()}
+                onClick={() => {
+                  commitComment(commentDraft);
+                  setModal(null);
+                }}
+              >
+                Thêm nhận xét
+              </Button>
+            </>
+          }
+        >
+          <p className="dx-mm-sub">“{editor.state.doc.textBetween(commentDraft.from, commentDraft.to, " ").slice(0, 120)}”</p>
+          <Field label={`Nhận xét của ${author}`}>
+            <textarea className="tk-input dx-textarea" rows={4} autoFocus value={commentDraft.text} onChange={(e) => setCommentDraft({ ...commentDraft, text: e.target.value })} />
+          </Field>
+        </Modal>
+      )}
+      {modal === "compare" && (
+        <CompareDialog currentHtml={contentHtml()} currentName={doc.displayName} setup={{ pageSize: setup.pageSize, landscape: setup.landscape, margins: setup.margins }} host={host} onClose={() => setModal(null)} />
+      )}
+      {modal === "mergeSource" && (
+        <MergeSourceDialog
+          onClose={() => setModal(null)}
+          onLoaded={(d) => {
+            setMergeData(d);
+            setModal(null);
+            host.notify(`Đã nạp ${d.records.length} bản ghi từ ${d.name}. Dùng Chèn trường để đặt «${d.header[0] ?? "Cột"}» vào văn bản.`, "success");
+          }}
+        />
+      )}
+      {modal === "merge" && mergeData && (
+        <MailMergeDialog
+          html={contentHtml()}
+          data={mergeData}
+          setup={{ pageSize: setup.pageSize, landscape: setup.landscape, margins: setup.margins }}
+          baseName={doc.displayName.replace(/\.docx$/i, "")}
+          host={host}
+          onClose={() => setModal(null)}
+        />
+      )}
 
       {modal === "margins" && <MarginsModal setup={setup} onClose={() => setModal(null)} onApply={(m) => (changeSetup({ ...setup, margins: m }), setModal(null))} />}
       {modal === "link" && (
@@ -1058,3 +1743,35 @@ function LinkModal({ initial, hasSelection, onClose, onApply }: { initial: strin
 }
 
 export type { Editor };
+
+function AuthorModal({ initial, onClose, onSave }: { initial: string; onClose: () => void; onSave: (name: string) => void }) {
+  const [name, setName] = useState(initial === "Tôi" ? "" : initial);
+  const ok = name.trim().length > 0;
+  return (
+    <Modal
+      title="Tên hiển thị khi nhận xét"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Hủy</Button>
+          <Button variant="primary" disabled={!ok} onClick={() => onSave(name.trim())}>
+            Lưu
+          </Button>
+        </>
+      }
+    >
+      <Field label="Tên của bạn" hint="Hiện ở nhận xét và các thay đổi được theo dõi. Chỉ lưu trên máy này.">
+        <input
+          className="tk-input"
+          autoFocus
+          value={name}
+          placeholder="Ví dụ: Lan Nguyễn"
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !isComposing(e) && ok) onSave(name.trim());
+          }}
+        />
+      </Field>
+    </Modal>
+  );
+}

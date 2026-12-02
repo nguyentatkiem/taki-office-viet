@@ -48,6 +48,20 @@ const P: Record<string, string> = {
   print: "M7 9V4h10v5M7 17H4v-7h16v7h-3M7 14h10v6H7z",
   highlight: "M9 11l-5 5v4h4l5-5M14 6l4 4M9 11l5-5 4 4-5 5z",
   style: "M4 18l5-12 5 12M6 14h6M15 18c0-2 1.5-3 3-3s2.5.8 2.5 2.5V18M20.5 16.5c-.8.8-2 1.5-3 1.5",
+  pen: "M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3",
+  comment: "M4 5h16v11H9l-5 4zM8 9h8M8 12h5",
+  track: "M4 6h10M4 12h7M4 18h5M14 17l2 2 5-5M17 4l3 3-6 6h-3v-3z",
+  markup: "M4 6h16M4 12h10M4 18h6M15 15l5 5M20 15l-5 5",
+  accept: "M5 12l5 5 9-10",
+  reject: "M6 6l12 12M18 6L6 18",
+  prev: "M15 6l-6 6 6 6",
+  next: "M9 6l6 6-6 6",
+  compare: "M4 4h7v16H4zM13 4h7v16h-7zM6 8h3M6 11h3M15 8h3M15 11h3",
+  toc: "M4 6h2M9 6h11M6 11h2M11 11h9M6 16h2M11 16h9",
+  mail: "M3 6h18v12H3zM3 7l9 6 9-6",
+  field: "M5 8l-3 4 3 4M19 8l3 4-3 4M9 12h6",
+  spell: "M3 15l3-9 3 9M4 12h4M11 6h3a2 2 0 0 1 0 4h-3V6zm0 4h4a2 2 0 0 1 0 4h-4v-4M16 19l2 2 4-4",
+  ai: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z",
 };
 
 export function DxIcon({ name, size = 18 }: { name: string; size?: number }) {

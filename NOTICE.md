@@ -1,0 +1,42 @@
+# Thông báo bên thứ ba
+
+TAKI Office Việt (MIT) đóng gói các thư viện mã nguồn mở sau. Giấy phép đầy đủ nằm trong từng gói tại `node_modules/<gói>/LICENSE` và được giữ trong bản phát hành.
+
+| Gói | Phiên bản | Giấy phép |
+| --- | --- | --- |
+| @codemirror/lang-html | 6.4.9 | MIT |
+| @codemirror/lang-markdown | 6.3.1 | MIT |
+| @codemirror/search | 6.5.8 | MIT |
+| @modelcontextprotocol/sdk | 1.0.4 | MIT |
+| @tiptap/extension-color | 2.10.3 | MIT |
+| @tiptap/extension-font-family | 2.10.3 | MIT |
+| @tiptap/extension-highlight | 2.10.3 | MIT |
+| @tiptap/extension-image | 2.10.3 | MIT |
+| @tiptap/extension-table | 2.10.3 | MIT |
+| @tiptap/extension-table-cell | 2.10.3 | MIT |
+| @tiptap/extension-table-header | 2.10.3 | MIT |
+| @tiptap/extension-table-row | 2.10.3 | MIT |
+| @tiptap/extension-text-align | 2.10.3 | MIT |
+| @tiptap/extension-text-style | 2.10.3 | MIT |
+| @tiptap/extension-underline | 2.10.3 | MIT |
+| @tiptap/pm | 2.10.3 | MIT |
+| @tiptap/react | 2.10.3 | MIT |
+| @tiptap/starter-kit | 2.10.3 | MIT |
+| codemirror | 6.0.1 | MIT |
+| docx | 9.0.3 | MIT |
+| exceljs | 4.4.0 | MIT |
+| fast-formula-parser | 1.0.19 | MIT |
+| fast-xml-parser | 4.5.1 | MIT |
+| jszip | 3.10.1 | (MIT OR GPL-3.0-or-later) |
+| mammoth | 1.8.0 | BSD-2-Clause |
+| markdown-it | 14.1.0 | MIT |
+| markdown-it-task-lists | 2.1.1 | ISC |
+| node-html-parser | 6.1.13 | MIT |
+| pdf-lib | 1.17.1 | MIT |
+| pdfjs-dist | 4.10.38 | Apache-2.0 |
+| pptxgenjs | 3.12.0 | MIT |
+| react | 18.3.1 | MIT |
+| react-dom | 18.3.1 | MIT |
+| zod | 3.23.8 | MIT |
+
+Electron và Chromium: MIT/BSD — xem `LICENSES.chromium.html` trong gói cài đặt.

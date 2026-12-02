@@ -1,0 +1,110 @@
+import type { EditorKind } from "./formats";
+
+/**
+ * Registry năng lực dùng chung cho thanh công cụ, phím tắt, menu, CLI/MCP (listCapabilities §4).
+ * Mỗi lệnh có trạng thái thực của bản build. Không bật nút chỉ vì tìm thấy tên trong repo.
+ */
+export type CapabilityState = "tested" | "needsTesting" | "planned" | "unavailable";
+
+export interface Capability {
+  id: string;
+  editor: EditorKind | "shell" | "agent";
+  priority: "P0" | "P1" | "P2";
+  state: CapabilityState;
+  /** Khóa i18n mô tả lý do khi chưa khả dụng. */
+  reasonKey?: string;
+  label: string;
+}
+
+const P1 = (id: string, editor: Capability["editor"], label: string): Capability => ({
+  id,
+  editor,
+  priority: "P1",
+  state: "unavailable",
+  reasonKey: "capability.p1",
+  label,
+});
+const P0 = (id: string, editor: Capability["editor"], label: string, state: CapabilityState = "needsTesting"): Capability => ({
+  id,
+  editor,
+  priority: "P0",
+  state,
+  label,
+});
+
+export const CAPABILITIES: Capability[] = [
+  P0("CORE-01", "shell", "Mở tệp, kéo thả, Open With, CLI"),
+  P0("CORE-02", "shell", "Tạo mới sáu định dạng"),
+  P0("CORE-03", "shell", "Gần đây, ghim, tìm có/không dấu"),
+  P0("CORE-04", "shell", "Tab và phiên"),
+  P0("CORE-05", "shell", "Lưu, Lưu thành, Lưu bản sao"),
+  P0("CORE-06", "shell", "Tự phục hồi"),
+  P0("CORE-07", "shell", "Phát hiện sửa ngoài"),
+  P0("CORE-08", "shell", "Hoàn tác/Làm lại và clipboard"),
+  P0("CORE-09", "shell", "Tìm, thay, zoom"),
+  P0("CORE-10", "shell", "In, xuất"),
+  P0("CORE-11", "shell", "Cài đặt và trợ năng"),
+  P1("CORE-12", "shell", "Lịch sử phiên bản và bảng lệnh"),
+  P0("DOC-01", "docs", "Trang A4, lề, chiều giấy"),
+  P0("DOC-02", "docs", "Soạn rich text"),
+  P0("DOC-03", "docs", "Style và dàn ý"),
+  P0("DOC-04", "docs", "Danh sách, bảng, ảnh"),
+  { ...P0("DOC-05", "docs", "Header, footer, số trang"), state: "unavailable", reasonKey: "capability.docxHeaderFooter" },
+  P0("DOC-06", "docs", "Tìm, đếm từ, xuất PDF"),
+  P1("DOC-07", "docs", "Nhận xét, Track Changes, Compare"),
+  P1("DOC-08", "docs", "Mục lục, trộn thư"),
+  P0("XLS-01", "sheets", "Lưới và thanh công thức"),
+  P0("XLS-02", "sheets", "Kiểu ô và định dạng"),
+  P0("XLS-03", "sheets", "Công thức và lỗi"),
+  P0("XLS-04", "sheets", "Sheet và vùng"),
+  P0("XLS-05", "sheets", "Lọc, sắp xếp"),
+  P0("XLS-06", "sheets", "Nhập/xuất CSV và in"),
+  P1("XLS-07", "sheets", "Bảng, chart, pivot, validation"),
+  P1("XLS-08", "sheets", "Named range, liên kết ngoài"),
+  P1("XLS-09", "sheets", "Công cụ dữ liệu"),
+  P0("PPT-01", "slides", "Slide và thumbnail"),
+  P0("PPT-02", "slides", "Canvas và đối tượng"),
+  P0("PPT-03", "slides", "Bố cục và chữ"),
+  P0("PPT-04", "slides", "Trình chiếu và xuất PDF"),
+  P1("PPT-05", "slides", "Theme, master, notes"),
+  P1("PPT-06", "slides", "Media, transition, biểu đồ"),
+  P0("PDF-01", "pdf", "Đọc, tìm, điều hướng"),
+  P0("PDF-02", "pdf", "Chú thích"),
+  P0("PDF-03", "pdf", "Quản lý trang"),
+  { ...P0("PDF-04", "pdf", "Sửa đối tượng PDF"), state: "unavailable", reasonKey: "capability.pdfObjectEdit" },
+  P1("PDF-05", "pdf", "OCR và chuyển đổi"),
+  P1("PDF-06", "pdf", "Form, ký, che dữ liệu"),
+  P1("PDF-07", "pdf", "Mật khẩu và quyền"),
+  P0("HTML-01", "html", "Mã nguồn và preview"),
+  P0("HTML-02", "html", "Asset và link"),
+  P0("HTML-03", "html", "In/xuất"),
+  P1("HTML-04", "html", "Responsive và bundle"),
+  P0("MD-01", "markdown", "GFM và chia đôi"),
+  P0("MD-02", "markdown", "Dàn ý và lưu"),
+  P0("MD-03", "markdown", "Xuất HTML/DOCX/PDF"),
+  P1("MD-04", "markdown", "Math/Mermaid"),
+  P0("VN-01", "shell", "Gõ tiếng Việt và phông"),
+  P0("VN-02", "shell", "Ngày, tiền, số vi-VN"),
+  P0("VN-03", "shell", "Kho mẫu Việt (P0: Báo giá, Thu chi, Báo cáo tuần)"),
+  P1("VN-04", "shell", "Hồ sơ doanh nghiệp"),
+  P1("VN-05", "shell", "Chuyển TCVN3/VNI sang Unicode"),
+  P1("VN-06", "sheets", "Đối soát TikTok Shop/Shopee"),
+  P1("VN-07", "sheets", "Báo cáo Excel sang slide"),
+  P1("VN-08", "docs", "Chính tả tiếng Việt"),
+  P0("AG-01", "agent", "Cài source và app"),
+  P0("AG-02", "agent", "CLI"),
+  P0("AG-03", "agent", "MCP stdio Claude Code/Codex"),
+  P1("AG-04", "agent", "Provider AI"),
+  P1("AG-05", "agent", "AI theo vùng chọn"),
+  P1("AG-06", "agent", "Duyệt và hoàn tác đề xuất AI"),
+  P1("AG-07", "agent", "Luồng batch"),
+];
+
+export function listCapabilities(filter?: { editor?: Capability["editor"] }): Capability[] {
+  return CAPABILITIES.filter((c) => !filter?.editor || c.editor === filter.editor);
+}
+
+export function isAvailable(id: string): boolean {
+  const c = CAPABILITIES.find((x) => x.id === id);
+  return !!c && c.state !== "unavailable" && c.state !== "planned";
+}

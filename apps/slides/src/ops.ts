@@ -1,0 +1,201 @@
+import { newId, type Deck, type Para, type Run, type Shape, type Slide } from "@taki/pptx-engine";
+
+/** Thao tác thuần trên deck (bất biến): mỗi hàm trả về deck mới. */
+
+export function updateSlide(deck: Deck, idx: number, fn: (s: Slide) => Slide): Deck {
+  const slides = deck.slides.slice();
+  slides[idx] = fn(slides[idx]);
+  return { ...deck, slides };
+}
+
+export function updateShapes(deck: Deck, idx: number, ids: Set<string> | string[], fn: (s: Shape) => Shape): Deck {
+  const set = ids instanceof Set ? ids : new Set(ids);
+  return updateSlide(deck, idx, (s) => ({ ...s, shapes: s.shapes.map((sh) => (set.has(sh.id) && sh.editable ? fn(sh) : sh)) }));
+}
+
+export function cloneShape(s: Shape): Shape {
+  return structuredClone(s);
+}
+
+export function newSlide(deck: Deck, layoutPath?: string): Slide {
+  const { cx } = deck.size;
+  const inch = 914400;
+  return {
+    key: newId("slide"),
+    path: null,
+    hidden: false,
+    layoutPath,
+    shapes: [
+      {
+        id: newId("sh"),
+        kind: "text",
+        name: "Tiêu đề",
+        x: inch / 2,
+        y: inch * 0.4,
+        w: cx - inch,
+        h: inch * 1.1,
+        rot: 0,
+        editable: true,
+        anchor: "ctr",
+        fill: null,
+        defaultSz: 32,
+        paragraphs: [{ runs: [{ text: "", sz: 32, b: true }] }],
+      },
+    ],
+  };
+}
+
+export function duplicateSlide(s: Slide): Slide {
+  const c = structuredClone(s);
+  return { ...c, key: newId("slide"), path: null, source: s.path ?? s.source };
+}
+
+export function moveSlides(deck: Deck, keys: Set<string>, to: number): Deck {
+  const moving = deck.slides.filter((s) => keys.has(s.key));
+  const rest = deck.slides.filter((s) => !keys.has(s.key));
+  const before = deck.slides.slice(0, to).filter((s) => !keys.has(s.key)).length;
+  rest.splice(before, 0, ...moving);
+  return { ...deck, slides: rest };
+}
+
+// ---------- căn chỉnh / phân bố / thứ tự lớp ----------
+export type AlignMode = "left" | "center" | "right" | "top" | "middle" | "bottom";
+
+export function bbox(shapes: Shape[]) {
+  const x1 = Math.min(...shapes.map((s) => s.x));
+  const y1 = Math.min(...shapes.map((s) => s.y));
+  const x2 = Math.max(...shapes.map((s) => s.x + s.w));
+  const y2 = Math.max(...shapes.map((s) => s.y + s.h));
+  return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+}
+
+export function alignShapes(shapes: Shape[], mode: AlignMode, slideSize: { cx: number; cy: number }): Map<string, { x: number; y: number }> {
+  const ref = shapes.length > 1 ? bbox(shapes) : { x: 0, y: 0, w: slideSize.cx, h: slideSize.cy };
+  const out = new Map<string, { x: number; y: number }>();
+  for (const s of shapes) {
+    let { x, y } = s;
+    if (mode === "left") x = ref.x;
+    if (mode === "center") x = ref.x + (ref.w - s.w) / 2;
+    if (mode === "right") x = ref.x + ref.w - s.w;
+    if (mode === "top") y = ref.y;
+    if (mode === "middle") y = ref.y + (ref.h - s.h) / 2;
+    if (mode === "bottom") y = ref.y + ref.h - s.h;
+    out.set(s.id, { x: Math.round(x), y: Math.round(y) });
+  }
+  return out;
+}
+
+export function distributeShapes(shapes: Shape[], axis: "h" | "v"): Map<string, { x: number; y: number }> {
+  const out = new Map<string, { x: number; y: number }>();
+  if (shapes.length < 3) return out;
+  const sorted = shapes.slice().sort((a, b) => (axis === "h" ? a.x - b.x : a.y - b.y));
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  const total = sorted.reduce((n, s) => n + (axis === "h" ? s.w : s.h), 0);
+  const span = axis === "h" ? last.x + last.w - first.x : last.y + last.h - first.y;
+  const gap = (span - total) / (sorted.length - 1);
+  let pos = axis === "h" ? first.x : first.y;
+  for (const s of sorted) {
+    out.set(s.id, axis === "h" ? { x: Math.round(pos), y: s.y } : { x: s.x, y: Math.round(pos) });
+    pos += (axis === "h" ? s.w : s.h) + gap;
+  }
+  return out;
+}
+
+export type LayerMove = "front" | "back" | "forward" | "backward";
+
+export function reorderLayers(shapes: Shape[], ids: Set<string>, move: LayerMove): Shape[] {
+  const sel = shapes.filter((s) => ids.has(s.id));
+  const rest = shapes.filter((s) => !ids.has(s.id));
+  if (move === "front") return [...rest, ...sel];
+  if (move === "back") return [...sel, ...rest];
+  const arr = shapes.slice();
+  if (move === "forward") {
+    for (let i = arr.length - 2; i >= 0; i--) {
+      if (ids.has(arr[i].id) && !ids.has(arr[i + 1].id)) [arr[i], arr[i + 1]] = [arr[i + 1], arr[i]];
+    }
+  } else {
+    for (let i = 1; i < arr.length; i++) {
+      if (ids.has(arr[i].id) && !ids.has(arr[i - 1].id)) [arr[i], arr[i - 1]] = [arr[i - 1], arr[i]];
+    }
+  }
+  return arr;
+}
+
+// ---------- bắt dính (snap) ----------
+export interface Guide {
+  axis: "x" | "y";
+  pos: number;
+}
+
+/** Bắt dính khung đang kéo vào mép/tâm slide và các shape khác. */
+export function snapBox(box: { x: number; y: number; w: number; h: number }, others: Shape[], size: { cx: number; cy: number }, threshold: number) {
+  const xs = [0, size.cx / 2, size.cx];
+  const ys = [0, size.cy / 2, size.cy];
+  for (const o of others) {
+    xs.push(o.x, o.x + o.w / 2, o.x + o.w);
+    ys.push(o.y, o.y + o.h / 2, o.y + o.h);
+  }
+  const best = (edges: number[], targets: number[]) => {
+    let bestD = threshold + 1;
+    let off = 0;
+    let pos = 0;
+    for (const e of edges)
+      for (const t of targets) {
+        const d = Math.abs(t - e);
+        if (d < bestD) {
+          bestD = d;
+          off = t - e;
+          pos = t;
+        }
+      }
+    return bestD <= threshold ? { off, pos } : null;
+  };
+  const bx = best([box.x, box.x + box.w / 2, box.x + box.w], xs);
+  const by = best([box.y, box.y + box.h / 2, box.y + box.h], ys);
+  const guides: Guide[] = [];
+  if (bx) guides.push({ axis: "x", pos: bx.pos });
+  if (by) guides.push({ axis: "y", pos: by.pos });
+  return { dx: bx?.off ?? 0, dy: by?.off ?? 0, guides };
+}
+
+// ---------- định dạng chữ ----------
+export function allRuns(s: Shape): Run[] {
+  return (s.paragraphs ?? []).flatMap((p) => p.runs);
+}
+
+export function mapRuns(s: Shape, fn: (r: Run) => Run): Shape {
+  if (!s.paragraphs) return s;
+  const paragraphs = s.paragraphs.map((p) => ({ ...p, runs: p.runs.length ? p.runs.map(fn) : [fn({ text: "" })] }));
+  return { ...s, paragraphs };
+}
+
+export function mapParas(s: Shape, fn: (p: Para) => Para): Shape {
+  if (!s.paragraphs) return s;
+  return { ...s, paragraphs: (s.paragraphs.length ? s.paragraphs : [{ runs: [] }]).map(fn) };
+}
+
+/** Giá trị chung của một thuộc tính run trên các shape; undefined nếu hỗn hợp. */
+export function commonRunValue<K extends keyof Run>(shapes: Shape[], key: K, fallback?: (s: Shape) => Run[K]): Run[K] | "mixed" | undefined {
+  let val: Run[K] | undefined;
+  let first = true;
+  for (const s of shapes) {
+    const runs = allRuns(s).filter((r) => r.text !== "\n");
+    const list = runs.length ? runs : [{} as Run];
+    for (const r of list) {
+      const v = r[key] ?? fallback?.(s);
+      if (first) {
+        val = v;
+        first = false;
+      } else if (v !== val) return "mixed";
+    }
+  }
+  return val;
+}
+
+export const EMU_PER_CM = 360000;
+export const fmtCm = (emu: number) => (emu / EMU_PER_CM).toFixed(2).replace(".", ",");
+export const parseCm = (s: string) => {
+  const v = Number(s.replace(",", "."));
+  return Number.isFinite(v) ? Math.round(v * EMU_PER_CM) : null;
+};

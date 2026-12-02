@@ -1,0 +1,1589 @@
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { Banner, Button, Field, FindBar, Icon, Modal, ToolButton, escapeHtml, isComposing, mod, printDocument, type EditorHandle, type EditorProps } from "@taki/ui";
+import { parseNumber, vnFindAll, vnIncludes } from "@taki/vn-tools";
+import {
+  a1,
+  cloneSheet,
+  colName,
+  csvToModel,
+  DEFAULT_COL_PX,
+  DEFAULT_ROW_PX,
+  deleteCols,
+  deleteRows,
+  editText,
+  formatCellValue,
+  formatValue,
+  insertCols,
+  insertRows,
+  key,
+  loadXlsx,
+  modelSheetToCsv,
+  newSheet,
+  newWorkbook,
+  normRange,
+  offsetFormula,
+  parseA1,
+  parseInput,
+  parseKey,
+  parseRangeA1,
+  rangeA1,
+  recalc,
+  renameSheet,
+  saveXlsx,
+  sortRange,
+  uniqueSheetName,
+  usedExtent,
+  validSheetName,
+  type CellModel,
+  type CellStyle,
+  type Range,
+  type SheetModel,
+  type WorkbookModel,
+  type XlsxHandle,
+} from "@taki/xlsx-gateway";
+import { CsvImportDialog, ImportSummary, type CsvImportDone } from "./CsvImport";
+import { FilterMenu } from "./FilterMenu";
+import { Grid } from "./Grid";
+import { FORMAT_OPTIONS, Ribbon, type Act, type RibbonTab } from "./Ribbon";
+import {
+  applyChanges,
+  computeLayout,
+  isFilterActive,
+  parseMerges,
+  restoreWorkbook,
+  single,
+  snapWorkbook,
+  WARNING_TEXT,
+  type CellChange,
+  type ColumnFilter,
+  type Editing,
+  type FilterState,
+  type HistoryEntry,
+  type Selection,
+} from "./state";
+
+const MAX_ROWS = 1048576;
+const MAX_COLS = 16384;
+const nf = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 10 });
+
+type Dialog =
+  | null
+  | { kind: "csv"; bytes: Uint8Array | null; name: string; mode: "open" | "insert" }
+  | { kind: "summary"; result: CsvImportDone["outcome"]["result"] }
+  | { kind: "sort"; range: Range; header: boolean; col: number; dir: "asc" | "desc" }
+  | { kind: "size"; what: "col" | "row"; value: number }
+  | { kind: "rename"; index: number; name: string };
+
+interface Clip {
+  text: string;
+  cells: (CellModel | undefined)[][];
+  origin: { r: number; c: number };
+  sheet: number;
+  cut: boolean;
+}
+
+function fmtKey(numFmt: string | undefined): string {
+  if (!numFmt) return "general";
+  return FORMAT_OPTIONS.find((o) => o.fmt === numFmt)?.key ?? "custom";
+}
+
+function tsvParse(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let f = "";
+  let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === '"' && text[i + 1] === '"') { f += '"'; i++; }
+      else if (ch === '"') q = false;
+      else f += ch;
+    } else if (ch === '"' && f === "") q = true;
+    else if (ch === "\t") { row.push(f); f = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(f); rows.push(row); row = []; f = "";
+    } else f += ch;
+  }
+  if (f !== "" || row.length) { row.push(f); rows.push(row); }
+  return rows;
+}
+const tsvCell = (s: string) => (/[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+
+export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetEditor({ doc, host, active }, ref) {
+  const modelRef = useRef<WorkbookModel>(newWorkbook());
+  const handleRef = useRef<XlsxHandle | undefined>(undefined);
+  const [ver, setVer] = useState(0);
+  const bump = useCallback(() => setVer((v) => v + 1), []);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [sel, setSel] = useState<Selection>(single(0, 0));
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [scrollTarget, setScrollTarget] = useState<{ r: number; c: number; n: number } | null>(null);
+  const [filters, setFilters] = useState<Record<number, FilterState>>({});
+  const [filterMenu, setFilterMenu] = useState<{ c: number; rect: DOMRect } | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [showGrid, setShowGrid] = useState(true);
+  const [showBar, setShowBar] = useState(true);
+  const [tab, setTab] = useState<RibbonTab>("home");
+  const [dialog, setDialog] = useState<Dialog>(null);
+  const [find, setFind] = useState<{ replace: boolean; q: string; idx: number } | null>(null);
+  const [painter, setPainter] = useState<{ style?: CellStyle; numFmt?: string } | null>(null);
+  const [landscape, setLandscape] = useState<boolean | null>(null);
+  const [printArea, setPrintArea] = useState<"sheet" | "selection">("sheet");
+  const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
+  const [nameBox, setNameBox] = useState<string | null>(null);
+  const undo = useRef<HistoryEntry[]>([]);
+  const redo = useRef<HistoryEntry[]>([]);
+  const clip = useRef<Clip | null>(null);
+  const sinkRef = useRef<HTMLTextAreaElement>(null);
+  const pickStart = useRef<number | null>(null);
+  const csvFileInput = useRef<HTMLInputElement>(null);
+
+  const model = modelRef.current;
+  const si = Math.min(model.activeSheet, model.sheets.length - 1);
+  const sheet = model.sheets[si];
+  const readOnly = doc.readOnly || sheet.protected;
+  const filter = filters[si];
+  const layout = useMemo(() => computeLayout(sheet, zoom, filter), [sheet, zoom, filter, ver]); // eslint-disable-line react-hooks/exhaustive-deps
+  const activeCell = sheet.cells.get(key(sel.r, sel.c));
+
+  /* ---------- Tải tài liệu ---------- */
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        if (!doc.bytes) {
+          modelRef.current = newWorkbook();
+        } else if (doc.format === "csv" || doc.format === "tsv") {
+          setDialog({ kind: "csv", bytes: doc.bytes, name: doc.displayName, mode: "open" });
+          modelRef.current = newWorkbook();
+        } else {
+          const r = await loadXlsx(doc.bytes);
+          if (!alive) return;
+          modelRef.current = r.model;
+          handleRef.current = r.handle;
+          setWarnings(r.warnings);
+        }
+      } catch (e) {
+        setLoadError((e as Error).message || "Không đọc được bảng tính");
+      } finally {
+        if (alive) {
+          setLoading(false);
+          bump();
+        }
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (active && !dialog) sinkRef.current?.focus();
+  }, [active, dialog, si]);
+
+  /* ---------- Lịch sử ---------- */
+  const push = (e: HistoryEntry) => {
+    undo.current.push(e);
+    if (undo.current.length > 200) undo.current.shift();
+    redo.current = [];
+  };
+  const afterMutation = () => {
+    recalc(modelRef.current);
+    host.changed();
+    bump();
+  };
+  const guard = (): boolean => {
+    if (readOnly) {
+      host.notify(sheet.protected ? "Trang tính đang được bảo vệ — chỉ xem." : "Tài liệu đang ở chế độ chỉ xem.", "warning");
+      return false;
+    }
+    return true;
+  };
+  const commitCells = (label: string, changes: CellChange[]) => {
+    const real = changes.filter((c) => JSON.stringify(c.before ?? null) !== JSON.stringify(c.after ?? null) || c.before?.v instanceof Date || c.after?.v instanceof Date);
+    if (!real.length) return;
+    applyChanges(modelRef.current, real, "forward");
+    push({ kind: "cells", label, changes: real });
+    afterMutation();
+  };
+  const structural = (label: string, fn: () => void | false) => {
+    const before = snapWorkbook(modelRef.current);
+    if (fn() === false) return;
+    const after = snapWorkbook(modelRef.current);
+    push({ kind: "wb", label, before, after });
+    afterMutation();
+  };
+  const doUndo = () => {
+    const e = undo.current.pop();
+    if (!e) return;
+    if (e.kind === "cells") applyChanges(modelRef.current, e.changes, "back");
+    else {
+      restoreWorkbook(modelRef.current, e.before);
+      setFilters({});
+    }
+    redo.current.push(e);
+    afterMutation();
+  };
+  const doRedo = () => {
+    const e = redo.current.pop();
+    if (!e) return;
+    if (e.kind === "cells") applyChanges(modelRef.current, e.changes, "forward");
+    else {
+      restoreWorkbook(modelRef.current, e.after);
+      setFilters({});
+    }
+    undo.current.push(e);
+    afterMutation();
+  };
+
+  /* ---------- Chọn & cuộn ---------- */
+  const select = (s: Selection, scroll = true) => {
+    const r = Math.max(0, Math.min(s.r, MAX_ROWS - 1));
+    const c = Math.max(0, Math.min(s.c, MAX_COLS - 1));
+    const sh = modelRef.current.sheets[si];
+    let grew = false;
+    if (r >= sh.rowCount - 5) { sh.rowCount = Math.min(MAX_ROWS, r + 100); grew = true; }
+    if (c >= sh.colCount - 2) { sh.colCount = Math.min(MAX_COLS, c + 10); grew = true; }
+    if (grew) bump();
+    setSel({ r, c, range: normRange(s.range) });
+    if (scroll) setScrollTarget((t) => ({ r, c, n: (t?.n ?? 0) + 1 }));
+  };
+
+  const visibleStep = (r: number, dir: 1 | -1): number => {
+    let n = r + dir;
+    while (n >= 0 && n < sheet.rowCount && layout.rowVis[n] === -1) n += dir;
+    return Math.max(0, Math.min(n, MAX_ROWS - 1));
+  };
+
+  const hasValue = (r: number, c: number) => {
+    const v = sheet.cells.get(key(r, c))?.v;
+    return v !== null && v !== undefined && v !== "";
+  };
+  /** Ctrl+mũi tên: nhảy tới mép vùng dữ liệu. */
+  const jump = (r: number, c: number, dr: number, dc: number): [number, number] => {
+    const ext = usedExtent(sheet);
+    const maxR = Math.max(ext.rows, 1) - 1;
+    const maxC = Math.max(ext.cols, 1) - 1;
+    const inb = (rr: number, cc: number) => rr >= 0 && cc >= 0 && rr <= Math.max(maxR, r) && cc <= Math.max(maxC, c);
+    let nr = r + dr, nc = c + dc;
+    if (!inb(nr, nc)) return [Math.max(0, Math.min(nr, dr > 0 ? Math.max(maxR, r) : r)), Math.max(0, Math.min(nc, dc > 0 ? Math.max(maxC, c) : c))];
+    const startFilled = hasValue(r, c) && hasValue(nr, nc);
+    if (startFilled) {
+      while (inb(nr + dr, nc + dc) && hasValue(nr + dr, nc + dc)) { nr += dr; nc += dc; }
+      return [nr, nc];
+    }
+    while (inb(nr, nc) && !hasValue(nr, nc)) { nr += dr; nc += dc; }
+    if (!inb(nr, nc)) return [dr ? (dr > 0 ? Math.max(maxR, r) : 0) : r, dc ? (dc > 0 ? Math.max(maxC, c) : 0) : c];
+    return [nr, nc];
+  };
+
+  const currentRegion = (r: Range): Range => {
+    let { r1, c1, r2, c2 } = r;
+    for (let iter = 0; iter < 200; iter++) {
+      let grown = false;
+      const rowHas = (rr: number, a: number, b: number) => { for (let c = a; c <= b; c++) if (hasValue(rr, c)) return true; return false; };
+      const colHas = (cc: number, a: number, b: number) => { for (let rr = a; rr <= b; rr++) if (hasValue(rr, cc)) return true; return false; };
+      if (r1 > 0 && rowHas(r1 - 1, Math.max(0, c1 - 1), c2 + 1)) { r1--; grown = true; }
+      if (rowHas(r2 + 1, Math.max(0, c1 - 1), c2 + 1)) { r2++; grown = true; }
+      if (c1 > 0 && colHas(c1 - 1, Math.max(0, r1 - 1), r2 + 1)) { c1--; grown = true; }
+      if (colHas(c2 + 1, Math.max(0, r1 - 1), r2 + 1)) { c2++; grown = true; }
+      if (!grown) break;
+    }
+    return { r1, c1, r2, c2 };
+  };
+
+  /* ---------- Sửa ô ---------- */
+  const startEdit = (mode: Editing["mode"], text?: string, source: Editing["source"] = "cell") => {
+    if (!guard()) return;
+    const m = parseMerges(sheet).slaves.get(key(sel.r, sel.c));
+    const [r, c] = m ? parseKey(m) : [sel.r, sel.c];
+    setEditing({ r, c, text: text ?? editText(sheet.cells.get(key(r, c))), mode, source });
+    pickStart.current = null;
+  };
+
+  const commitEdit = (move?: { dr: number; dc: number }) => {
+    const e = editing;
+    if (!e) return;
+    setEditing(null);
+    pickStart.current = null;
+    const k = key(e.r, e.c);
+    const before = sheet.cells.get(k);
+    if (e.text !== editText(before)) {
+      let after = parseInput(e.text, before) ?? undefined;
+      if (after?.f) {
+        const f = after.f;
+        // Tự đóng ngoặc thiếu.
+        const open = (f.match(/\(/g) ?? []).length - (f.match(/\)/g) ?? []).length;
+        if (open > 0) after = { ...after, f: f + ")".repeat(open) };
+      }
+      commitCells(`Sửa ${a1(e.r, e.c)}`, [{ sheet: si, k, before, after }]);
+    }
+    if (move) {
+      const nr = move.dr ? (move.dr > 0 ? visibleStep(e.r, 1) : visibleStep(e.r, -1)) : e.r;
+      select(single(nr, Math.max(0, e.c + move.dc)));
+    }
+    requestAnimationFrame(() => sinkRef.current?.focus());
+  };
+  const cancelEdit = () => {
+    setEditing(null);
+    pickStart.current = null;
+    sinkRef.current?.focus();
+  };
+
+  const onRefPick = (rg: Range): boolean => {
+    if (!editing) return false;
+    const t = editing.text;
+    if (pickStart.current === null) {
+      if (!/[=(,;+\-*/^&<>:]$/.test(t)) return false;
+      pickStart.current = t.length;
+    }
+    const ref = rangeA1(rg);
+    setEditing({ ...editing, text: t.slice(0, pickStart.current) + ref });
+    return true;
+  };
+
+  /* ---------- Thao tác vùng ---------- */
+  const rangeCells = (rg: Range, fn: (r: number, c: number) => void) => {
+    const area = (rg.r2 - rg.r1 + 1) * (rg.c2 - rg.c1 + 1);
+    if (area > sheet.cells.size * 2 && area > 5000) {
+      for (const k of [...sheet.cells.keys()]) {
+        const [r, c] = parseKey(k);
+        if (r >= rg.r1 && r <= rg.r2 && c >= rg.c1 && c <= rg.c2) fn(r, c);
+      }
+    } else for (let r = rg.r1; r <= rg.r2; r++) for (let c = rg.c1; c <= rg.c2; c++) fn(r, c);
+  };
+
+  const clearRange = (rg: Range, label = "Xóa nội dung") => {
+    if (!guard()) return;
+    const ch: CellChange[] = [];
+    rangeCells(rg, (r, c) => {
+      const k = key(r, c);
+      const b = sheet.cells.get(k);
+      if (!b || b.v === null && !b.f) return;
+      const after = b.style || b.numFmt ? { ...b, v: null, f: undefined, cached: undefined, t: "s" as const, stale: false } : undefined;
+      ch.push({ sheet: si, k, before: b, after });
+    });
+    commitCells(label, ch);
+  };
+
+  /** Áp style/numFmt cho mọi ô trong vùng (giới hạn ô có dữ liệu nếu vùng quá lớn). */
+  const styleRange = (label: string, fn: (c: CellModel) => CellModel) => {
+    if (!guard()) return;
+    const ch: CellChange[] = [];
+    const rg = sel.range;
+    const area = (rg.r2 - rg.r1 + 1) * (rg.c2 - rg.c1 + 1);
+    const visit = (r: number, c: number) => {
+      const k = key(r, c);
+      const b = sheet.cells.get(k);
+      const base: CellModel = b ?? { v: null, t: "s" };
+      const a = fn({ ...base, style: { ...(base.style ?? {}) } });
+      ch.push({ sheet: si, k, before: b, after: { ...a, styleChanged: true } });
+    };
+    if (area > 20000) rangeCells(rg, visit);
+    else for (let r = rg.r1; r <= rg.r2; r++) for (let c = rg.c1; c <= rg.c2; c++) visit(r, c);
+    commitCells(label, ch);
+  };
+  const toggleStyle = (prop: "bold" | "italic" | "underline" | "wrap", label: string) => {
+    const on = !activeCell?.style?.[prop];
+    styleRange(label, (c) => ({ ...c, style: { ...c.style, [prop]: on || undefined } }));
+  };
+  const setNumFmt = (fmt: string | undefined, label = "Định dạng số") => styleRange(label, (c) => ({ ...c, numFmt: fmt }));
+  const changeDecimals = (delta: 1 | -1) => {
+    const cur = activeCell?.numFmt ?? (typeof activeCell?.v === "number" && !Number.isInteger(activeCell.v) ? "0.00" : "0");
+    const m = /^([^.]*?)(0+|#+)?(\.(0+))?(.*)$/.exec(cur.replace(/"[^"]*"/, (q) => q));
+    const dec = (/\.(0+)/.exec(cur)?.[1].length ?? 0) + delta;
+    if (dec < 0) return;
+    let fmt: string;
+    if (/\.(0+)/.test(cur)) fmt = cur.replace(/\.(0+)/, dec ? "." + "0".repeat(dec) : "");
+    else fmt = cur.replace(/(0|#)(?!.*[0#])/, `$1${dec ? "." + "0".repeat(dec) : ""}`);
+    void m;
+    setNumFmt(fmt, "Đổi số thập phân");
+  };
+
+  const convertType = (to: "text" | "number") =>
+    styleRange(to === "text" ? "Chuyển sang văn bản" : "Chuyển sang số", (c) => {
+      if (c.f || c.v === null) return c;
+      if (to === "text") return { ...c, v: formatValue(c), t: "s", numFmt: "@" };
+      if (typeof c.v === "string") {
+        const n = parseNumber(c.v, "vi");
+        if (n.ok) return { ...c, v: n.value, t: "n", numFmt: c.numFmt === "@" ? undefined : c.numFmt };
+      }
+      return c;
+    });
+
+  /* ---------- Clipboard ---------- */
+  const buildClip = (cut: boolean): Clip => {
+    const rg = sel.range;
+    const ext = usedExtent(sheet);
+    const r2 = Math.min(rg.r2, Math.max(ext.rows - 1, rg.r1));
+    const c2 = Math.min(rg.c2, Math.max(ext.cols - 1, rg.c1));
+    const cells: (CellModel | undefined)[][] = [];
+    const lines: string[] = [];
+    for (let r = rg.r1; r <= r2; r++) {
+      if (layout.rowVis[r] === -1) continue;
+      const row: (CellModel | undefined)[] = [];
+      const txt: string[] = [];
+      for (let c = rg.c1; c <= c2; c++) {
+        const cell = sheet.cells.get(key(r, c));
+        row.push(cell ? { ...cell, style: cell.style ? { ...cell.style } : undefined } : undefined);
+        txt.push(tsvCell(formatValue(cell)));
+      }
+      cells.push(row);
+      lines.push(txt.join("\t"));
+    }
+    return { text: lines.join("\r\n"), cells, origin: { r: rg.r1, c: rg.c1 }, sheet: si, cut };
+  };
+
+  const pasteText = (text: string) => {
+    if (!guard()) return;
+    const internal = clip.current && clip.current.text.replace(/\r\n/g, "\n") === text.replace(/\r\n/g, "\n").replace(/\n$/, "") ? clip.current : null;
+    const ch: CellChange[] = [];
+    const r0 = sel.range.r1;
+    const c0 = sel.range.c1;
+    const touched = new Set<string>();
+    const put = (r: number, c: number, after: CellModel | undefined) => {
+      const k = key(r, c);
+      touched.add(k);
+      ch.push({ sheet: si, k, before: sheet.cells.get(k), after });
+    };
+    let rows = 0, cols = 0;
+    if (internal) {
+      const dr = r0 - internal.origin.r;
+      const dc = c0 - internal.origin.c;
+      // Dán lặp vào vùng chọn lớn hơn bội số (như Excel) nếu vừa khít.
+      const h = internal.cells.length, w = internal.cells[0]?.length ?? 0;
+      const selH = sel.range.r2 - sel.range.r1 + 1, selW = sel.range.c2 - sel.range.c1 + 1;
+      const repR = selH % h === 0 && selH > h ? selH / h : 1;
+      const repC = selW % w === 0 && selW > w ? selW / w : 1;
+      for (let rr = 0; rr < repR; rr++) for (let cc = 0; cc < repC; cc++)
+        internal.cells.forEach((row, i) => row.forEach((cell, j) => {
+          const r = r0 + rr * h + i, c = c0 + cc * w + j;
+          put(r, c, cell ? { ...cell, f: cell.f ? (internal.cut ? cell.f : offsetFormula(cell.f, dr + rr * h, dc + cc * w)) : undefined, styleChanged: true } : undefined);
+        }));
+      rows = h * repR; cols = w * repC;
+      if (internal.cut && internal.sheet === si) {
+        internal.cells.forEach((row, i) => row.forEach((_, j) => {
+          const k = key(internal.origin.r + i, internal.origin.c + j);
+          if (!touched.has(k)) ch.push({ sheet: si, k, before: sheet.cells.get(k), after: undefined });
+        }));
+        clip.current = null;
+      }
+    } else {
+      const grid = tsvParse(text.replace(/\r?\n$/, ""));
+      grid.forEach((row, i) => row.forEach((v, j) => {
+        const k = key(r0 + i, c0 + j);
+        put(r0 + i, c0 + j, parseInput(v, sheet.cells.get(k)) ?? undefined);
+      }));
+      rows = grid.length; cols = Math.max(0, ...grid.map((r) => r.length));
+    }
+    commitCells(`Dán ${rows}×${cols} ô`, ch);
+    if (rows && cols) select({ r: r0, c: c0, range: { r1: r0, c1: c0, r2: r0 + rows - 1, c2: c0 + cols - 1 } }, false);
+  };
+
+  const fill = (target: Range, srcRange: Range = sel.range) => {
+    if (!guard()) return;
+    const ch: CellChange[] = [];
+    const down = target.r2 > srcRange.r2;
+    if (down) {
+      for (let c = srcRange.c1; c <= srcRange.c2; c++) {
+        const src: (CellModel | undefined)[] = [];
+        for (let r = srcRange.r1; r <= srcRange.r2; r++) src.push(sheet.cells.get(key(r, c)));
+        const nums = src.map((x) => (x && !x.f && typeof x.v === "number" ? x.v : null));
+        const step = src.length >= 2 && nums.every((n) => n !== null) ? (nums[1]! - nums[0]!) : null;
+        const isSeries = step !== null && nums.every((n, i) => i === 0 || Math.abs(n! - nums[i - 1]! - step) < 1e-9);
+        for (let r = srcRange.r2 + 1; r <= target.r2; r++) {
+          const i = (r - srcRange.r1) % src.length;
+          const s = src[i];
+          const k = key(r, c);
+          let after: CellModel | undefined = s ? { ...s, style: s.style ? { ...s.style } : undefined, styleChanged: true } : undefined;
+          if (after && s?.f) after.f = offsetFormula(s.f, r - (srcRange.r1 + i), 0);
+          if (after && isSeries) after = { ...after, v: nums[nums.length - 1]! + step! * (r - srcRange.r2), t: "n" };
+          ch.push({ sheet: si, k, before: sheet.cells.get(k), after });
+        }
+      }
+    } else {
+      for (let r = srcRange.r1; r <= srcRange.r2; r++) {
+        const src: (CellModel | undefined)[] = [];
+        for (let c = srcRange.c1; c <= srcRange.c2; c++) src.push(sheet.cells.get(key(r, c)));
+        for (let c = srcRange.c2 + 1; c <= target.c2; c++) {
+          const i = (c - srcRange.c1) % src.length;
+          const s = src[i];
+          const k = key(r, c);
+          const after: CellModel | undefined = s ? { ...s, f: s.f ? offsetFormula(s.f, 0, c - (srcRange.c1 + i)) : undefined, styleChanged: true } : undefined;
+          ch.push({ sheet: si, k, before: sheet.cells.get(k), after });
+        }
+      }
+    }
+    commitCells("Điền", ch);
+    select({ r: sel.r, c: sel.c, range: normRange({ r1: srcRange.r1, c1: srcRange.c1, r2: target.r2, c2: target.c2 }) }, false);
+  };
+
+  /* ---------- Cấu trúc ---------- */
+  const insDel = (what: "insRowAbove" | "insRowBelow" | "insColLeft" | "insColRight" | "delRow" | "delCol") => {
+    if (!guard()) return;
+    const rg = sel.range;
+    const m = modelRef.current;
+    const sh = m.sheets[si];
+    const nRows = rg.r2 - rg.r1 + 1;
+    const nCols = rg.c2 - rg.c1 + 1;
+    if ((what === "delRow" && nRows > 5000) || (what === "delCol" && nCols > 500)) {
+      host.notify("Vùng chọn quá lớn để xóa một lần.", "warning");
+      return;
+    }
+    structural(
+      { insRowAbove: "Chèn hàng", insRowBelow: "Chèn hàng", insColLeft: "Chèn cột", insColRight: "Chèn cột", delRow: "Xóa hàng", delCol: "Xóa cột" }[what],
+      () => {
+        if (what === "insRowAbove") insertRows(m, sh, rg.r1, Math.min(nRows, 1000));
+        if (what === "insRowBelow") insertRows(m, sh, rg.r2 + 1, Math.min(nRows, 1000));
+        if (what === "insColLeft") insertCols(m, sh, rg.c1, Math.min(nCols, 100));
+        if (what === "insColRight") insertCols(m, sh, rg.c2 + 1, Math.min(nCols, 100));
+        if (what === "delRow") deleteRows(m, sh, rg.r1, nRows);
+        if (what === "delCol") deleteCols(m, sh, rg.c1, nCols);
+      },
+    );
+    setFilters((f) => ({ ...f, [si]: undefined as unknown as FilterState }));
+  };
+
+  const doSort = (range: Range, col: number, dir: "asc" | "desc", header: boolean) => {
+    if (!guard()) return;
+    const ch: CellChange[] = [];
+    const before = new Map<string, CellModel | undefined>();
+    for (let r = range.r1; r <= range.r2; r++) for (let c = range.c1; c <= range.c2; c++) before.set(key(r, c), sheet.cells.get(key(r, c)));
+    sortRange(sheet, range, col, dir, header);
+    for (const [k, b] of before) {
+      const a = sheet.cells.get(k);
+      if (a !== b) ch.push({ sheet: si, k, before: b, after: a });
+    }
+    // Hoàn trả để commitCells áp lại thành một bước hoàn tác.
+    for (const [k, b] of before) {
+      if (b) sheet.cells.set(k, b);
+      else sheet.cells.delete(k);
+    }
+    commitCells(`Sắp xếp ${rangeA1(range)}`, ch);
+    host.notify(`Đã sắp xếp ${rangeA1(range)} theo cột ${colName(col)}${header ? " (giữ hàng tiêu đề)" : ""}. Có thể hoàn tác bằng Ctrl+Z.`, "success");
+  };
+
+  const openSort = (dir: "asc" | "desc") => {
+    const rg = sel.range.r1 === sel.range.r2 && sel.range.c1 === sel.range.c2 ? currentRegion(sel.range) : sel.range;
+    const ext = usedExtent(sheet);
+    const range = { ...rg, r2: Math.min(rg.r2, Math.max(ext.rows - 1, rg.r1)), c2: Math.min(rg.c2, Math.max(ext.cols - 1, rg.c1)) };
+    const first = sheet.cells.get(key(range.r1, sel.c));
+    const second = sheet.cells.get(key(range.r1 + 1, sel.c));
+    const header = !!first && first.t === "s" && (!second || second.t !== "s" || !!first.style?.bold);
+    setDialog({ kind: "sort", range, header, col: Math.min(Math.max(sel.c, range.c1), range.c2), dir });
+  };
+
+  const toggleFilter = () => {
+    if (filter) {
+      setFilters((f) => {
+        const n = { ...f };
+        delete n[si];
+        return n;
+      });
+      return;
+    }
+    const rg = sel.range.r1 === sel.range.r2 && sel.range.c1 === sel.range.c2 ? currentRegion(sel.range) : sel.range;
+    const ext = usedExtent(sheet);
+    if (!ext.rows) {
+      host.notify("Trang tính chưa có dữ liệu để lọc.", "info");
+      return;
+    }
+    setFilters((f) => ({ ...f, [si]: { headerRow: rg.r1, c1: rg.c1, c2: Math.min(rg.c2, Math.max(ext.cols - 1, rg.c1)), cols: {} } }));
+  };
+
+  const freeze = (v: "row" | "col" | "sel" | "none") => {
+    if (!guard()) return;
+    structural("Cố định ô", () => {
+      const sh = modelRef.current.sheets[si];
+      sh.frozen = v === "row" ? { rows: 1, cols: 0 } : v === "col" ? { rows: 0, cols: 1 } : v === "sel" ? { rows: sel.r, cols: sel.c } : { rows: 0, cols: 0 };
+    });
+  };
+
+  const toggleMerge = () => {
+    if (!guard()) return;
+    const merges = parseMerges(sheet);
+    const masterKey = merges.slaves.get(key(sel.r, sel.c)) ?? (merges.masters.has(key(sel.r, sel.c)) ? key(sel.r, sel.c) : null);
+    if (masterKey) {
+      const rg = merges.masters.get(masterKey)!;
+      structural("Tách ô", () => {
+        const sh = modelRef.current.sheets[si];
+        sh.merges = sh.merges.filter((m) => parseRangeA1(m) && rangeA1(parseRangeA1(m)!) !== rangeA1(rg));
+      });
+      return;
+    }
+    const rg = sel.range;
+    if (rg.r1 === rg.r2 && rg.c1 === rg.c2) return;
+    if ((rg.r2 - rg.r1 + 1) * (rg.c2 - rg.c1 + 1) > 10000) return host.notify("Vùng gộp quá lớn.", "warning");
+    const overlaps = [...merges.masters.values()].some((m) => !(m.r2 < rg.r1 || m.r1 > rg.r2 || m.c2 < rg.c1 || m.c1 > rg.c2));
+    if (overlaps) return host.notify("Vùng chọn chồng lên ô đã gộp. Hãy tách trước.", "warning");
+    let others = 0;
+    for (let r = rg.r1; r <= rg.r2; r++) for (let c = rg.c1; c <= rg.c2; c++) if ((r !== rg.r1 || c !== rg.c1) && hasValue(r, c)) others++;
+    const run = () =>
+      structural("Gộp ô", () => {
+        const sh = modelRef.current.sheets[si];
+        for (let r = rg.r1; r <= rg.r2; r++) for (let c = rg.c1; c <= rg.c2; c++) if (r !== rg.r1 || c !== rg.c1) sh.cells.delete(key(r, c));
+        const k = key(rg.r1, rg.c1);
+        const m = sh.cells.get(k) ?? { v: null, t: "s" as const };
+        sh.cells.set(k, { ...m, style: { ...m.style, align: "center", valign: "middle" }, styleChanged: true });
+        sh.merges = [...sh.merges, rangeA1(rg)];
+      });
+    if (others) void host.confirm(`Gộp ô chỉ giữ giá trị ô trên cùng bên trái. ${others} ô khác sẽ bị xóa nội dung. Tiếp tục?`, { title: "Gộp ô", okLabel: "Gộp" }).then((ok) => ok && run());
+    else run();
+  };
+
+  /* ---------- Sheet ---------- */
+  const visibleSheets = model.sheets.map((s, i) => ({ s, i })).filter((x) => x.s.state === "visible");
+  const switchSheet = (i: number) => {
+    if (editing) commitEdit();
+    modelRef.current.activeSheet = i;
+    setSel(single(0, 0));
+    setScrollTarget((t) => ({ r: 0, c: 0, n: (t?.n ?? 0) + 1 }));
+    bump();
+  };
+  const addSheet = () => {
+    if (doc.readOnly) return;
+    structural("Thêm trang tính", () => {
+      const m = modelRef.current;
+      const name = uniqueSheetName(`Trang tính ${m.sheets.length + 1}`, m.sheets.map((s) => s.name));
+      m.sheets.splice(si + 1, 0, newSheet(name));
+      m.activeSheet = si + 1;
+    });
+    setSel(single(0, 0));
+  };
+  const dupSheet = (i: number) => {
+    if (doc.readOnly) return;
+    structural("Nhân bản trang tính", () => {
+      const m = modelRef.current;
+      const base = m.sheets[i];
+      m.sheets.splice(i + 1, 0, cloneSheet(base, uniqueSheetName(`${base.name.slice(0, 24)} (bản sao)`, m.sheets.map((s) => s.name))));
+      m.activeSheet = i + 1;
+    });
+  };
+  const delSheet = async (i: number) => {
+    if (doc.readOnly) return;
+    if (visibleSheets.length <= 1) return host.notify("Workbook phải còn ít nhất một trang tính hiển thị.", "warning");
+    const name = model.sheets[i].name;
+    if (!(await host.confirm(`Xóa trang tính “${name}”? Có thể hoàn tác bằng Ctrl+Z trước khi lưu.`, { title: "Xóa trang tính", okLabel: "Xóa", danger: true }))) return;
+    structural("Xóa trang tính", () => {
+      const m = modelRef.current;
+      m.sheets.splice(i, 1);
+      const nextVisible = m.sheets.findIndex((s, j) => j >= Math.min(i, m.sheets.length - 1) && s.state === "visible");
+      m.activeSheet = nextVisible >= 0 ? nextVisible : m.sheets.findIndex((s) => s.state === "visible");
+    });
+    setFilters({});
+  };
+  const moveSheet = (i: number, dir: -1 | 1) => {
+    if (doc.readOnly) return;
+    const j = i + dir;
+    if (j < 0 || j >= model.sheets.length) return;
+    structural("Di chuyển trang tính", () => {
+      const m = modelRef.current;
+      const [s] = m.sheets.splice(i, 1);
+      m.sheets.splice(j, 0, s);
+      m.activeSheet = j;
+    });
+    setFilters({});
+  };
+  const hideSheet = (i: number) => {
+    if (doc.readOnly) return;
+    if (visibleSheets.length <= 1) return host.notify("Không thể ẩn trang tính hiển thị cuối cùng.", "warning");
+    structural("Ẩn trang tính", () => {
+      const m = modelRef.current;
+      m.sheets[i].state = "hidden";
+      m.activeSheet = m.sheets.findIndex((s) => s.state === "visible");
+    });
+  };
+  const unhideSheet = (i: number) =>
+    structural("Hiện trang tính", () => {
+      const m = modelRef.current;
+      m.sheets[i].state = "visible";
+      m.activeSheet = i;
+    });
+  const doRename = (i: number, name: string) => {
+    const m = modelRef.current;
+    const err = validSheetName(name, m.sheets.filter((_, j) => j !== i).map((s) => s.name));
+    if (err) {
+      host.notify(err === "duplicate" ? "Tên trang tính đã tồn tại." : err === "length" ? "Tên trang tính phải từ 1 đến 31 ký tự." : "Tên trang tính không được chứa : \\ / ? * [ ]", "error");
+      return false;
+    }
+    if (name.trim() === m.sheets[i].name) return true;
+    structural("Đổi tên trang tính", () => renameSheet(m, m.sheets[i], name.trim()));
+    return true;
+  };
+  const [tabMenu, setTabMenu] = useState<{ i: number; x: number; y: number } | null>(null);
+  const tabsScroll = useRef<HTMLDivElement>(null);
+
+  /* ---------- CSV ---------- */
+  const onCsvImported = ({ outcome, target }: CsvImportDone) => {
+    const mode = dialog?.kind === "csv" ? dialog.mode : "insert";
+    setDialog({ kind: "summary", result: outcome.result });
+    if (mode === "open") {
+      modelRef.current = outcome.model;
+      recalc(modelRef.current);
+      undo.current = [];
+      redo.current = [];
+      setSel(single(1, 0));
+      bump();
+      return;
+    }
+    if (!guard()) return;
+    if (target === "new") {
+      structural("Nhập CSV", () => {
+        const m = modelRef.current;
+        const names = m.sheets.map((s) => s.name);
+        outcome.model.sheets.forEach((s, j) => {
+          s.name = uniqueSheetName(s.name, names);
+          names.push(s.name);
+          m.sheets.splice(si + 1 + j, 0, s);
+        });
+        m.activeSheet = si + 1;
+      });
+      setSel(single(1, 0));
+    } else {
+      const src = outcome.model.sheets[0];
+      const ch: CellChange[] = [];
+      for (const [k, cell] of src.cells) {
+        const [r, c] = parseKey(k);
+        const kk = key(sel.r + r, sel.c + c);
+        ch.push({ sheet: si, k: kk, before: sheet.cells.get(kk), after: { ...cell, styleChanged: true } });
+      }
+      commitCells("Nhập CSV", ch);
+    }
+  };
+  const cancelCsvOpen = () => {
+    if (dialog?.kind === "csv" && dialog.mode === "open" && doc.bytes) {
+      const out = csvToModel(doc.bytes, { schema: "raw", delimiter: doc.format === "tsv" ? "\t" : undefined });
+      modelRef.current = out.model;
+      host.notify("Đã mở dạng văn bản thô: mọi cột giữ nguyên chuỗi.", "info");
+      bump();
+    }
+    setDialog(null);
+  };
+
+  /* ---------- Xuất / in ---------- */
+  const printHtml = (): { html: string; landscape: boolean } => {
+    const ext = usedExtent(sheet);
+    const rg = printArea === "selection" ? sel.range : { r1: 0, c1: 0, r2: Math.max(0, ext.rows - 1), c2: Math.max(0, ext.cols - 1) };
+    const r2 = Math.min(rg.r2, Math.max(ext.rows - 1, rg.r1));
+    const c2 = Math.min(rg.c2, Math.max(ext.cols - 1, rg.c1));
+    let totalW = 0;
+    for (let c = rg.c1; c <= c2; c++) totalW += sheet.colWidths[c] ?? DEFAULT_COL_PX;
+    const land = landscape ?? totalW > 700;
+    const merges = parseMerges(sheet);
+    const rows: string[] = [];
+    for (let r = rg.r1; r <= r2; r++) {
+      if (layout.rowVis[r] === -1) continue;
+      const tds: string[] = [];
+      for (let c = rg.c1; c <= c2; c++) {
+        const k = key(r, c);
+        if (merges.slaves.has(k)) continue;
+        const m = merges.masters.get(k);
+        const cell = sheet.cells.get(k);
+        const st = cell?.style;
+        const css: string[] = [];
+        const num = cell && (cell.t === "n" || cell.t === "d");
+        css.push(`text-align:${st?.align ?? (num ? "right" : "left")}`);
+        if (st?.bold) css.push("font-weight:700");
+        if (st?.italic) css.push("font-style:italic");
+        if (st?.underline) css.push("text-decoration:underline");
+        if (st?.color) css.push(`color:${st.color}`);
+        if (st?.fill) css.push(`background:${st.fill}`);
+        if (st?.fontSize) css.push(`font-size:${st.fontSize}pt`);
+        if (st?.wrap) css.push("white-space:pre-wrap");
+        const span = m ? ` colspan="${m.c2 - m.c1 + 1}" rowspan="${m.r2 - m.r1 + 1}"` : "";
+        tds.push(`<td${span} style="${css.join(";")}">${escapeHtml(formatValue(cell))}</td>`);
+      }
+      rows.push(`<tr>${tds.join("")}</tr>`);
+    }
+    const cols: string[] = [];
+    for (let c = rg.c1; c <= c2; c++) cols.push(`<col style="width:${sheet.colWidths[c] ?? DEFAULT_COL_PX}px">`);
+    const body = `<div class="sheet"><div class="title">${escapeHtml(doc.displayName)} — ${escapeHtml(sheet.name)}</div><table><colgroup>${cols.join("")}</colgroup>${rows.join("")}</table></div>`;
+    const css = `.sheet{padding:12mm}.title{font:600 9pt Arial,sans-serif;color:#555;margin-bottom:4mm}table{border-collapse:collapse;table-layout:fixed;font:10pt Calibri,"Segoe UI",Arial,sans-serif}td{border:0.5pt solid #bfbfbf;padding:1px 4px;white-space:nowrap;overflow:hidden;vertical-align:bottom}tr{page-break-inside:avoid}`;
+    return { html: printDocument(body, { title: `${doc.displayName} - ${sheet.name}`, css, page: land ? "A4 landscape" : "A4" }), landscape: land };
+  };
+
+  /* ---------- Handle cho shell ---------- */
+  useImperativeHandle(ref, (): EditorHandle => ({
+    async serialize() {
+      if (editing) commitEdit();
+      const bytes = await saveXlsx(modelRef.current, handleRef.current);
+      if (!handleRef.current) {
+        // Lần lưu sau ghi vào workbook đã ghi để giữ id sheet ổn định.
+        const r = await loadXlsx(bytes);
+        handleRef.current = r.handle;
+        r.model.sheets.forEach((s, i) => {
+          const cur = modelRef.current.sheets[i];
+          if (cur) cur.sourceId = s.sourceId;
+        });
+      }
+      // Ảnh chụp cấu trúc trước khi lưu không còn khớp với tệp đã ghi.
+      undo.current = undo.current.filter((e) => e.kind === "cells");
+      redo.current = redo.current.filter((e) => e.kind === "cells");
+      bump();
+      return bytes;
+    },
+    async exportAs(format) {
+      if (format === "csv") {
+        const out = modelSheetToCsv(sheet, { delimiter: ",", bom: true });
+        if (out.formulaCells) host.notify(`CSV chỉ lưu giá trị: ${out.formulaCells} công thức sẽ được xuất dưới dạng kết quả.`, "warning");
+        if (out.injectionWarnings.length) host.notify(`${out.injectionWarnings.length} ô bắt đầu bằng = + - @ có thể bị ứng dụng khác hiểu là công thức (ví dụ ${out.injectionWarnings.slice(0, 3).join(", ")}).`, "warning");
+        return { bytes: out.bytes };
+      }
+      if (format === "pdf") {
+        const p = printHtml();
+        return { printHtml: p.html, pdfOptions: { landscape: p.landscape, pageSize: "A4" } };
+      }
+      throw new Error("FEATURE_UNAVAILABLE");
+    },
+    saveWarnings() {
+      return warnings.filter((w) => ["chartsMayBeLost", "pivotsMayBeLost", "macrosDropped", "drawingsMayBeLost", "slicersMayBeLost", "sparklinesMayBeLost"].includes(w)).map((w) => WARNING_TEXT[w]);
+    },
+    undo: doUndo,
+    redo: doRedo,
+    find(replace) {
+      setFind({ replace: !!replace, q: "", idx: 0 });
+    },
+    zoom(dir) {
+      setZoom((z) => (dir === 0 ? 1 : Math.max(0.5, Math.min(2, Math.round((z + dir * 0.1) * 10) / 10))));
+    },
+    focus() {
+      sinkRef.current?.focus();
+    },
+  }));
+
+  /* ---------- Thanh trạng thái ---------- */
+  useEffect(() => {
+    if (!active) return;
+    const parts: string[] = [];
+    if (activeCell?.stale) parts.push("Ô này chưa tính lại — hàm chưa hỗ trợ, đang hiện giá trị lưu trong tệp");
+    let sum = 0, cnt = 0, nums = 0;
+    const rg = sel.range;
+    const multi = rg.r1 !== rg.r2 || rg.c1 !== rg.c2;
+    if (multi) {
+      rangeCells(rg, (r, c) => {
+        if (layout.rowVis[r] === -1) return;
+        const v = sheet.cells.get(key(r, c))?.v;
+        if (v === null || v === undefined || v === "") return;
+        cnt++;
+        if (typeof v === "number") { sum += v; nums++; }
+      });
+      if (nums) parts.push(`Trung bình: ${nf.format(sum / nums)}`);
+      parts.push(`Số lượng: ${cnt}`);
+      if (nums) parts.push(`Tổng: ${nf.format(sum)}`);
+    }
+    if (layout.filtered) parts.push(`Đã lọc: ${layout.filtered.shown} / ${layout.filtered.total} dòng`);
+    if (readOnly) parts.push(sheet.protected ? "Trang tính được bảo vệ — chỉ xem" : "Chỉ xem");
+    host.setStatus(parts.join(" · "));
+  }, [sel, ver, active, layout]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ---------- Tìm & thay ---------- */
+  const matches = useMemo(() => {
+    if (!find?.q) return [] as [number, number][];
+    const out: [number, number][] = [];
+    for (const [k, cell] of sheet.cells) {
+      const text = formatValue(cell);
+      if (text && vnIncludes(text, find.q)) out.push(parseKey(k));
+      else if (cell.f && vnIncludes(cell.f, find.q)) out.push(parseKey(k));
+    }
+    return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  }, [find?.q, sheet, ver]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const gotoMatch = (q: string, dir: 1 | -1) => {
+    if (!find) return;
+    if (q !== find.q) {
+      setFind({ ...find, q, idx: 0 });
+      return;
+    }
+    if (!matches.length) return;
+    const idx = (find.idx + dir + matches.length) % matches.length;
+    setFind({ ...find, idx });
+    const [r, c] = matches[idx];
+    select(single(r, c));
+  };
+  useEffect(() => {
+    if (find?.q && matches.length) {
+      const [r, c] = matches[Math.min(find.idx, matches.length - 1)];
+      select(single(r, c));
+    }
+  }, [find?.q]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const replaceIn = (cell: CellModel, q: string, rep: string): CellModel | null => {
+    if (cell.f || typeof cell.v !== "string") return null;
+    const pos = vnFindAll(cell.v, q);
+    if (!pos.length) return null;
+    const src = cell.v.normalize("NFC");
+    let out = "";
+    let last = 0;
+    for (const p of pos) {
+      out += src.slice(last, p) + rep;
+      last = p + q.normalize("NFC").length;
+    }
+    out += src.slice(last);
+    return { ...cell, v: out };
+  };
+  const replaceOne = (q: string, rep: string) => {
+    if (!guard() || !q) return;
+    const cell = sheet.cells.get(key(sel.r, sel.c));
+    const after = cell && replaceIn(cell, q, rep);
+    if (!after) {
+      gotoMatch(q, 1);
+      return;
+    }
+    commitCells("Thay", [{ sheet: si, k: key(sel.r, sel.c), before: cell, after }]);
+    gotoMatch(q, 1);
+  };
+  const replaceAll = (q: string, rep: string) => {
+    if (!guard() || !q) return;
+    const ch: CellChange[] = [];
+    let skipped = 0;
+    for (const [k, cell] of sheet.cells) {
+      const after = replaceIn(cell, q, rep);
+      if (after) ch.push({ sheet: si, k, before: cell, after });
+      else if (vnIncludes(formatValue(cell), q)) skipped++;
+    }
+    commitCells(`Thay tất cả “${q}”`, ch);
+    host.notify(`Đã thay ${ch.length} ô trong trang tính “${sheet.name}”${skipped ? `; bỏ qua ${skipped} ô số/công thức` : ""}. Hoàn tác bằng Ctrl+Z.`, "success");
+  };
+
+  /* ---------- Bàn phím ---------- */
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isComposing(e)) return;
+    const m = mod(e);
+    if (editing) {
+      if (e.key === "Enter" && e.altKey) {
+        e.preventDefault();
+        setEditing({ ...editing, text: editing.text + "\n" });
+        return;
+      }
+      if (e.key === "Enter") { e.preventDefault(); commitEdit({ dr: e.shiftKey ? -1 : 1, dc: 0 }); return; }
+      if (e.key === "Tab") { e.preventDefault(); commitEdit({ dr: 0, dc: e.shiftKey ? -1 : 1 }); return; }
+      if (e.key === "Escape") { e.preventDefault(); cancelEdit(); return; }
+      if (editing.mode === "enter" && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key) && pickStart.current === null) {
+        e.preventDefault();
+        const d = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key as "ArrowUp"]!;
+        commitEdit({ dr: d[0], dc: d[1] });
+      }
+      if (e.key === "F2") { e.preventDefault(); setEditing({ ...editing, mode: editing.mode === "enter" ? "edit" : "enter" }); }
+      return;
+    }
+    const { r, c } = sel;
+    const extend = e.shiftKey;
+    const moveTo = (nr: number, nc: number, keepAnchor = extend) => {
+      nr = Math.max(0, nr);
+      nc = Math.max(0, nc);
+      if (keepAnchor) {
+        // Mở rộng từ ô hiện hành: đầu kia của vùng di chuyển.
+        const rg = sel.range;
+        const far = { r: rg.r1 === r ? rg.r2 : rg.r1, c: rg.c1 === c ? rg.c2 : rg.c1 };
+        void far;
+        select({ r, c, range: normRange({ r1: r, c1: c, r2: nr, c2: nc }) });
+      } else select(single(nr, nc));
+    };
+    const edge = () => {
+      const rg = sel.range;
+      return { r: rg.r1 === r ? rg.r2 : rg.r1, c: rg.c1 === c ? rg.c2 : rg.c1 };
+    };
+    const base = extend ? edge() : { r, c };
+    const arrows: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+    if (arrows[e.key]) {
+      e.preventDefault();
+      const [dr, dc] = arrows[e.key];
+      let nr: number, nc: number;
+      if (m) [nr, nc] = jump(base.r, base.c, dr, dc);
+      else { nr = dr ? visibleStep(base.r, dr as 1 | -1) : base.r; nc = Math.max(0, base.c + dc); }
+      moveTo(nr, nc);
+      return;
+    }
+    switch (e.key) {
+      case "Tab": e.preventDefault(); moveTo(r, Math.max(0, c + (e.shiftKey ? -1 : 1)), false); return;
+      case "Enter": {
+        e.preventDefault();
+        const multi = sel.range.r1 !== sel.range.r2 || sel.range.c1 !== sel.range.c2;
+        if (multi) {
+          let nr = e.shiftKey ? r - 1 : r + 1;
+          let nc = c;
+          if (nr > sel.range.r2) { nr = sel.range.r1; nc = c + 1 > sel.range.c2 ? sel.range.c1 : c + 1; }
+          if (nr < sel.range.r1) { nr = sel.range.r2; nc = c - 1 < sel.range.c1 ? sel.range.c2 : c - 1; }
+          setSel({ r: nr, c: nc, range: sel.range });
+        } else moveTo(visibleStep(r, e.shiftKey ? -1 : 1), c, false);
+        return;
+      }
+      case "Home": e.preventDefault(); moveTo(m ? 0 : base.r, 0); return;
+      case "End": { e.preventDefault(); const ext = usedExtent(sheet); moveTo(m ? Math.max(0, ext.rows - 1) : base.r, Math.max(0, ext.cols - 1)); return; }
+      case "PageDown": case "PageUp": {
+        e.preventDefault();
+        const rowsPerPage = Math.max(5, Math.floor(500 / (DEFAULT_ROW_PX * zoom)));
+        const v = layout.rowVis[base.r] + (e.key === "PageDown" ? rowsPerPage : -rowsPerPage);
+        const nv = Math.max(0, Math.min(layout.rowMap.length - 1, v));
+        moveTo(layout.rowMap[nv], base.c);
+        return;
+      }
+      case "F2": e.preventDefault(); startEdit("edit"); return;
+      case "Delete": e.preventDefault(); clearRange(sel.range); return;
+      case "Backspace": e.preventDefault(); if (guard()) { clearRange({ r1: r, c1: c, r2: r, c2: c }); startEdit("enter", ""); } return;
+      case "Escape": clip.current = null; if (painter) setPainter(null); bump(); return;
+      case " ":
+        if (e.shiftKey && !m) { e.preventDefault(); select({ r, c, range: { r1: sel.range.r1, c1: 0, r2: sel.range.r2, c2: sheet.colCount - 1 } }, false); return; }
+        if (m) { e.preventDefault(); select({ r, c, range: { r1: 0, c1: sel.range.c1, r2: sheet.rowCount - 1, c2: sel.range.c2 } }, false); return; }
+        break;
+    }
+    if (m) {
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) { e.preventDefault(); doUndo(); return; }
+      if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); doRedo(); return; }
+      if (k === "b") { e.preventDefault(); toggleStyle("bold", "Đậm"); return; }
+      if (k === "i") { e.preventDefault(); toggleStyle("italic", "Nghiêng"); return; }
+      if (k === "u") { e.preventDefault(); toggleStyle("underline", "Gạch chân"); return; }
+      if (k === "a") { e.preventDefault(); select({ r, c, range: { r1: 0, c1: 0, r2: sheet.rowCount - 1, c2: sheet.colCount - 1 } }, false); return; }
+      if (k === "d") { e.preventDefault(); const rg = sel.range; if (rg.r2 > rg.r1) fill(rg, { ...rg, r2: rg.r1 }); return; }
+      if (k === "r") { e.preventDefault(); const rg = sel.range; if (rg.c2 > rg.c1) fill(rg, { ...rg, c2: rg.c1 }); return; }
+    }
+  };
+
+  const sinkProps: React.TextareaHTMLAttributes<HTMLTextAreaElement> = {
+    value: editing && editing.source === "cell" ? editing.text : "",
+    readOnly: false,
+    onKeyDown,
+    onChange: (e) => {
+      const v = e.target.value;
+      if (editing) setEditing({ ...editing, text: v });
+      else if (v && guard()) startEdit("enter", v);
+    },
+    onCompositionStart: () => {
+      if (!editing && guard()) startEdit("enter", "");
+    },
+    onCopy: (e) => {
+      if (editing) return;
+      e.preventDefault();
+      clip.current = buildClip(false);
+      e.clipboardData.setData("text/plain", clip.current.text);
+      bump();
+    },
+    onCut: (e) => {
+      if (editing) return;
+      e.preventDefault();
+      if (!guard()) return;
+      clip.current = buildClip(true);
+      e.clipboardData.setData("text/plain", clip.current.text);
+      bump();
+    },
+    onPaste: (e) => {
+      if (editing) return;
+      e.preventDefault();
+      pasteText(e.clipboardData.getData("text/plain"));
+    },
+    onBlur: () => {
+      // Giữ trạng thái sửa khi chuyển sang thanh công thức.
+    },
+  };
+
+  /* ---------- Ribbon ---------- */
+  const st = activeCell?.style ?? {};
+  const merges = parseMerges(sheet);
+  const inMerge = merges.masters.has(key(sel.r, sel.c)) || merges.slaves.has(key(sel.r, sel.c));
+  const staleCount = useMemo(() => model.sheets.reduce((n, s) => n + [...s.cells.values()].filter((c) => c.stale).length, 0), [ver]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const act = (x: Act) => {
+    switch (x.a) {
+      case "undo": return doUndo();
+      case "redo": return doRedo();
+      case "copy": sinkRef.current?.focus(); document.execCommand("copy"); return;
+      case "cut": sinkRef.current?.focus(); document.execCommand("cut"); return;
+      case "paste":
+        if (clip.current) return pasteText(clip.current.text);
+        navigator.clipboard?.readText?.().then(pasteText, () => host.notify("Hãy dùng Ctrl+V để dán từ ứng dụng khác.", "info"));
+        return;
+      case "painter":
+        setPainter(painter ? null : { style: activeCell?.style ? { ...activeCell.style } : undefined, numFmt: activeCell?.numFmt });
+        if (!painter) host.notify("Chọn vùng đích để áp định dạng. Esc để hủy.", "info");
+        return;
+      case "bold": return toggleStyle("bold", "Đậm");
+      case "italic": return toggleStyle("italic", "Nghiêng");
+      case "underline": return toggleStyle("underline", "Gạch chân");
+      case "wrap": return toggleStyle("wrap", "Ngắt dòng");
+      case "merge": return toggleMerge();
+      case "font": return styleRange("Phông chữ", (c) => ({ ...c, style: { ...c.style, font: x.v === "Calibri" ? undefined : x.v } }));
+      case "size": return styleRange("Cỡ chữ", (c) => ({ ...c, style: { ...c.style, fontSize: x.v === 11 ? undefined : x.v } }));
+      case "fontUp": case "fontDown": {
+        const cur = st.fontSize ?? 11;
+        const n = x.a === "fontUp" ? Math.min(72, cur + (cur >= 12 ? 2 : 1)) : Math.max(6, cur - (cur > 12 ? 2 : 1));
+        return styleRange("Cỡ chữ", (c) => ({ ...c, style: { ...c.style, fontSize: n === 11 ? undefined : n } }));
+      }
+      case "fill": return styleRange("Màu tô", (c) => ({ ...c, style: { ...c.style, fill: x.v ?? undefined } }));
+      case "color": return styleRange("Màu chữ", (c) => ({ ...c, style: { ...c.style, color: x.v ?? undefined } }));
+      case "align": return styleRange("Căn lề", (c) => ({ ...c, style: { ...c.style, align: c.style?.align === x.v ? undefined : x.v } }));
+      case "valign": return styleRange("Căn dọc", (c) => ({ ...c, style: { ...c.style, valign: x.v } }));
+      case "numfmt": return setNumFmt(FORMAT_OPTIONS.find((o) => o.key === x.v)?.fmt);
+      case "vnd": return setNumFmt('#,##0 "₫"');
+      case "percent": return setNumFmt("0%");
+      case "thousands": return setNumFmt("#,##0");
+      case "decInc": return changeDecimals(1);
+      case "decDec": return changeDecimals(-1);
+      case "convertType": return convertType(x.v);
+      case "insRowAbove": case "insRowBelow": case "insColLeft": case "insColRight": case "delRow": case "delCol": return insDel(x.a);
+      case "clear": return clearRange(sel.range);
+      case "colWidth": return setDialog({ kind: "size", what: "col", value: sheet.colWidths[sel.c] ?? DEFAULT_COL_PX });
+      case "rowHeight": return setDialog({ kind: "size", what: "row", value: sheet.rowHeights[sel.r] ?? DEFAULT_ROW_PX });
+      case "landscape": return setLandscape(x.v);
+      case "printArea": return setPrintArea(x.v);
+      case "autosum": {
+        if (!guard()) return;
+        const rg = sel.range;
+        let r1 = rg.r1 - 1;
+        while (r1 >= 0 && typeof sheet.cells.get(key(r1, rg.c1))?.v === "number") r1--;
+        const multi = rg.r2 > rg.r1;
+        if (multi) {
+          // Tổng ở hàng ngay dưới vùng chọn cho từng cột.
+          const ch: CellChange[] = [];
+          for (let c = rg.c1; c <= rg.c2; c++) {
+            const k = key(rg.r2 + 1, c);
+            ch.push({ sheet: si, k, before: sheet.cells.get(k), after: { v: null, t: "n", f: `SUM(${a1(rg.r1, c)}:${a1(rg.r2, c)})` } });
+          }
+          return commitCells("Tổng tự động", ch);
+        }
+        const from = r1 + 1;
+        if (from >= rg.r1) return startEdit("enter", "=SUM()");
+        return startEdit("enter", `=SUM(${a1(from, rg.c1)}:${a1(rg.r1 - 1, rg.c1)})`);
+      }
+      case "insertFn": return startEdit("enter", `=${x.v}(`);
+      case "recalc": {
+        const r = recalc(modelRef.current);
+        bump();
+        return host.notify(`Đã tính lại ${r.evaluated} công thức${r.stale ? `; ${r.stale} ô dùng hàm chưa hỗ trợ` : ""}${r.cycles.length ? `; ${r.cycles.length} ô có tham chiếu vòng` : ""}.`, "info");
+      }
+      case "importCsv": return csvFileInput.current?.click();
+      case "exportCsv": return host.command("export-csv");
+      case "sortAsc": return openSort("asc");
+      case "sortDesc": return openSort("desc");
+      case "sortDialog": return openSort("asc");
+      case "filter": return toggleFilter();
+      case "clearFilter": return filter && setFilters({ ...filters, [si]: { ...filter, cols: {} } });
+      case "freeze": return freeze(x.v);
+      case "zoom": return setZoom(x.v);
+      case "grid": return setShowGrid(!showGrid);
+      case "formulaBar": return setShowBar(!showBar);
+    }
+  };
+
+  const applyPainter = () => {
+    if (!painter) return;
+    const p = painter;
+    setPainter(null);
+    styleRange("Sao chép định dạng", (c) => ({ ...c, style: p.style ? { ...p.style } : undefined, numFmt: p.numFmt }));
+  };
+
+  /* ---------- Render ---------- */
+  if (loadError) {
+    return (
+      <div className="tk-editor xs-root">
+        <Banner kind="error">Không mở được bảng tính: {loadError}. Tệp nguồn không bị thay đổi.</Banner>
+      </div>
+    );
+  }
+
+  const barText = editing ? editing.text : editText(activeCell);
+  const nameText = nameBox ?? (sel.range.r1 === sel.range.r2 && sel.range.c1 === sel.range.c2 ? a1(sel.r, sel.c) : rangeA1(sel.range));
+  const allWarnings = [
+    ...doc.warnings.map((w) => (w === "macro" ? WARNING_TEXT.macrosDropped : w)),
+    ...warnings.filter((w) => !(w === "macrosDropped" && doc.warnings.includes("macro"))).map((w) => WARNING_TEXT[w] ?? w),
+  ];
+
+  return (
+    <div className="tk-editor xs-root" data-testid="sheets-editor">
+      <Ribbon
+        tab={tab}
+        setTab={setTab}
+        act={act}
+        s={{
+          style: st,
+          numFmtKey: fmtKey(activeCell?.numFmt),
+          readOnly,
+          canUndo: undo.current.length > 0,
+          canRedo: redo.current.length > 0,
+          filterOn: !!filter,
+          frozen: !!(sheet.frozen.rows || sheet.frozen.cols),
+          zoom,
+          showGrid,
+          showFormulaBar: showBar,
+          painter: !!painter,
+          landscape: !!landscape,
+          printArea,
+          merged: inMerge,
+          stale: staleCount,
+        }}
+      />
+      {allWarnings.length > 0 && (
+        <Banner kind="warning" onClose={() => setWarnings([])}>
+          {allWarnings.map((w) => (
+            <div key={w}>{w}</div>
+          ))}
+        </Banner>
+      )}
+      {sheet.protected && <Banner kind="info">Trang tính “{sheet.name}” được bảo vệ trong tệp gốc — chỉ xem. Bạn vẫn có thể xem, sao chép và xuất.</Banner>}
+      {find && (
+        <FindBar
+          showReplace={find.replace}
+          count={matches.length}
+          current={Math.min(find.idx, Math.max(0, matches.length - 1))}
+          onFind={gotoMatch}
+          onReplace={replaceOne}
+          onReplaceAll={replaceAll}
+          scopeLabel="trang tính này"
+          onClose={() => {
+            setFind(null);
+            sinkRef.current?.focus();
+          }}
+        />
+      )}
+      {showBar && (
+        <div className="xs-fbar">
+          <div className="xs-namebox">
+            <input
+              className="tk-input"
+              aria-label="Hộp tên — gõ địa chỉ ô để nhảy tới"
+              value={nameText}
+              onFocus={(e) => { setNameBox(nameText); e.target.select(); }}
+              onChange={(e) => setNameBox(e.target.value)}
+              onBlur={() => setNameBox(null)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  const v = (nameBox ?? "").trim().replace(/^.*!/, "");
+                  const rg = parseRangeA1(v);
+                  if (rg) select({ r: rg.r1, c: rg.c1, range: rg });
+                  else host.notify(`“${v}” không phải địa chỉ ô hợp lệ (ví dụ B12 hoặc A1:C5).`, "error");
+                  setNameBox(null);
+                  sinkRef.current?.focus();
+                }
+                if (e.key === "Escape") { e.preventDefault(); setNameBox(null); sinkRef.current?.focus(); }
+              }}
+            />
+            <span className="xs-caret" aria-hidden="true">▾</span>
+          </div>
+          <ToolButton icon="close" label="Hủy sửa" disabled={!editing} onClick={cancelEdit} />
+          <ToolButton icon="check" label="Nhập" disabled={!editing} onClick={() => commitEdit()} />
+          <button type="button" className="tk-tool xs-fx" aria-label="Chèn hàm" title="Chèn hàm" disabled={readOnly} onClick={() => { setTab("formulas"); if (!editing) startEdit("enter", "=", "bar"); }}>
+            <i>fx</i>
+          </button>
+          <input
+            className="xs-formula"
+            aria-label="Thanh công thức"
+            value={barText}
+            readOnly={readOnly}
+            spellCheck={false}
+            onFocus={() => { if (!editing && !readOnly) startEdit("edit", undefined, "bar"); else if (editing) setEditing({ ...editing, source: "bar", mode: "edit" }); }}
+            onChange={(e) => editing && setEditing({ ...editing, text: e.target.value, source: "bar" })}
+            onKeyDown={(e) => {
+              if (isComposing(e)) return;
+              if (e.key === "Enter") { e.preventDefault(); commitEdit({ dr: 1, dc: 0 }); }
+              if (e.key === "Tab") { e.preventDefault(); commitEdit({ dr: 0, dc: 1 }); }
+              if (e.key === "Escape") { e.preventDefault(); cancelEdit(); }
+            }}
+          />
+          {activeCell?.stale && <span className="xs-badge is-warn" title="Hàm chưa hỗ trợ — hiển thị giá trị đã lưu trong tệp">chưa tính lại</span>}
+        </div>
+      )}
+      <div className="xs-main">
+        {loading ? (
+          <div className="tk-empty">Đang mở bảng tính…</div>
+        ) : (
+          <Grid
+            sheet={sheet}
+            layout={layout}
+            ver={ver}
+            showGrid={showGrid}
+            sel={sel}
+            editing={editing}
+            filter={filter}
+            scrollTarget={scrollTarget}
+            sinkRef={sinkRef}
+            sinkProps={sinkProps}
+            formatPainter={!!painter}
+            onSelect={(s) => {
+              if (editing && pickStart.current === null) commitEdit();
+              select(s, false);
+            }}
+            onDragEnd={applyPainter}
+            onCellDoubleClick={(r, c) => {
+              select(single(r, c), false);
+              requestAnimationFrame(() => startEdit("edit"));
+            }}
+            onRefPick={onRefPick}
+            onColResize={(c, px) => {
+              if (!guard()) return;
+              structural("Độ rộng cột", () => {
+                const sh = modelRef.current.sheets[si];
+                const cols = sel.range.c1 <= c && c <= sel.range.c2 && sel.range.r1 === 0 && sel.range.r2 >= sh.rowCount - 1 ? [sel.range.c1, sel.range.c2] : [c, c];
+                for (let i = cols[0]; i <= cols[1]; i++) {
+                  if (px === DEFAULT_COL_PX) delete sh.colWidths[i];
+                  else sh.colWidths[i] = px;
+                }
+                sh.colWidthsChanged = true;
+              });
+            }}
+            onFill={(t) => fill(t)}
+            onFilterButton={(c, rect) => setFilterMenu({ c, rect })}
+            onNeedMore={(rows, cols) => {
+              const sh = modelRef.current.sheets[si];
+              let grew = false;
+              if (rows && sh.rowCount < MAX_ROWS) { sh.rowCount = Math.min(MAX_ROWS, sh.rowCount + 200); grew = true; }
+              if (cols && sh.colCount < MAX_COLS) { sh.colCount = Math.min(MAX_COLS, sh.colCount + 10); grew = true; }
+              if (grew) bump();
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setCtx({ x: e.clientX, y: e.clientY });
+            }}
+          />
+        )}
+      </div>
+      <div className="xs-sheetbar">
+        <ToolButton icon="chevronLeft" label="Cuộn danh sách trang tính sang trái" onClick={() => tabsScroll.current?.scrollBy({ left: -160, behavior: "smooth" })} />
+        <ToolButton icon="chevronRight" label="Cuộn danh sách trang tính sang phải" onClick={() => tabsScroll.current?.scrollBy({ left: 160, behavior: "smooth" })} />
+        <div className="xs-sheettabs" ref={tabsScroll} role="tablist" aria-label="Trang tính">
+          {visibleSheets.map(({ s, i }) =>
+            dialog?.kind === "rename" && dialog.index === i ? (
+              <input
+                key={i}
+                className="tk-input xs-renameinput"
+                autoFocus
+                defaultValue={s.name}
+                aria-label="Tên trang tính"
+                onBlur={(e) => { doRename(i, e.target.value); setDialog(null); }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") { if (doRename(i, e.currentTarget.value)) setDialog(null); }
+                  if (e.key === "Escape") setDialog(null);
+                }}
+              />
+            ) : (
+              <button
+                key={i}
+                type="button"
+                role="tab"
+                aria-selected={i === si}
+                className={`xs-sheettab${i === si ? " is-active" : ""}`}
+                onClick={() => switchSheet(i)}
+                onDoubleClick={() => !doc.readOnly && setDialog({ kind: "rename", index: i, name: s.name })}
+                onContextMenu={(e) => { e.preventDefault(); setTabMenu({ i, x: e.clientX, y: e.clientY }); }}
+                title={s.protected ? `${s.name} (được bảo vệ)` : s.name}
+              >
+                {s.protected && <span aria-hidden="true">🔒 </span>}
+                {s.name}
+              </button>
+            ),
+          )}
+        </div>
+        <ToolButton icon="plus" label="Thêm trang tính" disabled={doc.readOnly} onClick={addSheet} />
+        {model.sheets.some((s) => s.state !== "visible") && (
+          <span className="xs-muted xs-hiddeninfo" title="Trang tính ẩn được giữ nguyên khi lưu">
+            {model.sheets.filter((s) => s.state !== "visible").length} trang tính ẩn
+          </span>
+        )}
+      </div>
+
+      <input
+        ref={csvFileInput}
+        type="file"
+        accept=".csv,.tsv,.txt,text/csv"
+        hidden
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (!f) return;
+          setDialog({ kind: "csv", bytes: new Uint8Array(await f.arrayBuffer()), name: f.name, mode: "insert" });
+        }}
+      />
+
+      {dialog?.kind === "csv" && (
+        <CsvImportDialog
+          bytes={dialog.bytes}
+          fileName={dialog.name}
+          mode={dialog.mode}
+          defaultDelimiter={dialog.mode === "open" && doc.format === "tsv" ? "\t" : undefined}
+          onCancel={cancelCsvOpen}
+          onImport={onCsvImported}
+        />
+      )}
+      {dialog?.kind === "summary" && <ImportSummary result={dialog.result} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "sort" && (
+        <SortDialog
+          d={dialog}
+          sheet={sheet}
+          onClose={() => setDialog(null)}
+          onOk={(d) => {
+            setDialog(null);
+            doSort(d.range, d.col, d.dir, d.header);
+          }}
+        />
+      )}
+      {dialog?.kind === "size" && (
+        <SizeDialog
+          what={dialog.what}
+          value={dialog.value}
+          onClose={() => setDialog(null)}
+          onOk={(v) => {
+            setDialog(null);
+            structural(dialog.what === "col" ? "Độ rộng cột" : "Chiều cao hàng", () => {
+              const sh = modelRef.current.sheets[si];
+              if (dialog.what === "col") {
+                for (let c = sel.range.c1; c <= Math.min(sel.range.c2, sel.range.c1 + 200); c++) sh.colWidths[c] = v;
+                sh.colWidthsChanged = true;
+              } else for (let r = sel.range.r1; r <= Math.min(sel.range.r2, sel.range.r1 + 2000); r++) sh.rowHeights[r] = v;
+            });
+          }}
+        />
+      )}
+      {filterMenu && filter && (
+        <FilterMenu
+          sheet={sheet}
+          filter={filter}
+          col={filterMenu.c}
+          anchor={filterMenu.rect}
+          onClose={() => setFilterMenu(null)}
+          onSort={(dir) => {
+            setFilterMenu(null);
+            const ext = usedExtent(sheet);
+            doSort({ r1: filter.headerRow, c1: filter.c1, r2: Math.max(filter.headerRow, ext.rows - 1), c2: filter.c2 }, filterMenu.c, dir, true);
+          }}
+          onApply={(cond: ColumnFilter | null) => {
+            const cols = { ...filter.cols };
+            if (cond && (cond.values !== null || cond.contains.trim())) cols[filterMenu.c] = cond;
+            else delete cols[filterMenu.c];
+            setFilters({ ...filters, [si]: { ...filter, cols } });
+            setFilterMenu(null);
+          }}
+        />
+      )}
+      {ctx && (
+        <ContextMenu
+          x={ctx.x}
+          y={ctx.y}
+          onClose={() => setCtx(null)}
+          items={[
+            ["Cắt", () => act({ a: "cut" }), readOnly],
+            ["Sao chép", () => act({ a: "copy" }), false],
+            ["Dán", () => act({ a: "paste" }), readOnly],
+            null,
+            ["Chèn hàng phía trên", () => insDel("insRowAbove"), readOnly],
+            ["Chèn cột bên trái", () => insDel("insColLeft"), readOnly],
+            ["Xóa hàng", () => insDel("delRow"), readOnly],
+            ["Xóa cột", () => insDel("delCol"), readOnly],
+            ["Xóa nội dung", () => clearRange(sel.range), readOnly],
+            null,
+            ["Sắp xếp A → Z…", () => openSort("asc"), readOnly],
+            ["Sắp xếp Z → A…", () => openSort("desc"), readOnly],
+            [filter ? "Tắt bộ lọc" : "Bật bộ lọc", toggleFilter, false],
+          ]}
+        />
+      )}
+      {tabMenu && (
+        <ContextMenu
+          x={tabMenu.x}
+          y={tabMenu.y}
+          onClose={() => setTabMenu(null)}
+          items={[
+            ["Đổi tên", () => setDialog({ kind: "rename", index: tabMenu.i, name: model.sheets[tabMenu.i].name }), doc.readOnly],
+            ["Nhân bản", () => dupSheet(tabMenu.i), doc.readOnly],
+            ["Di chuyển sang trái", () => moveSheet(tabMenu.i, -1), doc.readOnly || tabMenu.i === 0],
+            ["Di chuyển sang phải", () => moveSheet(tabMenu.i, 1), doc.readOnly || tabMenu.i === model.sheets.length - 1],
+            ["Ẩn trang tính", () => hideSheet(tabMenu.i), doc.readOnly],
+            ...model.sheets.map((s, j) => (s.state === "hidden" ? ([`Hiện “${s.name}”`, () => unhideSheet(j), doc.readOnly] as MenuItem) : null)).filter(Boolean) as MenuItem[],
+            null,
+            ["Xóa trang tính", () => void delSheet(tabMenu.i), doc.readOnly],
+          ]}
+        />
+      )}
+      {clip.current && <div className="sr-only" aria-live="polite">Đã sao chép vùng {rangeA1({ r1: clip.current.origin.r, c1: clip.current.origin.c, r2: clip.current.origin.r + clip.current.cells.length - 1, c2: clip.current.origin.c + (clip.current.cells[0]?.length ?? 1) - 1 })}</div>}
+    </div>
+  );
+});
+
+type MenuItem = [string, () => void, boolean] | null;
+
+function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose(): void }) {
+  const left = Math.min(x, window.innerWidth - 230);
+  const top = Math.min(y, window.innerHeight - items.length * 30 - 10);
+  return (
+    <div className="xs-popover-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()} onContextMenu={(e) => { e.preventDefault(); onClose(); }}>
+      <div className="xs-ctxmenu" role="menu" style={{ left, top }} onKeyDown={(e) => e.key === "Escape" && onClose()}>
+        {items.map((it, i) =>
+          it ? (
+            <button key={i} type="button" role="menuitem" disabled={it[2]} autoFocus={i === 0} onClick={() => { onClose(); it[1](); }}>
+              {it[0]}
+            </button>
+          ) : (
+            <div key={i} className="xs-ctxsep" role="separator" />
+          ),
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SortDialog({ d, sheet, onClose, onOk }: { d: { range: Range; header: boolean; col: number; dir: "asc" | "desc" }; sheet: SheetModel; onClose(): void; onOk(d: { range: Range; header: boolean; col: number; dir: "asc" | "desc" }): void }) {
+  const [header, setHeader] = useState(d.header);
+  const [col, setCol] = useState(d.col);
+  const [dir, setDir] = useState(d.dir);
+  const cols = Array.from({ length: d.range.c2 - d.range.c1 + 1 }, (_, i) => d.range.c1 + i);
+  return (
+    <Modal
+      title="Sắp xếp"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Hủy</Button>
+          <Button variant="primary" onClick={() => onOk({ range: d.range, header, col, dir })}>Sắp xếp</Button>
+        </>
+      }
+    >
+      <p>
+        Phạm vi: <strong>{rangeA1(d.range)}</strong> ({d.range.r2 - d.range.r1 + 1} hàng). Sắp xếp di chuyển cả hàng trong phạm vi; ô ngoài phạm vi giữ nguyên. Có thể hoàn tác.
+      </p>
+      <label className="xs-check">
+        <input type="checkbox" checked={header} onChange={(e) => setHeader(e.target.checked)} /> Dữ liệu có hàng tiêu đề (hàng {d.range.r1 + 1})
+      </label>
+      <Field label="Sắp xếp theo cột">
+        <select className="tk-select" value={col} onChange={(e) => setCol(Number(e.target.value))}>
+          {cols.map((c) => (
+            <option key={c} value={c}>
+              {colName(c)}
+              {header ? ` — ${formatValue(sheet.cells.get(key(d.range.r1, c)))}` : ""}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Thứ tự">
+        <select className="tk-select" value={dir} onChange={(e) => setDir(e.target.value as "asc" | "desc")}>
+          <option value="asc">A → Z / nhỏ → lớn</option>
+          <option value="desc">Z → A / lớn → nhỏ</option>
+        </select>
+      </Field>
+    </Modal>
+  );
+}
+
+function SizeDialog({ what, value, onClose, onOk }: { what: "col" | "row"; value: number; onClose(): void; onOk(v: number): void }) {
+  const [v, setV] = useState(String(value));
+  const n = Number(v);
+  const ok = Number.isFinite(n) && n >= 8 && n <= 1000;
+  return (
+    <Modal
+      title={what === "col" ? "Độ rộng cột" : "Chiều cao hàng"}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Hủy</Button>
+          <Button variant="primary" disabled={!ok} onClick={() => onOk(Math.round(n))}>Đồng ý</Button>
+        </>
+      }
+    >
+      <Field label="Điểm ảnh (px)" hint="Từ 8 đến 1000">
+        <input className="tk-input" type="number" value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ok && onOk(Math.round(n))} />
+      </Field>
+    </Modal>
+  );
+}
+

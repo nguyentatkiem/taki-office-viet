@@ -1,0 +1,150 @@
+/* TAKI Office Việt — design tokens & base components. Light/dark theo hệ thống hoặc data-theme. */
+:root {
+  --bg: #f6f6f3;
+  --surface: #ffffff;
+  --surface-2: #f0f0ec;
+  --surface-3: #e6e6e1;
+  --canvas: #e9e9e4;
+  --border: #d9d9d3;
+  --border-strong: #bdbdb6;
+  --text: #1d1d1b;
+  --text-2: #55554f;
+  --text-3: #6e6e67;
+  --accent: #1f6feb;
+  --accent-text: #ffffff;
+  --focus: #1f6feb;
+  --danger: #c4312b;
+  --warning-bg: #fff5d6;
+  --warning-border: #e9c46a;
+  --error-bg: #fde8e7;
+  --info-bg: #e8f0fe;
+  --success: #1e7d45;
+  --c-docs: #2b5fb8;
+  --c-sheets: #1e7d45;
+  --c-slides: #c2541b;
+  --c-pdf: #b3261e;
+  --c-html: #7a3fb0;
+  --c-markdown: #3d4a5c;
+  --radius: 8px;
+  --radius-sm: 5px;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 4px 16px rgba(0, 0, 0, 0.06);
+  --shadow-lg: 0 10px 40px rgba(0, 0, 0, 0.18);
+  --font-ui: "Segoe UI", system-ui, -apple-system, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1b1b1a;
+    --surface: #242423;
+    --surface-2: #2c2c2a;
+    --surface-3: #363633;
+    --canvas: #151514;
+    --border: #3b3b38;
+    --border-strong: #55554f;
+    --text: #ececea;
+    --text-2: #b9b9b3;
+    --text-3: #9a9a93;
+    --accent: #5b9bff;
+    --accent-text: #0b1220;
+    --focus: #7cb0ff;
+    --danger: #ff6b63;
+    --warning-bg: #3a3118;
+    --warning-border: #7a6420;
+    --error-bg: #3d1e1c;
+    --info-bg: #1d2a42;
+    --success: #4cc27f;
+    --c-docs: #7aa7ff;
+    --c-sheets: #4cc27f;
+    --c-slides: #ff9a62;
+    --c-pdf: #ff7b72;
+    --c-html: #c39bff;
+    --c-markdown: #a9b7cc;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #1b1b1a;
+  --surface: #242423;
+  --surface-2: #2c2c2a;
+  --surface-3: #363633;
+  --canvas: #151514;
+  --border: #3b3b38;
+  --border-strong: #55554f;
+  --text: #ececea;
+  --text-2: #b9b9b3;
+  --text-3: #9a9a93;
+  --accent: #5b9bff;
+  --accent-text: #0b1220;
+  --focus: #7cb0ff;
+  --danger: #ff6b63;
+  --warning-bg: #3a3118;
+  --warning-border: #7a6420;
+  --error-bg: #3d1e1c;
+  --info-bg: #1d2a42;
+  --success: #4cc27f;
+  --c-docs: #7aa7ff;
+  --c-sheets: #4cc27f;
+  --c-slides: #ff9a62;
+  --c-pdf: #ff7b72;
+  --c-html: #c39bff;
+  --c-markdown: #a9b7cc;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 13.5px/1.45 var(--font-ui); -webkit-font-smoothing: antialiased; overflow: hidden; }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.tk-btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 1px solid var(--border-strong); background: var(--surface); border-radius: var(--radius-sm); cursor: pointer; white-space: nowrap; }
+.tk-btn:hover { background: var(--surface-2); }
+.tk-btn:disabled { opacity: .5; cursor: not-allowed; }
+.tk-btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.tk-btn-primary:hover { background: var(--accent); filter: brightness(1.08); }
+.tk-btn-danger { color: var(--danger); }
+.tk-btn-ghost { border-color: transparent; background: transparent; }
+
+.tk-tool { display: inline-grid; place-items: center; min-width: 30px; height: 30px; padding: 0 6px; border: 1px solid transparent; background: transparent; border-radius: var(--radius-sm); cursor: pointer; color: var(--text-2); }
+.tk-tool:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.tk-tool.is-active { background: var(--surface-3); color: var(--text); border-color: var(--border); }
+.tk-tool:disabled { opacity: .4; cursor: not-allowed; }
+
+.tk-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 5px 10px; background: var(--surface); border-bottom: 1px solid var(--border); min-height: 42px; }
+.tk-toolgroup { display: flex; align-items: center; gap: 2px; }
+.tk-sep { width: 1px; height: 22px; background: var(--border); margin: 0 6px; }
+.tk-select, .tk-input { height: 30px; border: 1px solid var(--border-strong); background: var(--surface); border-radius: var(--radius-sm); padding: 0 8px; min-width: 0; }
+.tk-select:focus, .tk-input:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
+.tk-input-sm { width: 64px; }
+
+.tk-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: grid; place-items: center; z-index: 1000; padding: 16px; }
+.tk-modal { background: var(--surface); border-radius: 10px; box-shadow: var(--shadow-lg); width: min(520px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; border: 1px solid var(--border); }
+.tk-modal.is-wide { width: min(980px, 100%); }
+.tk-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 6px; }
+.tk-modal-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.tk-modal-body { padding: 8px 16px 12px; overflow: auto; }
+.tk-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+
+.tk-field { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+.tk-field-label { font-weight: 600; font-size: 12.5px; color: var(--text-2); }
+.tk-field-hint { font-size: 12px; color: var(--text-3); }
+
+.tk-banner { display: flex; gap: 8px; align-items: flex-start; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--info-bg); font-size: 13px; }
+.tk-banner-warning { background: var(--warning-bg); border-color: var(--warning-border); }
+.tk-banner-error { background: var(--error-bg); }
+.tk-banner-text { flex: 1; }
+
+.tk-findbar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--surface-2); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.tk-findbar .tk-input { width: 220px; }
+.tk-findcount { color: var(--text-3); min-width: 70px; font-size: 12px; }
+
+/* Bố cục editor chung */
+.tk-editor { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.tk-editor-body { flex: 1; min-height: 0; display: flex; }
+.tk-sidepanel { width: 220px; border-right: 1px solid var(--border); background: var(--surface); overflow: auto; flex-shrink: 0; }
+.tk-sidepanel h3 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); margin: 12px 12px 6px; }
+.tk-canvas { flex: 1; overflow: auto; background: var(--canvas); position: relative; }
+.tk-empty { color: var(--text-3); padding: 12px; font-size: 12.5px; }
+.tk-kbd { font-family: var(--font-mono); font-size: 11.5px; padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); }

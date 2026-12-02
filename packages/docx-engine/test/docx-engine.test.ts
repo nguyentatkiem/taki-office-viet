@@ -1,0 +1,114 @@
+import JSZip from "jszip";
+import { describe, expect, it } from "vitest";
+import { docxToMarkdown, docxToText, exportDocx, htmlToMarkdown, importDocx, inspectDocx } from "../src/index";
+
+// PNG 2×1 hợp lệ.
+const PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAEElEQVR4nGP4z8DAwMDAAAAGAQH/Gm6R5wAAAABJRU5ErkJggg==";
+
+const SAMPLE = `
+<p class="title">Báo giá Phương Nam</p>
+<h1>Thông tin khách hàng</h1>
+<p>Kính gửi <strong>Công ty Minh An</strong>, chúng tôi trân trọng <em>gửi</em> <u>báo giá</u> như sau.</p>
+<p style="text-align: center"><span style="color: #ff0000; font-size: 16pt; font-family: Arial">Chữ đỏ căn giữa</span> <mark data-color="#ffff00">tô sáng</mark></p>
+<h2>Danh mục</h2>
+<ul><li><p>Mục một</p><ul><li><p>Mục con</p></li></ul></li><li><p>Mục hai</p></li></ul>
+<ol><li><p>Bước một</p></li><li><p>Bước hai</p></li></ol>
+<table><tbody>
+<tr><th><p>STT</p></th><th><p>Hàng hóa</p></th><th><p>Thành tiền</p></th></tr>
+<tr><td><p>1</p></td><td><p>Máy in Đà Nẵng</p></td><td><p>1.250.000 ₫</p></td></tr>
+<tr><td colspan="2"><p>Tổng cộng</p></td><td><p>1.250.000 ₫</p></td></tr>
+</tbody></table>
+<p><img src="data:image/png;base64,${PNG}" alt="Logo công ty" width="40"></p>
+<blockquote><p>Ghi chú trích dẫn</p></blockquote>
+<pre><code>dòng 1
+dòng 2</code></pre>
+<p>Xem <a href="https://example.com/a">liên kết</a>.</p>
+`;
+
+describe("exportDocx", () => {
+  it("tạo gói DOCX hợp lệ, khổ A4", async () => {
+    const bytes = await exportDocx(SAMPLE, { title: "Báo giá" });
+    expect(bytes[0]).toBe(0x50);
+    const zip = await JSZip.loadAsync(bytes);
+    const doc = await zip.file("word/document.xml")!.async("string");
+    expect(doc).toContain('w:w="11906"');
+    expect(doc).toContain('w:h="16838"');
+    expect(doc).toContain("Máy in Đà Nẵng");
+    expect(doc).toContain("w:gridSpan");
+    expect(Object.keys(zip.files).some((n) => n.startsWith("word/media/"))).toBe(true);
+    expect(zip.file("word/numbering.xml")).toBeTruthy();
+  });
+
+  it("khổ ngang và lề tùy chỉnh", async () => {
+    const bytes = await exportDocx("<p>x</p>", { landscape: true, margins: { top: 567, right: 567, bottom: 567, left: 567 } });
+    const doc = await (await JSZip.loadAsync(bytes)).file("word/document.xml")!.async("string");
+    expect(doc).toMatch(/w:orient="landscape"/);
+    expect(doc).toContain('w:left="567"');
+    const info = await inspectDocx(bytes);
+    expect(info.page?.landscape).toBe(true);
+    expect(info.page?.margins?.left).toBe(567);
+  });
+
+  it("HTML rỗng vẫn ra tài liệu hợp lệ", async () => {
+    const r = await importDocx(await exportDocx(""));
+    expect(r.html).toBeDefined();
+  });
+});
+
+describe("vòng lưu import → export → import", () => {
+  it("giữ chữ Việt, đề mục, đậm, bảng, danh sách, ảnh", async () => {
+    const first = await importDocx(await exportDocx(SAMPLE));
+    const second = await importDocx(await exportDocx(first.html));
+    for (const r of [first, second]) {
+      const h = r.html;
+      expect(h).toContain('<p class="title">Báo giá Phương Nam</p>');
+      expect(h).toContain("<h1>Thông tin khách hàng</h1>");
+      expect(h).toContain("<h2>Danh mục</h2>");
+      expect(h).toContain("<strong>Công ty Minh An</strong>");
+      expect(h).toContain("<em>gửi</em>");
+      expect(h).toMatch(/<table>[\s\S]*Máy in Đà Nẵng[\s\S]*<\/table>/);
+      expect(h).toMatch(/<thead><tr><th><p>STT<\/p><\/th>/);
+      expect(h).toMatch(/<td><p>Máy in Đà Nẵng<\/p><\/td>/);
+      expect(h).toMatch(/<ul><li>Mục một<ul><li>Mục con<\/li><\/ul><\/li><li>Mục hai<\/li><\/ul>/);
+      expect(h).toMatch(/<ol><li>Bước một<\/li><li>Bước hai<\/li><\/ol>/);
+      expect(h).toMatch(/<img [^>]*src="data:image\/png;base64,/);
+      expect(h).toContain('alt="Logo công ty"');
+      expect(h).toContain('<a href="https://example.com/a">liên kết</a>');
+      expect(h).toMatch(/<pre>dòng 1\ndòng 2<\/pre>/);
+      expect(r.warnings).toEqual([]);
+    }
+  });
+
+  it("docxToText và docxToMarkdown", async () => {
+    const bytes = await exportDocx(SAMPLE);
+    expect(await docxToText(bytes)).toContain("Máy in Đà Nẵng");
+    const md = await docxToMarkdown(bytes);
+    expect(md).toContain("# Thông tin khách hàng");
+    expect(md).toContain("**Công ty Minh An**");
+    expect(md).toContain("| STT | Hàng hóa | Thành tiền |\n| --- | --- | --- |\n| 1 | Máy in Đà Nẵng | 1.250.000 ₫ |");
+    expect(md).toContain("```\ndòng 1\ndòng 2\n```");
+    expect(md).toContain("- Mục một\n  - Mục con");
+    expect(md).toContain("1. Bước một\n2. Bước hai");
+  });
+});
+
+describe("cảnh báo năng lực", () => {
+  it("phát hiện header/footer, track changes, comments, nhiều section", async () => {
+    const zip = await JSZip.loadAsync(await exportDocx("<p>a</p>"));
+    let doc = await zip.file("word/document.xml")!.async("string");
+    doc = doc.replace("<w:body>", '<w:body><w:p><w:pPr><w:sectPr/></w:pPr><w:ins w:id="1" w:author="A"><w:r><w:t>x</w:t></w:r></w:ins></w:p>');
+    zip.file("word/document.xml", doc);
+    zip.file("word/header1.xml", "<w:hdr/>");
+    zip.file("word/comments.xml", "<w:comments><w:comment w:id=\"0\"/></w:comments>");
+    const info = await inspectDocx(await zip.generateAsync({ type: "uint8array" }));
+    expect(info.warnings).toEqual(expect.arrayContaining(["headerFooter", "trackChanges", "comments", "sections"]));
+  });
+});
+
+describe("htmlToMarkdown", () => {
+  it("chuyển cơ bản và thoát ký tự", () => {
+    expect(htmlToMarkdown("<h2>A</h2><p>x *y* <code>z</code></p>")).toBe("## A\n\nx \\*y\\* `z`\n");
+    expect(htmlToMarkdown('<ul data-type="taskList"><li data-checked="true"><label><input type="checkbox"></label><div><p>Xong</p></div></li></ul>')).toBe("- [x] Xong\n");
+  });
+});

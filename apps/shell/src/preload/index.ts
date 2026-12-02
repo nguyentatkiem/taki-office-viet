@@ -1,0 +1,63 @@
+import { contextBridge, ipcRenderer, webUtils } from "electron";
+import { IPC, type ShellEvent, type TakiBridge } from "../shared/api";
+
+const inv = <T>(ch: string, ...args: unknown[]) => ipcRenderer.invoke(ch, ...args) as Promise<T>;
+
+const bridge: TakiBridge = {
+  info: () => inv(IPC.info),
+  pickFiles: () => inv(IPC.pickFiles),
+  classify: (paths) => inv(IPC.classify, paths),
+  openPaths: (paths) => inv(IPC.openPaths, paths),
+  pathForFile: (file) => webUtils.getPathForFile(file),
+  reload: (docId) => inv(IPC.reload, docId),
+  save: (req) => inv(IPC.save, req),
+  exportDoc: (req) => inv(IPC.exportDoc, req),
+  print: (html) => inv(IPC.print, html),
+  closeDoc: (docId) => inv(IPC.closeDoc, docId),
+  registerUntitled: (format, name) => inv(IPC.registerUntitled, format, name),
+  recent: {
+    list: () => inv(IPC.recentList),
+    pin: (p, pinned) => inv(IPC.recentPin, p, pinned),
+    remove: (p) => inv(IPC.recentRemove, p),
+    locate: (p) => inv(IPC.recentLocate, p),
+  },
+  settings: {
+    get: () => inv(IPC.settingsGet),
+    set: (patch) => inv(IPC.settingsSet, patch),
+    reset: () => inv(IPC.settingsReset),
+    chooseOutputFolder: () => inv(IPC.settingsOutputFolder),
+  },
+  recovery: {
+    write: (meta, bytes) => inv(IPC.recoveryWrite, meta, bytes),
+    list: () => inv(IPC.recoveryList),
+    read: (docId) => inv(IPC.recoveryRead, docId),
+    discard: (docId) => inv(IPC.recoveryDiscard, docId),
+  },
+  session: {
+    save: (tabs) => inv(IPC.sessionSave, tabs),
+    load: () => inv(IPC.sessionLoad),
+  },
+  templates: {
+    list: () => inv(IPC.templatesList),
+    read: (id) => inv(IPC.templatesRead, id),
+  },
+  integrations: {
+    status: () => inv(IPC.integrationsStatus),
+    launch: () => inv(IPC.integrationsLaunch),
+    register: (id) => inv(IPC.integrationsRegister, id),
+  },
+  shell: {
+    showInFolder: (p) => inv(IPC.showInFolder, p),
+    openExternalFile: (p) => inv(IPC.openExternalFile, p),
+  },
+  setDirtyCount: (n) => ipcRenderer.send(IPC.dirtyCount, n),
+  setTitle: (title) => ipcRenderer.send(IPC.setTitle, title),
+  confirmQuit: () => ipcRenderer.send(IPC.confirmQuit),
+  on: (listener) => {
+    const h = (_e: unknown, ev: ShellEvent) => listener(ev);
+    ipcRenderer.on(IPC.event, h);
+    return () => ipcRenderer.removeListener(IPC.event, h);
+  },
+};
+
+contextBridge.exposeInMainWorld("taki", bridge);

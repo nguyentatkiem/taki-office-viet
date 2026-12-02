@@ -1,0 +1,105 @@
+.pf-root { position: relative; }
+.pf-ltool { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px; border: 1px solid transparent; background: transparent; border-radius: var(--radius-sm); cursor: pointer; color: var(--text-2); font-size: 12.5px; white-space: nowrap; }
+.pf-ltool:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.pf-ltool.is-active { background: color-mix(in srgb, var(--c-pdf) 13%, transparent); color: var(--c-pdf); border-color: color-mix(in srgb, var(--c-pdf) 35%, transparent); }
+.pf-ltool:disabled { opacity: .42; cursor: not-allowed; }
+.pf-split-btn { position: relative; display: inline-flex; align-items: center; }
+.pf-caret { height: 30px; width: 18px; border: 0; background: transparent; cursor: pointer; color: var(--text-3); border-radius: var(--radius-sm); }
+.pf-caret:hover:not(:disabled) { background: var(--surface-2); }
+.pf-menu { position: absolute; top: 34px; left: 0; z-index: 50; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg); padding: 6px; min-width: 180px; display: flex; flex-direction: column; gap: 2px; }
+.pf-menu > button { text-align: left; border: 0; background: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; }
+.pf-menu > button:hover, .pf-menu > button[aria-checked="true"] { background: var(--surface-2); }
+.pf-menu > button[aria-checked="true"]::after { content: " ✓"; color: var(--accent); }
+.pf-swatches { display: flex; gap: 6px; padding: 6px 8px 2px; border-top: 1px solid var(--border); margin-top: 4px; }
+.pf-swatch { width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0,0,0,.2); }
+.pf-swatch.is-on { border-color: var(--text); }
+
+.pf-body { display: flex; }
+.pf-rail { width: 44px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 8px; }
+.pf-rail-btn { width: 34px; height: 34px; border: 1px solid transparent; border-radius: var(--radius-sm); background: none; color: var(--text-2); cursor: pointer; display: grid; place-items: center; }
+.pf-rail-btn:hover { background: var(--surface-2); }
+.pf-rail-btn.is-on { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.pf-panel { width: 196px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+.pf-panel-head { display: flex; align-items: center; justify-content: space-between; height: 38px; padding: 0 4px 0 12px; font-weight: 600; font-size: 12.5px; border-bottom: 1px solid var(--border); }
+.pf-panel-body { flex: 1; overflow: auto; padding: 10px 8px; }
+.pf-thumb { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; border: 0; background: none; padding: 6px 0; cursor: pointer; color: var(--text-2); }
+.pf-thumbbox { background: #fff; box-shadow: 0 0 0 1px var(--border); position: relative; overflow: hidden; }
+.pf-thumbbox canvas { display: block; }
+.pf-thumb.is-current .pf-thumbbox { box-shadow: 0 0 0 2px var(--accent); }
+.pf-thumb-no { font-size: 11.5px; padding: 0 7px; border-radius: 8px; }
+.pf-thumb.is-current .pf-thumb-no { background: var(--accent); color: var(--accent-text); }
+.pf-outline { list-style: none; margin: 0; padding: 0; }
+.pf-outline button { width: 100%; text-align: left; border: 0; background: none; padding: 4px 6px; border-radius: 4px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+.pf-outline button:hover { background: var(--surface-2); color: var(--text); }
+.pf-annots { list-style: none; margin: 0; padding: 0; }
+.pf-annots li { display: flex; align-items: flex-start; gap: 2px; border-bottom: 1px solid var(--border); }
+.pf-annot-go { flex: 1; text-align: left; border: 0; background: none; padding: 6px 4px; cursor: pointer; font-size: 12.5px; color: var(--text); }
+.pf-annot-text { display: block; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
+
+.pf-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pf-viewhead { display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 10px; background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.pf-ico { color: var(--c-pdf); }
+.pf-fname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.pf-spacer { flex: 1; }
+.pf-muted { color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
+.pf-pageinput { width: 46px; text-align: center; }
+.pf-zoomsel { width: 128px; }
+.pf-scroll { flex: 1; overflow: auto; background: var(--canvas); padding: 20px 28px 40px; display: flex; flex-direction: column; align-items: center; gap: 16px; outline: none; }
+.pf-scroll.is-pan, .pf-scroll.is-pan .pf-page { cursor: grab; }
+.pf-scroll.is-pan .textLayer span { cursor: grab; }
+.pf-scroll.is-busy { cursor: progress; }
+.pf-loading { padding: 40px; color: var(--text-3); text-align: center; }
+
+.pf-page { position: relative; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.15), 0 6px 20px rgba(0,0,0,.08); flex-shrink: 0; }
+.pf-page.is-current { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent), 0 6px 20px rgba(0,0,0,.1); }
+.pf-canvas { position: absolute; inset: 0; display: block; }
+.pf-pageno { position: absolute; bottom: -18px; left: 50%; transform: translateX(-50%); font-size: 11px; color: var(--text-3); }
+.pf-notext { position: absolute; left: 8px; right: 8px; top: 8px; z-index: 3; background: var(--warning-bg); border: 1px solid var(--warning-border); color: var(--text); border-radius: 6px; padding: 6px 10px; font-size: 12px; pointer-events: none; }
+.pf-page-error { position: absolute; inset: 0; display: grid; place-items: center; color: var(--danger); padding: 20px; text-align: center; }
+.pf-overlay { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.pf-overlay.is-active { pointer-events: auto; touch-action: none; }
+.pf-tool-note .pf-overlay.is-active { cursor: copy; }
+.pf-tool-rect .pf-overlay.is-active, .pf-tool-ink .pf-overlay.is-active { cursor: crosshair; }
+.pf-tool-eraser .pf-overlay.is-active { cursor: not-allowed; }
+.pf-drag { position: absolute; border: 2px solid; pointer-events: none; }
+.pf-ink { position: absolute; inset: 0; pointer-events: none; }
+.pf-notepop { position: absolute; z-index: 10; width: 240px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg); padding: 8px; }
+.pf-notepop textarea { width: 100%; min-height: 80px; resize: vertical; border: 1px solid var(--border-strong); border-radius: 4px; padding: 6px; background: var(--surface); }
+.pf-notepop-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+
+/* Lớp chữ pdf.js (tối thiểu, theo pdf_viewer.css) */
+.textLayer { position: absolute; text-align: initial; inset: 0; overflow: clip; opacity: 1; line-height: 1; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; caret-color: CanvasText; z-index: 2; }
+.textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+.textLayer span.markedContent { top: 0; height: 0; }
+.textLayer ::selection { background: rgba(0, 90, 255, 0.28); }
+.textLayer br::selection { background: transparent; }
+.textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.textLayer.selecting .endOfContent { top: 0; }
+.textLayer span.pf-hit { background: rgba(255, 196, 0, 0.38); border-radius: 2px; }
+.textLayer span.pf-hit-cur { background: rgba(255, 120, 0, 0.55); outline: 2px solid rgba(255, 120, 0, 0.8); }
+.pf-tool-highlight .textLayer ::selection { background: rgba(255, 220, 0, 0.45); }
+
+/* UI-13 Tổ chức trang */
+.pf-org { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--canvas); }
+.pf-org-head { padding: 16px 24px 8px; background: var(--surface); }
+.pf-org-head h2 { margin: 0; font-size: 18px; }
+.pf-org-head p { margin: 4px 0 0; color: var(--text-3); }
+.pf-org-tools { border-top: 0; }
+.pf-org-strip { display: flex; align-items: center; gap: 10px; padding: 10px 24px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.pf-org-strip .pf-muted { font-size: 12.5px; }
+.pf-org-grid { flex: 1; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 22px; padding: 22px 24px; align-content: start; }
+.pf-card { position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 10px 8px; border: 2px solid transparent; border-radius: 10px; cursor: pointer; background: transparent; outline: none; }
+.pf-card:hover { background: color-mix(in srgb, var(--surface) 60%, transparent); }
+.pf-card:focus-visible { box-shadow: 0 0 0 2px var(--focus); }
+.pf-card.is-sel { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.pf-card.is-dragging { opacity: .4; }
+.pf-card.is-drop::before { content: ""; position: absolute; left: -13px; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
+.pf-card-thumb { display: grid; place-items: center; min-height: 160px; }
+.pf-card-thumb .pf-thumbbox { box-shadow: 0 1px 3px rgba(0,0,0,.18), 0 4px 14px rgba(0,0,0,.08); }
+.pf-card-check { position: absolute; top: 8px; right: 8px; width: 20px; height: 20px; border-radius: 4px; border: 1.5px solid var(--border-strong); background: var(--surface); display: grid; place-items: center; font-size: 13px; color: var(--accent-text); z-index: 2; }
+.pf-card.is-sel .pf-card-check { background: var(--accent); border-color: var(--accent); }
+.pf-card-no { font-size: 12.5px; color: var(--text-2); }
+.pf-card.is-sel .pf-card-no { color: var(--accent); font-weight: 600; }
+.pf-dropend { width: 3px; background: var(--accent); border-radius: 2px; }
+.pf-org-hint { margin: 0; padding: 8px 24px; font-size: 12px; color: var(--text-3); background: var(--surface); border-top: 1px solid var(--border); }
+@media (max-width: 1100px) { .pf-ltool span { display: none; } }

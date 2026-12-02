@@ -1,0 +1,307 @@
+import { Extension, Mark, Node, mergeAttributes, type Editor } from "@tiptap/react";
+import Image from "@tiptap/extension-image";
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import type { Node as PMNode } from "@tiptap/pm/model";
+import { foldForSearch, removeDiacritics } from "@taki/vn-tools";
+
+declare module "@tiptap/core" {
+  interface Commands<ReturnType> {
+    fontSize: {
+      setFontSize: (size: string) => ReturnType;
+      unsetFontSize: () => ReturnType;
+    };
+    indent: {
+      indent: () => ReturnType;
+      outdent: () => ReturnType;
+    };
+    pageBreak: {
+      setPageBreak: () => ReturnType;
+    };
+    docLink: {
+      setDocLink: (href: string) => ReturnType;
+      unsetDocLink: () => ReturnType;
+    };
+  }
+}
+
+/** Cỡ chữ (pt) gắn vào mark textStyle. */
+export const FontSize = Extension.create({
+  name: "fontSize",
+  addGlobalAttributes() {
+    return [
+      {
+        types: ["textStyle"],
+        attributes: {
+          fontSize: {
+            default: null,
+            parseHTML: (el) => (el as HTMLElement).style.fontSize || null,
+            renderHTML: (attrs) => (attrs.fontSize ? { style: `font-size: ${attrs.fontSize}` } : {}),
+          },
+        },
+      },
+    ];
+  },
+  addCommands() {
+    return {
+      setFontSize:
+        (size) =>
+        ({ chain }) =>
+          chain().setMark("textStyle", { fontSize: size }).run(),
+      unsetFontSize:
+        () =>
+        ({ chain }) =>
+          chain().setMark("textStyle", { fontSize: null }).removeEmptyTextStyle().run(),
+    };
+  },
+});
+
+export const INDENT_PX = 48; // = 720 twips ≈ 1,27 cm
+
+/** Thụt lề đoạn (margin-left), trong danh sách thì hạ/nâng cấp mục. */
+export const Indent = Extension.create({
+  name: "indent",
+  addGlobalAttributes() {
+    return [
+      {
+        types: ["paragraph", "heading"],
+        attributes: {
+          indent: {
+            default: 0,
+            parseHTML: (el) => {
+              const px = Number.parseFloat((el as HTMLElement).style.marginLeft || "0");
+              return Number.isFinite(px) && px > 0 ? Math.min(10, Math.round(px / INDENT_PX)) : 0;
+            },
+            renderHTML: (attrs) => (attrs.indent ? { style: `margin-left: ${attrs.indent * INDENT_PX}px` } : {}),
+          },
+        },
+      },
+    ];
+  },
+  addCommands() {
+    const shift =
+      (delta: number) =>
+      ({ editor, tr, state, dispatch }: { editor: Editor; tr: import("@tiptap/pm/state").Transaction; state: import("@tiptap/pm/state").EditorState; dispatch?: (tr: import("@tiptap/pm/state").Transaction) => void }) => {
+        if (editor.isActive("listItem")) {
+          return delta > 0 ? editor.commands.sinkListItem("listItem") : editor.commands.liftListItem("listItem");
+        }
+        const { from, to } = state.selection;
+        let changed = false;
+        state.doc.nodesBetween(from, to, (node, pos) => {
+          if (node.type.name === "paragraph" || node.type.name === "heading") {
+            const next = Math.max(0, Math.min(10, (node.attrs.indent ?? 0) + delta));
+            if (next !== node.attrs.indent) {
+              tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent: next });
+              changed = true;
+            }
+            return false;
+          }
+          return true;
+        });
+        if (changed && dispatch) dispatch(tr);
+        return changed;
+      };
+    return {
+      indent: () => (props) => shift(1)(props as never),
+      outdent: () => (props) => shift(-1)(props as never),
+    };
+  },
+  addKeyboardShortcuts() {
+    return {
+      Tab: () => (this.editor.isActive("listItem") ? this.editor.commands.sinkListItem("listItem") : false),
+      "Shift-Tab": () => (this.editor.isActive("listItem") ? this.editor.commands.liftListItem("listItem") : false),
+    };
+  },
+});
+
+/** Style đoạn đặc biệt (Tiêu đề/Tiêu đề phụ) — giữ qua vòng lưu DOCX bằng class title/subtitle. */
+export const ParagraphStyle = Extension.create({
+  name: "paragraphStyle",
+  addGlobalAttributes() {
+    return [
+      {
+        types: ["paragraph"],
+        attributes: {
+          dataStyle: {
+            default: null,
+            parseHTML: (el) => {
+              const e = el as HTMLElement;
+              const ds = e.getAttribute("data-style");
+              if (ds === "Title" || ds === "Subtitle") return ds;
+              if (e.classList.contains("title")) return "Title";
+              if (e.classList.contains("subtitle")) return "Subtitle";
+              return null;
+            },
+            renderHTML: (attrs) => (attrs.dataStyle ? { "data-style": attrs.dataStyle, class: String(attrs.dataStyle).toLowerCase() } : {}),
+          },
+        },
+      },
+    ];
+  },
+});
+
+/** Ngắt trang. */
+export const PageBreak = Node.create({
+  name: "pageBreak",
+  group: "block",
+  atom: true,
+  selectable: true,
+  parseHTML() {
+    return [{ tag: "div[data-page-break]" }];
+  },
+  renderHTML() {
+    return ["div", { "data-page-break": "", class: "dx-pagebreak", style: "page-break-after: always" }];
+  },
+  addCommands() {
+    return {
+      setPageBreak:
+        () =>
+        ({ chain }) =>
+          chain().insertContent({ type: this.name }).createParagraphNear().run(),
+    };
+  },
+  addKeyboardShortcuts() {
+    return { "Mod-Enter": () => this.editor.commands.setPageBreak() };
+  },
+});
+
+/** Liên kết tối giản (không mở trình duyệt khi bấm trong trình soạn). */
+export const DocLink = Mark.create({
+  name: "link",
+  inclusive: false,
+  priority: 1000,
+  addAttributes() {
+    return { href: { default: null } };
+  },
+  parseHTML() {
+    return [
+      {
+        tag: "a[href]",
+        getAttrs: (el) => {
+          const href = (el as HTMLElement).getAttribute("href") ?? "";
+          return /^(https?:|mailto:|#)/i.test(href) ? { href } : false;
+        },
+      },
+    ];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["a", mergeAttributes(HTMLAttributes, { rel: "noopener noreferrer" }), 0];
+  },
+  addCommands() {
+    return {
+      setDocLink:
+        (href) =>
+        ({ chain }) =>
+          chain().setMark(this.name, { href }).run(),
+      unsetDocLink:
+        () =>
+        ({ chain }) =>
+          chain().unsetMark(this.name, { extendEmptyMarkRange: true }).run(),
+    };
+  },
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        props: {
+          handleDOMEvents: {
+            click: (_view, e) => {
+              if ((e.target as HTMLElement).closest("a")) e.preventDefault();
+              return false;
+            },
+          },
+        },
+      }),
+    ];
+  },
+});
+
+/** Ảnh nội tuyến có width/height và alt. */
+export const DocImage = Image.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      width: { default: null, parseHTML: (el) => (el as HTMLElement).getAttribute("width"), renderHTML: (a) => (a.width ? { width: a.width } : {}) },
+      height: { default: null, parseHTML: (el) => (el as HTMLElement).getAttribute("height"), renderHTML: (a) => (a.height ? { height: a.height } : {}) },
+    };
+  },
+}).configure({ inline: true, allowBase64: true });
+
+/* ---------------- Tìm kiếm ---------------- */
+
+export interface Match {
+  from: number;
+  to: number;
+}
+
+export const findKey = new PluginKey<{ matches: Match[]; current: number }>("dxFind");
+
+/**
+ * Tìm trong tài liệu, không phân biệt hoa thường. Truy vấn không dấu khớp cả có dấu;
+ * truy vấn có dấu chỉ khớp đúng dấu (VN-01). Trả về vị trí ProseMirror.
+ */
+export function findInDoc(doc: PMNode, query: string): Match[] {
+  const q = query.normalize("NFC");
+  if (!q.trim()) return [];
+  const qLower = q.toLowerCase();
+  const exactMarks = foldForSearch(q) !== qLower;
+  const foldChar = (c: string) => (exactMarks ? c.normalize("NFC").toLowerCase() : removeDiacritics(c.normalize("NFC")).toLowerCase());
+  const needle = exactMarks ? qLower : foldForSearch(q);
+  const out: Match[] = [];
+  doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true;
+    // Ghép text của khối với bảng ánh xạ ký tự → vị trí PM.
+    let folded = "";
+    const map: number[] = [];
+    node.forEach((child, offset) => {
+      if (!child.isText) return;
+      const text = child.text ?? "";
+      for (let i = 0; i < text.length; i++) {
+        const f = foldChar(text[i]);
+        for (let k = 0; k < f.length; k++) {
+          folded += f[k];
+          map.push(pos + 1 + offset + i);
+        }
+      }
+    });
+    let i = folded.indexOf(needle);
+    while (i >= 0 && needle.length) {
+      out.push({ from: map[i], to: map[i + needle.length - 1] + 1 });
+      i = folded.indexOf(needle, i + needle.length);
+    }
+    return false;
+  });
+  return out;
+}
+
+export const FindHighlight = Extension.create({
+  name: "dxFind",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: findKey,
+        state: {
+          init: () => ({ matches: [] as Match[], current: -1 }),
+          apply: (tr, value) => {
+            const meta = tr.getMeta(findKey) as { matches: Match[]; current: number } | undefined;
+            if (meta) return meta;
+            if (!tr.docChanged) return value;
+            return {
+              matches: value.matches.map((m) => ({ from: tr.mapping.map(m.from), to: tr.mapping.map(m.to) })).filter((m) => m.to > m.from),
+              current: value.current,
+            };
+          },
+        },
+        props: {
+          decorations(state) {
+            const s = findKey.getState(state);
+            if (!s || !s.matches.length) return null;
+            return DecorationSet.create(
+              state.doc,
+              s.matches.map((m, i) => Decoration.inline(m.from, m.to, { class: i === s.current ? "dx-find-hit is-current" : "dx-find-hit" })),
+            );
+          },
+        },
+      }),
+    ];
+  },
+});

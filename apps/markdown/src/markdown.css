@@ -1,0 +1,18 @@
+.mx-body { display: flex; }
+.mx-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); }
+.mx-pane:last-child { border-right: 0; }
+.mx-pane[hidden] { display: none; }
+.mx-pane .hx-source { flex: 1; }
+.mx-pane-preview { background: var(--canvas); }
+.mx-frame { flex: 1; border: 0; width: 100%; background: #fff; }
+.mx-outline { width: 230px; display: flex; flex-direction: column; }
+.mx-outline-head { display: flex; align-items: center; justify-content: space-between; height: 34px; padding: 0 4px 0 12px; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 12.5px; background: var(--surface-2); }
+.mx-outline-rail { width: 40px; border-right: 1px solid var(--border); background: var(--surface); display: flex; justify-content: center; padding-top: 4px; }
+.mx-tree { list-style: none; margin: 0; padding: 0 0 0 10px; }
+.mx-outline > [role="tree"] > .mx-tree { padding: 6px 4px; }
+.mx-tree-row { display: flex; align-items: center; gap: 2px; }
+.mx-twisty { width: 18px; height: 22px; border: 0; background: none; color: var(--text-3); cursor: pointer; padding: 0; flex-shrink: 0; font-size: 11px; }
+.mx-tree-link { flex: 1; text-align: left; border: 0; background: none; cursor: pointer; padding: 3px 6px; border-radius: 4px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
+.mx-tree-link:hover { background: var(--surface-2); color: var(--text); }
+.mx-lv1 .mx-tree-link { font-weight: 600; color: var(--text); }
+.mx-hsel { width: 112px; }

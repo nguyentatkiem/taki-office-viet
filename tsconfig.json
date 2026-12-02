@@ -1,0 +1,39 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "strict": true,
+    "noImplicitOverride": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@taki/core": ["packages/core/src/index.ts"],
+      "@taki/i18n": ["packages/i18n/src/index.ts"],
+      "@taki/vn-tools": ["packages/vn-tools/src/index.ts"],
+      "@taki/zip-gate": ["packages/zip-gate/src/index.ts"],
+      "@taki/docx-engine": ["packages/docx-engine/src/index.ts"],
+      "@taki/xlsx-gateway": ["packages/xlsx-gateway/src/index.ts"],
+      "@taki/pptx-engine": ["packages/pptx-engine/src/index.ts"],
+      "@taki/pdf-ops": ["packages/pdf-ops/src/index.ts"],
+      "@taki/markup": ["packages/markup/src/index.ts"],
+      "@taki/agent-core": ["packages/agent-core/src/index.ts"],
+      "@taki/ui": ["packages/ui/src/index.ts"],
+      "@taki/app-docs": ["apps/docs/src/index.ts"],
+      "@taki/app-sheets": ["apps/sheets/src/index.ts"],
+      "@taki/app-slides": ["apps/slides/src/index.ts"],
+      "@taki/app-pdf": ["apps/pdf/src/index.ts"],
+      "@taki/app-html": ["apps/html/src/index.ts"],
+      "@taki/app-markdown": ["apps/markdown/src/index.ts"],
+      "@shell/*": ["apps/shell/src/*"]
+    }
+  },
+  "include": ["apps/*/src", "packages/*/src", "packages/*/test", "tests", "scripts/*.ts", "aliases.ts"]
+}

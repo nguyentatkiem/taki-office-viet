@@ -1,0 +1,614 @@
+import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  ExternalHyperlink,
+  HeadingLevel,
+  ImageRun,
+  LevelFormat,
+  PageBreak,
+  Packer,
+  PageOrientation,
+  Paragraph,
+  ShadingType,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+  type IParagraphOptions,
+  type ParagraphChild,
+} from "docx";
+import { parse, NodeType, type HTMLElement, type Node } from "node-html-parser";
+import { base64ToBytes, bytesToBase64, imageSize } from "./bytes";
+
+/** Kích thước trang (twips). 1 inch = 1440 twips, 1 cm ≈ 567 twips. */
+export const PAGE_SIZES = {
+  A4: { width: 11906, height: 16838 },
+  Letter: { width: 12240, height: 15840 },
+} as const;
+
+export interface PageMargins {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface PageSetup {
+  pageSize?: keyof typeof PAGE_SIZES;
+  /** Lề theo twips. Mặc định: trên/dưới 2 cm, trái 3 cm, phải 2 cm (thông lệ văn bản Việt Nam). */
+  margins?: PageMargins;
+  landscape?: boolean;
+}
+
+export interface ExportOptions extends PageSetup {
+  title?: string;
+  /** Phông mặc định. */
+  font?: string;
+  /** Cỡ chữ mặc định (pt). */
+  fontSizePt?: number;
+}
+
+export const DEFAULT_MARGINS: PageMargins = { top: 1134, right: 1134, bottom: 1134, left: 1701 };
+export const DEFAULT_FONT = "Times New Roman";
+export const DEFAULT_FONT_PT = 13;
+
+interface RunStyle {
+  bold?: boolean;
+  italics?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  color?: string;
+  shading?: string;
+  font?: string;
+  size?: number;
+  superScript?: boolean;
+  subScript?: boolean;
+  link?: string;
+  code?: boolean;
+}
+
+interface Ctx {
+  listDepth: number;
+  listRef: string | null;
+  listInstance: number;
+  blockquote: number;
+  contentWidthPx: number;
+}
+
+let instanceCounter = 0;
+
+const BLOCK_TAGS = new Set([
+  "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table", "blockquote", "pre", "hr", "div", "section", "article", "header", "footer", "main", "figure", "figcaption", "body", "html", "thead", "tbody", "tfoot", "tr",
+]);
+
+function isElement(n: Node): n is HTMLElement {
+  return n.nodeType === NodeType.ELEMENT_NODE;
+}
+
+function tagOf(n: Node): string {
+  return isElement(n) ? (n.rawTagName || "").toLowerCase() : "";
+}
+
+function parseStyle(el: HTMLElement): Record<string, string> {
+  const out: Record<string, string> = {};
+  const s = el.getAttribute("style");
+  if (!s) return out;
+  for (const part of s.split(";")) {
+    const i = part.indexOf(":");
+    if (i < 0) continue;
+    out[part.slice(0, i).trim().toLowerCase()] = part.slice(i + 1).trim();
+  }
+  return out;
+}
+
+const NAMED_COLORS: Record<string, string> = {
+  black: "000000", white: "FFFFFF", red: "FF0000", green: "008000", blue: "0000FF", yellow: "FFFF00", orange: "FFA500",
+  purple: "800080", gray: "808080", grey: "808080", navy: "000080", teal: "008080", maroon: "800000", silver: "C0C0C0",
+};
+
+/** Chuẩn hóa màu CSS → hex 6 ký tự (không có #). */
+export function cssColorToHex(v: string | undefined): string | undefined {
+  if (!v) return undefined;
+  const s = v.trim().toLowerCase().replace(/\s*!important$/, "");
+  if (s === "transparent" || s === "inherit" || s === "initial" || s === "") return undefined;
+  if (NAMED_COLORS[s]) return NAMED_COLORS[s];
+  let m = /^#([0-9a-f]{3})$/.exec(s);
+  if (m) return m[1].split("").map((c) => c + c).join("").toUpperCase();
+  m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/.exec(s);
+  if (m) return m[1].toUpperCase();
+  m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/.exec(s);
+  if (m) {
+    if (m[4] !== undefined && Number(m[4]) === 0) return undefined;
+    return [m[1], m[2], m[3]].map((x) => Math.min(255, Number(x)).toString(16).padStart(2, "0")).join("").toUpperCase();
+  }
+  return undefined;
+}
+
+/** font-size CSS → half-points cho docx. */
+export function cssSizeToHalfPoints(v: string | undefined): number | undefined {
+  if (!v) return undefined;
+  const m = /^([\d.]+)\s*(pt|px|em|rem)?$/.exec(v.trim().toLowerCase());
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  const unit = m[2] ?? "px";
+  const pt = unit === "pt" ? n : unit === "px" ? n * 0.75 : n * DEFAULT_FONT_PT;
+  return Math.round(pt * 2);
+}
+
+function cssLengthToTwips(v: string | undefined): number | undefined {
+  if (!v) return undefined;
+  const m = /^(-?[\d.]+)\s*(px|pt|cm|mm|in|em)?$/.exec(v.trim().toLowerCase());
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  switch (m[2] ?? "px") {
+    case "pt": return Math.round(n * 20);
+    case "cm": return Math.round(n * 567);
+    case "mm": return Math.round(n * 56.7);
+    case "in": return Math.round(n * 1440);
+    case "em": return Math.round(n * DEFAULT_FONT_PT * 20);
+    default: return Math.round(n * 15);
+  }
+}
+
+function firstFont(v: string | undefined): string | undefined {
+  if (!v) return undefined;
+  const f = v.split(",")[0]?.trim().replace(/^["']|["']$/g, "");
+  return f || undefined;
+}
+
+function styleFromElement(el: HTMLElement, base: RunStyle): RunStyle {
+  const tag = tagOf(el);
+  const st = parseStyle(el);
+  const s: RunStyle = { ...base };
+  if (tag === "strong" || tag === "b") s.bold = true;
+  if (tag === "em" || tag === "i") s.italics = true;
+  if (tag === "u" || tag === "ins") s.underline = true;
+  if (tag === "s" || tag === "strike" || tag === "del") s.strike = true;
+  if (tag === "sup") s.superScript = true;
+  if (tag === "sub") s.subScript = true;
+  if (tag === "code" || tag === "kbd" || tag === "samp") {
+    s.code = true;
+    s.font = "Courier New";
+  }
+  if (tag === "mark") {
+    s.shading = cssColorToHex(el.getAttribute("data-color") ?? st["background-color"] ?? st["background"]) ?? "FFFF00";
+  }
+  if (tag === "a") {
+    const href = el.getAttribute("href");
+    if (href && /^(https?:|mailto:)/i.test(href)) s.link = href;
+  }
+  const fw = st["font-weight"];
+  if (fw === "bold" || (fw && Number(fw) >= 600)) s.bold = true;
+  if (fw === "normal" || (fw && Number(fw) > 0 && Number(fw) < 600)) s.bold = false;
+  if (st["font-style"] === "italic") s.italics = true;
+  const td = st["text-decoration"] ?? st["text-decoration-line"];
+  if (td?.includes("underline")) s.underline = true;
+  if (td?.includes("line-through")) s.strike = true;
+  const color = cssColorToHex(st["color"]);
+  if (color) s.color = color;
+  const bg = cssColorToHex(st["background-color"]);
+  if (bg && tag !== "td" && tag !== "th") s.shading = bg;
+  const font = firstFont(st["font-family"]);
+  if (font) s.font = font;
+  const size = cssSizeToHalfPoints(st["font-size"]);
+  if (size) s.size = size;
+  return s;
+}
+
+function textRun(text: string, s: RunStyle, extra: { break?: number } = {}): TextRun {
+  return new TextRun({
+    text,
+    bold: s.bold,
+    italics: s.italics,
+    underline: s.underline ? {} : undefined,
+    strike: s.strike,
+    color: s.link && !s.color ? "0563C1" : s.color,
+    shading: s.shading ? { type: ShadingType.CLEAR, fill: s.shading, color: "auto" } : undefined,
+    font: s.font,
+    size: s.size,
+    superScript: s.superScript,
+    subScript: s.subScript,
+    style: s.link ? "Hyperlink" : undefined,
+    break: extra.break,
+  });
+}
+
+function decodeText(n: Node): string {
+  // TextNode.text trả về chuỗi đã giải mã entity.
+  return (n as unknown as { text: string }).text ?? n.rawText;
+}
+
+function imageRun(el: HTMLElement, ctx: Ctx): ImageRun | null {
+  const src = el.getAttribute("src") ?? "";
+  const m = /^data:image\/(png|jpe?g|gif|bmp);base64,(.+)$/i.exec(src.replace(/\s/g, ""));
+  if (!m) return null;
+  const type = (m[1].toLowerCase() === "jpeg" ? "jpg" : m[1].toLowerCase()) as "png" | "jpg" | "gif" | "bmp";
+  let data: Uint8Array;
+  try {
+    data = base64ToBytes(m[2]);
+  } catch {
+    return null;
+  }
+  const st = parseStyle(el);
+  const intrinsic = imageSize(data);
+  let w = Number(el.getAttribute("width")) || Number.parseFloat(st["width"] ?? "") || intrinsic?.width || 300;
+  let h = Number(el.getAttribute("height")) || Number.parseFloat(st["height"] ?? "") || 0;
+  if (!h) h = intrinsic ? Math.round((w * intrinsic.height) / intrinsic.width) : Math.round(w * 0.75);
+  if (w > ctx.contentWidthPx) {
+    h = Math.round((h * ctx.contentWidthPx) / w);
+    w = ctx.contentWidthPx;
+  }
+  const alt = el.getAttribute("alt") ?? "";
+  return new ImageRun({
+    type,
+    data,
+    transformation: { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) },
+    altText: { name: alt || "Ảnh", description: alt, title: el.getAttribute("title") ?? alt },
+  });
+}
+
+/** Thu thập các run nội dòng của một phần tử. */
+function inlines(nodes: Node[], s: RunStyle, ctx: Ctx, pre = false): ParagraphChild[] {
+  const out: ParagraphChild[] = [];
+  for (const n of nodes) {
+    if (n.nodeType === NodeType.TEXT_NODE) {
+      let t = decodeText(n);
+      if (!pre) t = t.replace(/[\t\r\n ]+/g, " ");
+      if (!t) continue;
+      if (pre) {
+        const lines = t.split(/\r?\n/);
+        lines.forEach((line, i) => out.push(textRun(line, s, i > 0 ? { break: 1 } : {})));
+      } else {
+        out.push(textRun(t, s));
+      }
+      continue;
+    }
+    if (!isElement(n)) continue;
+    const tag = tagOf(n);
+    if (tag === "br") {
+      out.push(textRun("", s, { break: 1 }));
+      continue;
+    }
+    if (tag === "img") {
+      const img = imageRun(n, ctx);
+      if (img) out.push(img);
+      else if (n.getAttribute("alt")) out.push(textRun(`[${n.getAttribute("alt")}]`, s));
+      continue;
+    }
+    if (tag === "script" || tag === "style" || tag === "colgroup" || tag === "col") continue;
+    if (BLOCK_TAGS.has(tag)) continue; // khối lồng xử lý ở cấp block
+    const ns = styleFromElement(n, s);
+    const kids = inlines(n.childNodes, ns, ctx, pre);
+    if (ns.link && ns.link !== s.link) {
+      const runs = kids.filter((k): k is TextRun => k instanceof TextRun);
+      if (runs.length) out.push(new ExternalHyperlink({ link: ns.link, children: runs }));
+    } else {
+      out.push(...kids);
+    }
+  }
+  return out;
+}
+
+function alignmentOf(el: HTMLElement): (typeof AlignmentType)[keyof typeof AlignmentType] | undefined {
+  const a = (parseStyle(el)["text-align"] ?? el.getAttribute("align") ?? "").toLowerCase();
+  switch (a) {
+    case "center": return AlignmentType.CENTER;
+    case "right": return AlignmentType.RIGHT;
+    case "justify": return AlignmentType.JUSTIFIED;
+    case "left": return AlignmentType.LEFT;
+    default: return undefined;
+  }
+}
+
+function headingOf(el: HTMLElement): IParagraphOptions["heading"] {
+  const tag = tagOf(el);
+  const cls = (el.getAttribute("class") ?? "").split(/\s+/);
+  const ds = el.getAttribute("data-style");
+  if (ds === "Title" || cls.includes("title")) return HeadingLevel.TITLE;
+  switch (tag) {
+    case "h1": return HeadingLevel.HEADING_1;
+    case "h2": return HeadingLevel.HEADING_2;
+    case "h3": return HeadingLevel.HEADING_3;
+    case "h4": return HeadingLevel.HEADING_4;
+    case "h5": return HeadingLevel.HEADING_5;
+    case "h6": return HeadingLevel.HEADING_6;
+    default: return undefined;
+  }
+}
+
+function paragraphFrom(el: HTMLElement, children: ParagraphChild[], ctx: Ctx, extra: Partial<IParagraphOptions> = {}): Paragraph {
+  const st = parseStyle(el);
+  const ml = cssLengthToTwips(st["margin-left"] ?? st["padding-left"]);
+  const ti = cssLengthToTwips(st["text-indent"]);
+  const quoteIndent = ctx.blockquote * 567;
+  const left = (ml ?? 0) + quoteIndent;
+  const cls = (el.getAttribute("class") ?? "").split(/\s+/);
+  const isSubtitle = el.getAttribute("data-style") === "Subtitle" || cls.includes("subtitle");
+  return new Paragraph({
+    children: children.length ? children : [new TextRun("")],
+    heading: headingOf(el),
+    style: isSubtitle ? "Subtitle" : undefined,
+    alignment: alignmentOf(el),
+    indent: left || ti ? { left: left || undefined, firstLine: ti && ti > 0 ? ti : undefined, hanging: ti && ti < 0 ? -ti : undefined } : undefined,
+    border: ctx.blockquote ? { left: { style: BorderStyle.SINGLE, size: 12, color: "BBBBBB", space: 8 } } : undefined,
+    ...extra,
+  });
+}
+
+function hasBlockChild(el: HTMLElement): boolean {
+  return el.childNodes.some((c) => isElement(c) && BLOCK_TAGS.has(tagOf(c)));
+}
+
+/** Chuyển danh sách node thành các khối Paragraph/Table. */
+function blocks(nodes: Node[], ctx: Ctx, base: RunStyle = {}): (Paragraph | Table)[] {
+  const out: (Paragraph | Table)[] = [];
+  let pendingInline: Node[] = [];
+  const flush = () => {
+    const meaningful = pendingInline.some((n) => (n.nodeType === NodeType.TEXT_NODE ? decodeText(n).trim() !== "" : true));
+    if (meaningful) {
+      const kids = inlines(pendingInline, base, ctx);
+      if (kids.length) out.push(new Paragraph({ children: kids, indent: ctx.blockquote ? { left: ctx.blockquote * 567 } : undefined }));
+    }
+    pendingInline = [];
+  };
+  for (const n of nodes) {
+    if (!isElement(n) || !BLOCK_TAGS.has(tagOf(n))) {
+      pendingInline.push(n);
+      continue;
+    }
+    flush();
+    const el = n;
+    const tag = tagOf(el);
+    const s = styleFromElement(el, base);
+    const pst = parseStyle(el);
+    if (el.getAttribute("data-page-break") !== undefined || pst["page-break-before"] === "always" || pst["break-before"] === "page") {
+      out.push(new Paragraph({ children: [new PageBreak()] }));
+      if (el.getAttribute("data-page-break") !== undefined) continue;
+    }
+    switch (tag) {
+      case "p":
+      case "h1":
+      case "h2":
+      case "h3":
+      case "h4":
+      case "h5":
+      case "h6":
+      case "figcaption": {
+        if (hasBlockChild(el)) {
+          out.push(...blocks(el.childNodes, ctx, s));
+          break;
+        }
+        out.push(paragraphFrom(el, inlines(el.childNodes, s, ctx), ctx));
+        break;
+      }
+      case "pre": {
+        const codeStyle: RunStyle = { ...s, font: "Courier New", size: s.size ?? 20 };
+        // Mỗi dòng một đoạn style "Code": mammoth ghép lại thành một <pre> khi mở lại.
+        const raw = el.textContent.replace(/\r\n?/g, "\n").replace(/\n$/, "");
+        for (const line of raw.split("\n")) {
+          out.push(new Paragraph({ style: "Code", children: [textRun(line, codeStyle)], shading: { type: ShadingType.CLEAR, fill: "F3F3F3", color: "auto" }, indent: ctx.blockquote ? { left: ctx.blockquote * 567 } : undefined }));
+        }
+        break;
+      }
+      case "blockquote":
+        out.push(...blocks(el.childNodes, { ...ctx, blockquote: ctx.blockquote + 1 }, s));
+        break;
+      case "hr":
+        out.push(new Paragraph({ children: [], border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: "999999", space: 1 } } }));
+        break;
+      case "ul":
+      case "ol": {
+        const ref = tag === "ol" ? "tk-number" : "tk-bullet";
+        const instance = tag === "ol" ? ++instanceCounter : 0;
+        const level = ctx.listRef === null ? 0 : ctx.listDepth + 1;
+        for (const li of el.childNodes) {
+          if (!isElement(li)) continue;
+          if (tagOf(li) !== "li") {
+            out.push(...blocks([li], ctx, s));
+            continue;
+          }
+          out.push(...listItem(li, { ...ctx, listDepth: Math.min(level, 8), listRef: ref, listInstance: instance }, s));
+        }
+        break;
+      }
+      case "li":
+        out.push(...listItem(el, { ...ctx, listRef: ctx.listRef ?? "tk-bullet", listDepth: ctx.listDepth }, s));
+        break;
+      case "table": {
+        const t = tableFrom(el, ctx, s);
+        if (t) {
+          out.push(t);
+          // Word cần đoạn sau bảng để có thể gõ tiếp; giữ tài liệu hợp lệ.
+        }
+        break;
+      }
+      case "tr":
+      case "thead":
+      case "tbody":
+      case "tfoot":
+        out.push(...blocks(el.childNodes, ctx, s));
+        break;
+      default:
+        // div, section, figure, body…
+        if (hasBlockChild(el)) out.push(...blocks(el.childNodes, ctx, s));
+        else {
+          const kids = inlines(el.childNodes, s, ctx);
+          if (kids.length) out.push(paragraphFrom(el, kids, ctx));
+        }
+    }
+  }
+  flush();
+  return out;
+}
+
+function listItem(li: HTMLElement, ctx: Ctx, s: RunStyle): (Paragraph | Table)[] {
+  const out: (Paragraph | Table)[] = [];
+  const numbering = { reference: ctx.listRef!, level: ctx.listDepth, instance: ctx.listRef === "tk-number" ? ctx.listInstance : undefined };
+  let first = true;
+  let inlineBuf: Node[] = [];
+  const isTask = li.getAttribute("data-type") === "taskItem" || li.getAttribute("data-checked") !== undefined;
+  const checked = li.getAttribute("data-checked") === "true";
+  const emit = (el: HTMLElement | null, kids: ParagraphChild[]) => {
+    if (isTask && first) kids.unshift(textRun(checked ? "☑ " : "☐ ", s));
+    if (first) {
+      out.push(new Paragraph({ children: kids.length ? kids : [new TextRun("")], numbering, alignment: el ? alignmentOf(el) : undefined }));
+      first = false;
+    } else {
+      out.push(new Paragraph({ children: kids, indent: { left: 720 * (ctx.listDepth + 1) } }));
+    }
+  };
+  const flushInline = () => {
+    if (inlineBuf.some((n) => n.nodeType !== NodeType.TEXT_NODE || decodeText(n).trim())) emit(null, inlines(inlineBuf, s, ctx));
+    inlineBuf = [];
+  };
+  for (const c of li.childNodes) {
+    const tag = tagOf(c);
+    if (tag === "ul" || tag === "ol") {
+      flushInline();
+      if (first) emit(null, []);
+      out.push(...blocks([c], ctx, s));
+    } else if (tag === "p" || /^h[1-6]$/.test(tag) || tag === "div" || tag === "label") {
+      flushInline();
+      const el = c as HTMLElement;
+      if (tag === "label") continue; // checkbox của task list
+      if (hasBlockChild(el)) {
+        // div bao (task item của Tiptap)
+        for (const cc of el.childNodes) {
+          const t2 = tagOf(cc);
+          if (t2 === "ul" || t2 === "ol") out.push(...blocks([cc], ctx, s));
+          else if (isElement(cc)) emit(cc, inlines(cc.childNodes, styleFromElement(cc, s), ctx));
+          else if (decodeText(cc).trim()) emit(null, inlines([cc], s, ctx));
+        }
+      } else emit(el, inlines(el.childNodes, styleFromElement(el, s), ctx));
+    } else if (tag === "table") {
+      flushInline();
+      const t = tableFrom(c as HTMLElement, ctx, s);
+      if (t) out.push(t);
+    } else {
+      inlineBuf.push(c);
+    }
+  }
+  flushInline();
+  if (first) emit(null, []);
+  return out;
+}
+
+function tableFrom(el: HTMLElement, ctx: Ctx, s: RunStyle): Table | null {
+  const rows: HTMLElement[] = [];
+  const collect = (n: HTMLElement) => {
+    for (const c of n.childNodes) {
+      if (!isElement(c)) continue;
+      const t = tagOf(c);
+      if (t === "tr") rows.push(c);
+      else if (t === "thead" || t === "tbody" || t === "tfoot") collect(c);
+    }
+  };
+  collect(el);
+  if (!rows.length) return null;
+  const border = { style: BorderStyle.SINGLE, size: 4, color: "808080" };
+  const borders = { top: border, bottom: border, left: border, right: border, insideHorizontal: border, insideVertical: border };
+  const trs = rows
+    .map((tr, ri) => {
+      const cells = tr.childNodes.filter((c): c is HTMLElement => isElement(c) && (tagOf(c) === "td" || tagOf(c) === "th"));
+      if (!cells.length) return null;
+      return new TableRow({
+        // Chỉ đặt khi true: docx ghi <w:tblHeader w:val="false"/> và mammoth coi là hàng tiêu đề.
+        tableHeader: ri === 0 && cells.every((c) => tagOf(c) === "th") ? true : undefined,
+        children: cells.map((td) => {
+          const header = tagOf(td) === "th";
+          const cs = styleFromElement(td, s);
+          let kids = hasBlockChild(td) ? blocks(td.childNodes, { ...ctx, listRef: null, listDepth: 0, blockquote: 0 }, cs) : [];
+          if (!hasBlockChild(td)) {
+            const inl = inlines(td.childNodes, cs, ctx);
+            kids = [new Paragraph({ children: inl, alignment: alignmentOf(td) })];
+          }
+          if (!kids.length || !(kids[kids.length - 1] instanceof Paragraph)) kids.push(new Paragraph({ children: [] }));
+          const bg = cssColorToHex(parseStyle(td)["background-color"]);
+          return new TableCell({
+            children: kids,
+            columnSpan: Number(td.getAttribute("colspan")) > 1 ? Number(td.getAttribute("colspan")) : undefined,
+            rowSpan: Number(td.getAttribute("rowspan")) > 1 ? Number(td.getAttribute("rowspan")) : undefined,
+            shading: bg ? { type: ShadingType.CLEAR, fill: bg, color: "auto" } : header ? { type: ShadingType.CLEAR, fill: "F2F2F2", color: "auto" } : undefined,
+          });
+        }),
+      });
+    })
+    .filter((r): r is TableRow => !!r);
+  if (!trs.length) return null;
+  return new Table({ rows: trs, width: { size: 100, type: WidthType.PERCENTAGE }, borders });
+}
+
+function levels(kind: "bullet" | "number") {
+  const bullets = ["•", "◦", "▪", "•", "◦", "▪", "•", "◦", "▪"];
+  const formats = [LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN, LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN, LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN];
+  return Array.from({ length: 9 }, (_, level) => ({
+    level,
+    format: kind === "bullet" ? LevelFormat.BULLET : formats[level],
+    text: kind === "bullet" ? bullets[level] : `%${level + 1}.`,
+    alignment: AlignmentType.LEFT,
+    style: { paragraph: { indent: { left: 720 * (level + 1), hanging: 360 } } },
+  }));
+}
+
+/** HTML (từ Tiptap hoặc nguồn khác) → DOCX. Chạy được trong Node và trình duyệt. */
+export async function exportDocx(html: string, opts: ExportOptions = {}): Promise<Uint8Array> {
+  const root = parse(html, { comment: false, blockTextElements: { script: false, style: false } });
+  const body = root.querySelector("body") ?? root;
+  const size = PAGE_SIZES[opts.pageSize ?? "A4"] ?? PAGE_SIZES.A4;
+  const margins = opts.margins ?? DEFAULT_MARGINS;
+  const pageWidth = opts.landscape ? size.height : size.width;
+  const contentWidthPx = Math.max(100, Math.round((pageWidth - margins.left - margins.right) / 15));
+  instanceCounter = 0;
+  const ctx: Ctx = { listDepth: 0, listRef: null, listInstance: 0, blockquote: 0, contentWidthPx };
+  let children = blocks(body.childNodes, ctx);
+  if (!children.length || !(children[children.length - 1] instanceof Paragraph)) children = [...children, new Paragraph({ children: [] })];
+  const font = opts.font ?? DEFAULT_FONT;
+  const sz = Math.round((opts.fontSizePt ?? DEFAULT_FONT_PT) * 2);
+  const heading = (pt: number, extra: Record<string, unknown> = {}) => ({ run: { font, size: pt * 2, bold: true, color: "000000", ...extra }, paragraph: { spacing: { before: 240, after: 120 } } });
+  const doc = new Document({
+    creator: "TAKI Office Việt",
+    title: opts.title,
+    styles: {
+      default: {
+        document: { run: { font, size: sz }, paragraph: { spacing: { after: 120, line: 288 } } },
+        title: { run: { font, size: 40, bold: true, color: "000000" }, paragraph: { alignment: AlignmentType.CENTER, spacing: { after: 240 } } },
+        heading1: heading(18),
+        heading2: heading(15),
+        heading3: heading(14, { italics: false }),
+        heading4: heading(13, { italics: true }),
+        heading5: heading(13),
+        heading6: heading(13, { bold: false, italics: true }),
+        hyperlink: { run: { color: "0563C1", underline: {} } },
+      },
+      paragraphStyles: [
+        { id: "Code", name: "Code", basedOn: "Normal", run: { font: "Courier New", size: 20 }, paragraph: { spacing: { after: 0, line: 240 } } },
+        { id: "Quote", name: "Quote", basedOn: "Normal", run: { italics: true, color: "444444" }, paragraph: { indent: { left: 567 } } },
+        { id: "Subtitle", name: "Subtitle", basedOn: "Normal", next: "Normal", run: { font, size: 28, italics: true, color: "444444" }, paragraph: { alignment: AlignmentType.CENTER, spacing: { after: 200 } } },
+      ],
+    },
+    numbering: {
+      config: [
+        { reference: "tk-bullet", levels: levels("bullet") },
+        { reference: "tk-number", levels: levels("number") },
+      ],
+    },
+    sections: [
+      {
+        properties: {
+          page: {
+            size: { width: size.width, height: size.height, orientation: opts.landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
+            margin: { top: margins.top, right: margins.right, bottom: margins.bottom, left: margins.left },
+          },
+        },
+        children,
+      },
+    ],
+  });
+  const b64 = await Packer.toBase64String(doc);
+  return base64ToBytes(b64);
+}
+
+export { bytesToBase64 };

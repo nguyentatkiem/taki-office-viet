@@ -1,0 +1,96 @@
+import type { DocFormat, EditorKind, SupportStatus } from "./formats";
+
+export interface FileFingerprint {
+  /** dev:ino trên POSIX; trên Windows ino vẫn có giá trị từ Node. */
+  identity: string;
+  size: number;
+  mtimeMs: number;
+  /** SHA-256 hex, tính khi cần so sánh chính xác. */
+  hash?: string;
+}
+
+export interface DocumentRef {
+  id: string;
+  format: DocFormat;
+  displayName: string;
+  /** Đường dẫn hiển thị (chỉ trong UI local, không gửi ra ngoài). */
+  path: string | null;
+  fileGrantId: string | null;
+  access: "read" | "readwrite";
+  fingerprint: FileFingerprint | null;
+  openedAt: number;
+}
+
+export type SessionState = "opening" | "clean" | "dirty" | "saving" | "readOnly" | "failed" | "conflict";
+
+export interface SniffResult {
+  format: DocFormat | null;
+  status: SupportStatus;
+  /** Khóa i18n giải thích trạng thái. */
+  reasonKey?: string;
+  warnings: string[];
+}
+
+export interface RecentEntry {
+  path: string;
+  name: string;
+  format: DocFormat;
+  openedAt: number;
+  pinned: boolean;
+  missing?: boolean;
+  size?: number;
+  mtimeMs?: number;
+}
+
+export interface UserSettings {
+  schemaVersion: number;
+  locale: "vi" | "en";
+  theme: "system" | "light" | "dark";
+  restoreSession: boolean;
+  outputFolder: string | null;
+  nativeMenu: boolean;
+  autosaveRecoverySeconds: number;
+  aiConfig: { enabled: false };
+}
+
+export const DEFAULT_SETTINGS: UserSettings = {
+  schemaVersion: 1,
+  locale: "vi",
+  theme: "system",
+  restoreSession: true,
+  outputFolder: null,
+  nativeMenu: true,
+  autosaveRecoverySeconds: 15,
+  aiConfig: { enabled: false },
+};
+
+export interface RecoverySnapshotMeta {
+  docId: string;
+  revision: number;
+  time: number;
+  checksum: string;
+  format: DocFormat;
+  displayName: string;
+  sourcePath: string | null;
+  sourceFingerprint: FileFingerprint | null;
+  size: number;
+}
+
+export interface TemplateRecord {
+  id: string;
+  version: string;
+  format: DocFormat;
+  locale: "vi";
+  category: string;
+  title: string;
+  description: string;
+  file: string;
+  /** HTML xem trước tĩnh (không script) cho thẻ trong Kho mẫu. */
+  previewHtml?: string;
+}
+
+export type JobState = "queued" | "running" | "succeeded" | "failed" | "canceled";
+
+export interface EditorInfo {
+  kind: EditorKind;
+}

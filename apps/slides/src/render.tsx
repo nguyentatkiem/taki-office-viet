@@ -1,0 +1,165 @@
+import type { CSSProperties, ReactNode } from "react";
+import { EMU_PER_PX, type Deck, type Para, type Run, type Shape, type Slide } from "@taki/pptx-engine";
+
+export const px = (emu: number) => emu / EMU_PER_PX;
+/** pt → px ở 96 dpi. */
+export const ptPx = (pt: number) => (pt * 96) / 72;
+
+const FALLBACK_FONTS = `"Segoe UI", "Noto Sans", Arial, "Helvetica Neue", sans-serif`;
+
+export function fontStack(f?: string) {
+  return f ? `"${f.replace(/"/g, "")}", ${FALLBACK_FONTS}` : FALLBACK_FONTS;
+}
+
+export function runStyle(r: Run, s: Shape): CSSProperties {
+  const deco = [r.u ? "underline" : "", r.strike ? "line-through" : ""].filter(Boolean).join(" ");
+  return {
+    fontWeight: r.b ? 700 : undefined,
+    fontStyle: r.i ? "italic" : undefined,
+    textDecoration: deco || undefined,
+    fontSize: ptPx(r.sz ?? s.defaultSz ?? 18),
+    color: "#" + (r.color ?? s.defaultColor ?? "000000"),
+    fontFamily: r.font ? fontStack(r.font) : undefined,
+    backgroundColor: r.highlight ? "#" + r.highlight : undefined,
+  };
+}
+
+export function paraStyle(p: Para, s: Shape): CSSProperties {
+  const firstSz = p.runs.find((r) => r.sz)?.sz ?? s.defaultSz ?? 18;
+  return {
+    textAlign: p.align === "ctr" ? "center" : p.align === "r" ? "right" : p.align === "just" ? "justify" : "left",
+    lineHeight: (p.lineSpacing ?? 1) * 1.2,
+    marginTop: p.spaceBefore ? ptPx(p.spaceBefore) : 0,
+    marginBottom: p.spaceAfter ? ptPx(p.spaceAfter) : 0,
+    paddingLeft: p.bullet ? ptPx(firstSz) * 1.1 + (p.level ?? 0) * 36 : (p.level ?? 0) * 36,
+    textIndent: p.bullet ? -ptPx(firstSz) * 1.1 : undefined,
+    minHeight: ptPx(firstSz) * 1.2 * (p.lineSpacing ?? 1),
+    fontSize: ptPx(firstSz),
+    margin: 0,
+  };
+}
+
+export function bulletText(p: Para, index: number): string {
+  if (!p.bullet) return "";
+  return p.bullet === "num" ? `${index}.` : "•";
+}
+
+export function ParagraphsView({ shape, placeholder }: { shape: Shape; placeholder?: string }) {
+  const paras = shape.paragraphs ?? [];
+  const empty = !paras.some((p) => p.runs.some((r) => r.text.trim()));
+  if (empty && placeholder) {
+    return <div className="ps-placeholder" style={{ fontSize: ptPx(shape.defaultSz ?? 18), textAlign: paras[0]?.align === "ctr" ? "center" : undefined }}>{placeholder}</div>;
+  }
+  let num = 0;
+  return (
+    <>
+      {paras.map((p, i) => {
+        num = p.bullet === "num" ? num + 1 : 0;
+        const b = bulletText(p, num);
+        return (
+          <p key={i} style={paraStyle(p, shape)}>
+            {b && <span style={{ display: "inline-block", width: ptPx(p.runs.find((r) => r.sz)?.sz ?? shape.defaultSz ?? 18) * 1.1, textIndent: 0, ...runStyle(p.runs[0] ?? { text: "" }, shape), textDecoration: "none", backgroundColor: undefined }}>{b}</span>}
+            {p.runs.map((r, j) => (r.text === "\n" ? <br key={j} /> : <span key={j} style={runStyle(r, shape)}>{r.text}</span>))}
+            {!p.runs.some((r) => r.text) && <br />}
+          </p>
+        );
+      })}
+    </>
+  );
+}
+
+export function shapeBoxStyle(s: Shape): CSSProperties {
+  const flips = `${s.flipH ? " scaleX(-1)" : ""}${s.flipV ? " scaleY(-1)" : ""}`;
+  return {
+    position: "absolute",
+    left: px(s.x),
+    top: px(s.y),
+    width: Math.max(1, px(s.w)),
+    height: Math.max(1, px(s.h)),
+    transform: s.rot || flips ? `rotate(${s.rot}deg)${flips}` : undefined,
+  };
+}
+
+export function ShapeView({ shape, placeholder, children }: { shape: Shape; placeholder?: string; children?: ReactNode }) {
+  const s = shape;
+  const box = shapeBoxStyle(s);
+  if (s.kind === "line") {
+    const w = Math.max(1, px(s.w));
+    const h = Math.max(1, px(s.h));
+    const sw = Math.max(1, px(s.line?.width ?? 12700));
+    return (
+      <div style={{ ...box, transform: s.rot ? `rotate(${s.rot}deg)` : undefined, overflow: "visible" }} data-shape={s.id}>
+        <svg width={w} height={h} style={{ overflow: "visible", position: "absolute", inset: 0 }}>
+          <line x1={s.flipH ? w : 0} y1={s.flipV ? h : 0} x2={s.flipH ? 0 : w} y2={s.flipV ? 0 : h} stroke={"#" + (s.line?.color ?? "000000")} strokeWidth={sw} />
+        </svg>
+      </div>
+    );
+  }
+  if (s.kind === "image") {
+    return (
+      <div style={box} data-shape={s.id}>
+        {s.image?.dataUri && !/x-emf|x-wmf|tiff/.test(s.image.dataUri.slice(0, 30)) ? (
+          <img src={s.image.dataUri} alt={s.name || ""} draggable={false} style={{ width: "100%", height: "100%", display: "block", objectFit: "fill" }} />
+        ) : (
+          <div className="ps-unsupported"><span>{s.label ?? "Ảnh không hiển thị được (được giữ khi lưu)"}</span></div>
+        )}
+      </div>
+    );
+  }
+  if (!s.editable && s.kind !== "rect" && s.kind !== "ellipse" && s.kind !== "text") {
+    return (
+      <div style={box} data-shape={s.id} className="ps-unsupported">
+        <span>{s.label ?? "Đối tượng"}: chưa hỗ trợ sửa (được giữ nguyên khi lưu)</span>
+      </div>
+    );
+  }
+  const fill = s.fill ? "#" + s.fill : "transparent";
+  const border = s.line ? `${Math.max(1, px(s.line.width))}px solid #${s.line.color}` : undefined;
+  const inner: CSSProperties = {
+    position: "absolute",
+    inset: 0,
+    background: fill,
+    border,
+    borderRadius: s.kind === "ellipse" ? "50%" : undefined,
+  };
+  const textBox: CSSProperties = {
+    position: "absolute",
+    inset: 0,
+    padding: "3.8px 9.6px",
+    display: "flex",
+    flexDirection: "column",
+    justifyContent: s.anchor === "ctr" ? "center" : s.anchor === "b" ? "flex-end" : "flex-start",
+    overflow: "visible",
+    fontFamily: fontStack(s.defaultFont),
+    wordWrap: "break-word",
+    whiteSpace: "pre-wrap",
+    color: "#" + (s.defaultColor ?? "000000"),
+  };
+  return (
+    <div style={box} data-shape={s.id}>
+      <div style={inner} />
+      <div style={textBox}>{children ?? <ParagraphsView shape={s} placeholder={placeholder} />}</div>
+    </div>
+  );
+}
+
+export function SlideView({ slide, deck, placeholder, renderShape }: { slide: Slide; deck: Deck; placeholder?: string; renderShape?: (s: Shape) => ReactNode | undefined }) {
+  return (
+    <div className="ps-slide" style={{ width: px(deck.size.cx), height: px(deck.size.cy), background: "#" + (slide.background ?? "FFFFFF") }}>
+      {slide.underlay?.map((s) => <ShapeView key={s.id} shape={s} />)}
+      {slide.shapes.map((s) => renderShape?.(s) ?? <ShapeView key={s.id} shape={s} placeholder={placeholder} />)}
+    </div>
+  );
+}
+
+/** Slide thu nhỏ: render thật rồi scale. */
+export function ScaledSlide({ slide, deck, width }: { slide: Slide; deck: Deck; width: number }) {
+  const scale = width / px(deck.size.cx);
+  return (
+    <div style={{ width, height: px(deck.size.cy) * scale, overflow: "hidden", position: "relative" }}>
+      <div style={{ transform: `scale(${scale})`, transformOrigin: "0 0", position: "absolute", top: 0, left: 0 }}>
+        <SlideView slide={slide} deck={deck} />
+      </div>
+    </div>
+  );
+}

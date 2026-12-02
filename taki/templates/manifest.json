@@ -1,0 +1,39 @@
+{
+  "version": "1.0.0",
+  "note": "Dữ liệu trong mẫu là dữ liệu giả. Mẫu được sinh bởi scripts/build-templates.mjs; tài sản (font hệ thống, không có ảnh bản quyền).",
+  "templates": [
+    {
+      "id": "bao-gia",
+      "version": "1.0.0",
+      "format": "docx",
+      "locale": "vi",
+      "category": "Kinh doanh",
+      "title": "Báo giá",
+      "description": "Báo giá sản phẩm/dịch vụ có bảng tính tiền, thuế GTGT và tổng thanh toán.",
+      "file": "bao-gia.docx",
+      "previewHtml": "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\"><style>body{margin:0;font-family:Arial,sans-serif;color:#222;background:#fff;font-size:9px;padding:14px 16px;zoom:1}table{border-collapse:collapse;width:100%}td,th{border:1px solid #c9ced6;padding:3px 4px}th{background:#dce8fa}</style></head><body><div style=\"color:#1f5fd1;font-weight:700;font-size:11px\">CÔNG TY TNHH AN PHÁT</div><div>Số 123 Lê Lợi, Q. Hải Châu, TP. Đà Nẵng</div><div>Điện thoại: 0236 386 8888</div><div style=\"text-align:right\">Số: BG-00125 · Ngày: 15/01/2026</div><h2 style=\"text-align:center;margin:8px 0;font-size:15px\">BÁO GIÁ</h2><div><b>Kính gửi:</b> Công ty Cổ phần Minh Hòa</div><p>Chúng tôi xin gửi báo giá các hạng mục sau:</p><table><tr><th>STT</th><th>Hạng mục</th><th>ĐVT</th><th>SL</th><th>Đơn giá</th><th>Thành tiền</th></tr><tr><td>1</td><td>Máy tính xách tay văn phòng</td><td>Chiếc</td><td>2</td><td style=\"text-align:right\">18.500.000</td><td style=\"text-align:right\">37.000.000</td></tr><tr><td>2</td><td>Chuột không dây</td><td>Chiếc</td><td>2</td><td style=\"text-align:right\">450.000</td><td style=\"text-align:right\">900.000</td></tr><tr><td>3</td><td>Bàn phím</td><td>Chiếc</td><td>2</td><td style=\"text-align:right\">750.000</td><td style=\"text-align:right\">1.500.000</td></tr><tr><td colspan=\"5\" style=\"text-align:right;background:#dce8fa\"><b>Tổng thanh toán</b></td><td style=\"text-align:right;background:#dce8fa\"><b>43.340.000</b></td></tr></table><p>Báo giá có hiệu lực đến: 31/01/2026.</p><p>Trân trọng!</p></body></html>"
+    },
+    {
+      "id": "thu-chi",
+      "version": "1.0.0",
+      "format": "xlsx",
+      "locale": "vi",
+      "category": "Kế toán",
+      "title": "Thu chi",
+      "description": "Sổ thu chi tháng có công thức tổng, số dư lũy kế, định dạng VND và ngày dd/mm/yyyy.",
+      "file": "thu-chi.xlsx",
+      "previewHtml": "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\"><style>body{margin:0;font-family:Arial,sans-serif;color:#222;background:#fff;font-size:9px;padding:14px 16px;zoom:1}table{border-collapse:collapse;width:100%}td,th{border:1px solid #c9ced6;padding:3px 4px}th{background:#dce8fa}</style></head><body><div style=\"background:#dcefd9;text-align:center;font-weight:700;font-size:15px;padding:6px\">THU CHI</div><p>Tháng: 01/2026</p><table style=\"width:60%\"><tr><td><b>Tổng thu</b></td><td style=\"text-align:right\">85.000.000</td></tr><tr><td><b>Tổng chi</b></td><td style=\"text-align:right\">22.300.000</td></tr><tr style=\"background:#dcefd9\"><td><b>Chênh lệch</b></td><td style=\"text-align:right\"><b>62.700.000</b></td></tr></table><br><table><tr><th style=\"background:#dcefd9\">Ngày</th><th style=\"background:#dcefd9\">Nội dung</th><th style=\"background:#dcefd9\">Thu</th><th style=\"background:#dcefd9\">Chi</th></tr><tr><td>02/01/2026</td><td>Doanh thu bán hàng</td><td style=\"text-align:right\">50.000.000</td><td style=\"text-align:right\">–</td></tr><tr><td>04/01/2026</td><td>Chi mua vật tư</td><td style=\"text-align:right\">–</td><td style=\"text-align:right\">12.000.000</td></tr><tr><td>10/01/2026</td><td>Thanh toán dịch vụ</td><td style=\"text-align:right\">–</td><td style=\"text-align:right\">3.500.000</td></tr><tr><td>15/01/2026</td><td>Doanh thu dự án</td><td style=\"text-align:right\">35.000.000</td><td style=\"text-align:right\">–</td></tr><tr><td>20/01/2026</td><td>Chi văn phòng</td><td style=\"text-align:right\">–</td><td style=\"text-align:right\">4.800.000</td></tr><tr><td>25/01/2026</td><td>Chi tiếp khách</td><td style=\"text-align:right\">–</td><td style=\"text-align:right\">2.000.000</td></tr></table></body></html>"
+    },
+    {
+      "id": "bao-cao-tuan",
+      "version": "1.0.0",
+      "format": "pptx",
+      "locale": "vi",
+      "category": "Báo cáo",
+      "title": "Báo cáo tuần",
+      "description": "Bản trình chiếu 16:9 báo cáo kết quả và kế hoạch tuần.",
+      "file": "bao-cao-tuan.pptx",
+      "previewHtml": "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\"><style>body{margin:0;font-family:Arial,sans-serif;color:#222;background:#fff;font-size:9px;padding:14px 16px;zoom:1}table{border-collapse:collapse;width:100%}td,th{border:1px solid #c9ced6;padding:3px 4px}th{background:#dce8fa}</style></head><body><div style=\"border:1px solid #d5dbe5;padding:16px 14px;height:250px\"><h1 style=\"color:#1f5fd1;text-align:center;font-size:20px;margin:6px 0 2px\">BÁO CÁO TUẦN</h1><div style=\"text-align:center;font-size:11px;color:#444\">Tuần 03/2026 (12/01 – 18/01/2026)</div><div style=\"background:#e3ecfb;font-weight:700;padding:4px 8px;margin-top:14px;font-size:11px\">1. Kết quả công việc</div><ul style=\"margin:6px 0;padding-left:18px\"><li>Hoàn thành 100% các đầu việc theo kế hoạch.</li><li>Bàn giao bản thử nghiệm cho khách hàng.</li></ul><div style=\"background:#e3ecfb;font-weight:700;padding:4px 8px;font-size:11px\">2. Công việc tuần tới</div><ul style=\"margin:6px 0;padding-left:18px\"><li>Triển khai phiên bản chính thức.</li><li>Hoàn thiện tài liệu hướng dẫn.</li></ul></div></body></html>"
+    }
+  ]
+}

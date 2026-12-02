@@ -31,6 +31,37 @@ export const ExportRequestSchema = z.object({
 export const PathsSchema = z.array(z.string().min(1).max(4096)).max(200);
 export const DocIdSchema = z.string().min(1).max(100);
 
+const aiProvider = z.enum(["ollama", "openai-compatible", "anthropic"]);
+const aiBaseUrl = z
+  .string()
+  .max(500)
+  .refine((u) => u === "" || /^https?:\/\/[^\s]+$/i.test(u), "url");
+
+export const AiConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    provider: aiProvider,
+    baseUrl: aiBaseUrl.optional(),
+    model: z.string().max(200).optional(),
+    cloudConsent: z.boolean(),
+  })
+  .strict();
+
+export const AiProviderCfgSchema = z.object({ provider: aiProvider, baseUrl: aiBaseUrl.optional(), model: z.string().max(200).optional() }).strict();
+export const AiProviderIdSchema = aiProvider;
+export const AiKeySchema = z.string().min(8).max(500).regex(/^[\x21-\x7e]+$/).nullable();
+export const AiRunIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+export const AiRequestSchema = z
+  .object({
+    task: z.enum(["rewrite", "shorten", "expand", "formal", "fix", "summarize", "translate-en", "translate-vi", "explain", "formula", "outline", "custom"]),
+    instruction: z.string().max(4000).optional(),
+    scopeLabel: z.string().max(200),
+    content: z.string().max(200000),
+    context: z.string().max(4000).optional(),
+    kind: z.enum(["prose", "markdown", "html", "formula", "table"]),
+  })
+  .strict();
+
 export const SettingsPatchSchema = z
   .object({
     locale: z.enum(["vi", "en"]),
@@ -39,6 +70,7 @@ export const SettingsPatchSchema = z
     outputFolder: z.string().max(4096).nullable(),
     nativeMenu: z.boolean(),
     autosaveRecoverySeconds: z.number().int().min(5).max(600),
+    aiConfig: AiConfigSchema,
   })
   .partial()
   .strict();

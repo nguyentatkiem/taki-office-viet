@@ -18,6 +18,7 @@ const alias = {
   "@taki/vn-encoding": "packages/vn-encoding/src/index.ts",
   "@taki/template-fill": "packages/template-fill/src/index.ts",
   "@taki/recon": "packages/recon/src/index.ts",
+  "@taki/ai-provider": "packages/ai-provider/src/index.ts",
 };
 const resolved = Object.fromEntries(Object.entries(alias).map(([k, v]) => [k, path.join(root, v)]));
 const only = process.argv[2];

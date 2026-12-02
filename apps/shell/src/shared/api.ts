@@ -1,4 +1,5 @@
 import type {
+  AiProviderId,
   DocFormat,
   DocumentRef,
   ErrorPayload,
@@ -25,6 +26,21 @@ export interface ClassifiedFile {
   name: string;
   size: number;
   sniff: SniffResult;
+}
+
+export interface AiStatusInfo {
+  enabled: boolean;
+  provider?: string;
+  model?: string;
+  local: boolean;
+  reason?: string;
+  /** Máy chủ nhận dữ liệu (ví dụ api.anthropic.com hoặc 127.0.0.1:11434). */
+  host: string;
+  /** Đã lưu khóa API cho nhà cung cấp hiện tại (khóa không bao giờ trả về renderer). */
+  hasKey: boolean;
+  /** Hệ điều hành có kho bảo mật để mã hóa khóa. */
+  secureStore: boolean;
+  needsConsent: boolean;
 }
 
 export interface IntegrationStatus {
@@ -146,6 +162,14 @@ export interface TakiBridge {
     list(docId: string): Promise<{ id: string; time: number; size: number; name: string }[]>;
     read(docId: string, id: string): Promise<Result<Uint8Array>>;
   };
+  ai: {
+    status(): Promise<AiStatusInfo>;
+    run(id: string, req: import("../../../../packages/ui/src/ai").AiRequest): Promise<Result<import("../../../../packages/ui/src/ai").AiResult>>;
+    cancel(id: string): Promise<void>;
+    listModels(cfg: { provider: AiProviderId; baseUrl?: string }): Promise<Result<string[]>>;
+    test(cfg: { provider: AiProviderId; baseUrl?: string; model?: string }): Promise<Result<{ ok: true; model: string }>>;
+    setKey(provider: AiProviderId, key: string | null): Promise<Result<boolean>>;
+  };
   kv: {
     get(ns: string): Promise<unknown>;
     set(ns: string, value: unknown): Promise<void>;
@@ -169,6 +193,12 @@ export const IPC = {
   info: "taki:info",
   pickFiles: "taki:pick-files",
   kvGet: "taki:kv-get",
+  aiStatus: "taki:ai-status",
+  aiRun: "taki:ai-run",
+  aiCancel: "taki:ai-cancel",
+  aiModels: "taki:ai-models",
+  aiTest: "taki:ai-test",
+  aiSetKey: "taki:ai-set-key",
   historyList: "taki:history-list",
   historyRead: "taki:history-read",
   kvSet: "taki:kv-set",

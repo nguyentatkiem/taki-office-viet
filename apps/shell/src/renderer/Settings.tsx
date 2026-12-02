@@ -2,16 +2,18 @@ import { useEffect, useState } from "react";
 import { CAPABILITIES, type UserSettings } from "@taki/core";
 import { t } from "@taki/i18n";
 import { Button, Icon } from "@taki/ui";
-import type { AppInfo, IntegrationStatus, McpLaunch } from "../shared/api";
+import type { AiStatusInfo, AppInfo, IntegrationStatus, McpLaunch } from "../shared/api";
+import type { AiConfig, AiProviderId } from "@taki/core";
 import { taki } from "./bridge";
 import { toast } from "./toasts";
 
-type Section = "appearance" | "files" | "shortcuts" | "agents" | "capabilities" | "about";
+type Section = "appearance" | "files" | "shortcuts" | "ai" | "agents" | "capabilities" | "about";
 
 const SECTIONS: { id: Section; icon: string; label: string }[] = [
   { id: "appearance", icon: "palette", label: "Giao diện và ngôn ngữ" },
   { id: "files", icon: "save", label: "Lưu và khôi phục" },
   { id: "shortcuts", icon: "keyboard", label: "Phím tắt" },
+  { id: "ai", icon: "spark", label: "Trợ lý AI" },
   { id: "agents", icon: "code", label: "Claude Code / Codex" },
   { id: "capabilities", icon: "shield", label: "Năng lực bản build" },
   { id: "about", icon: "info", label: "Giới thiệu" },
@@ -125,6 +127,7 @@ export function SettingsPage({ settings, onChange, onReset, initial = "appearanc
           </section>
         )}
         {sec === "shortcuts" && <Shortcuts />}
+        {sec === "ai" && <AiSettings config={settings.aiConfig} onChange={(aiConfig) => onChange({ aiConfig })} />}
         {sec === "agents" && <Agents />}
         {sec === "capabilities" && <Capabilities />}
         {sec === "about" && <About />}
@@ -334,10 +337,184 @@ function About() {
           </tr>
           <tr>
             <td>AI</td>
-            <td>{t("settings.aiOff")}</td>
+            <td>Tùy chọn, mặc định tắt. Chỉ gửi đúng phần bạn chọn, luôn hiển thị phạm vi trước khi gửi và chỉ áp dụng khi bạn duyệt. Cấu hình trong mục Trợ lý AI.</td>
           </tr>
         </tbody>
       </table>
+    </section>
+  );
+}
+
+const PROVIDERS: { id: AiProviderId; label: string; hint: string; defUrl: string }[] = [
+  { id: "ollama", label: "Ollama (trên máy)", hint: "Chạy mô hình ngay trên máy bạn — không gửi dữ liệu ra ngoài. Cài tại ollama.com rồi tải một mô hình (ví dụ qwen2.5).", defUrl: "http://127.0.0.1:11434" },
+  { id: "openai-compatible", label: "Tương thích OpenAI (LM Studio, llama.cpp…)", hint: "Máy chủ có API /v1/chat/completions. Địa chỉ localhost được coi là chạy trên máy.", defUrl: "http://127.0.0.1:1234/v1" },
+  { id: "anthropic", label: "Anthropic Claude (đám mây)", hint: "Cần khóa API của bạn. Phần nội dung được chọn sẽ gửi tới api.anthropic.com.", defUrl: "https://api.anthropic.com" },
+];
+
+/** Cài đặt Trợ lý AI (AG-04): khóa lưu bằng kho bảo mật của hệ điều hành, không bao giờ hiển thị lại. */
+function AiSettings({ config, onChange }: { config: AiConfig; onChange: (c: AiConfig) => void }) {
+  const [st, setSt] = useState<AiStatusInfo | null>(null);
+  const [models, setModels] = useState<string[]>([]);
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const refresh = () => void taki.ai.status().then(setSt);
+  useEffect(refresh, [config]);
+  const p = PROVIDERS.find((x) => x.id === config.provider) ?? PROVIDERS[0];
+  const set = (patch: Partial<AiConfig>) => onChange({ ...config, ...patch });
+  const host = st?.host || (() => {
+    try {
+      return new URL(config.baseUrl || p.defUrl).host;
+    } catch {
+      return "";
+    }
+  })();
+  return (
+    <section>
+      <h1>Trợ lý AI</h1>
+      <p className="st-p">
+        Tùy chọn, mặc định tắt. Trợ lý chỉ gửi <b>đúng phần bạn chọn</b> trong tài liệu, luôn cho xem phạm vi trước khi gửi, và chỉ thay đổi tài liệu khi bạn bấm <b>Áp dụng thay đổi</b> (hoàn tác được). Mất mạng hay tắt AI không ảnh hưởng việc soạn thảo.
+      </p>
+      <div className="st-row">
+        <div>
+          <strong>Bật Trợ lý AI</strong>
+          <p>{st ? (st.enabled ? `Sẵn sàng · ${st.provider} · ${st.model}` : st.reason) : "Đang kiểm tra…"}</p>
+        </div>
+        <Toggle checked={config.enabled} onChange={(v) => set({ enabled: v })} label="Bật Trợ lý AI" />
+      </div>
+      <div className="st-row">
+        <div>
+          <strong>Nhà cung cấp</strong>
+          <p>{p.hint}</p>
+        </div>
+        <select
+          className="tk-select"
+          value={config.provider}
+          aria-label="Nhà cung cấp"
+          onChange={(e) => {
+            const np = PROVIDERS.find((x) => x.id === e.target.value)!;
+            setModels([]);
+            set({ provider: np.id, baseUrl: np.defUrl, model: np.id === "anthropic" ? "claude-sonnet-5-5" : "", cloudConsent: false });
+          }}
+        >
+          {PROVIDERS.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="st-row">
+        <div>
+          <strong>Địa chỉ máy chủ</strong>
+          <p>{st?.local ? "Chạy trên máy — không gửi dữ liệu ra ngoài." : `Dữ liệu được chọn sẽ gửi tới ${host || "máy chủ này"}.`}</p>
+        </div>
+        <input className="tk-input st-wide" value={config.baseUrl ?? ""} placeholder={p.defUrl} aria-label="Địa chỉ máy chủ" onChange={(e) => set({ baseUrl: e.target.value.trim(), cloudConsent: false })} />
+      </div>
+      <div className="st-row">
+        <div>
+          <strong>Mô hình</strong>
+          <p>{config.provider === "anthropic" ? "Ví dụ claude-sonnet-5-5." : "Tên mô hình đã tải trên máy chủ."}</p>
+        </div>
+        <div className="st-inline">
+          {models.length ? (
+            <select className="tk-select" value={config.model ?? ""} aria-label="Mô hình" onChange={(e) => set({ model: e.target.value })}>
+              <option value="">— Chọn mô hình —</option>
+              {models.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input className="tk-input" value={config.model ?? ""} aria-label="Mô hình" placeholder="tên mô hình" onChange={(e) => set({ model: e.target.value.trim() })} />
+          )}
+          {config.provider !== "anthropic" && (
+            <Button
+              disabled={busy === "models"}
+              onClick={async () => {
+                setBusy("models");
+                const r = await taki.ai.listModels({ provider: config.provider, baseUrl: config.baseUrl || undefined });
+                setBusy(null);
+                if (r.ok) {
+                  setModels(r.value);
+                  if (!r.value.length) toast("Máy chủ chưa có mô hình nào. Với Ollama: chạy “ollama pull qwen2.5”.", "info");
+                } else toast(`Không tải được danh sách mô hình: ${r.error.detail ?? t(r.error.messageKey)}`, "error");
+              }}
+            >
+              Tải danh sách mô hình
+            </Button>
+          )}
+        </div>
+      </div>
+      {config.provider !== "ollama" && (
+        <div className="st-row">
+          <div>
+            <strong>Khóa API</strong>
+            <p>
+              {st?.secureStore === false
+                ? "Hệ điều hành không có kho bảo mật — không thể lưu khóa an toàn."
+                : st?.hasKey
+                  ? "Đã lưu khóa (mã hóa bằng kho bảo mật của hệ điều hành; không hiển thị lại)."
+                  : "Chưa lưu khóa. Khóa được mã hóa bằng kho bảo mật của hệ điều hành, tách khỏi tệp cài đặt."}
+            </p>
+          </div>
+          <div className="st-inline">
+            <input className="tk-input" type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder={st?.hasKey ? "••••••••" : "Dán khóa API"} aria-label="Khóa API" />
+            <Button
+              variant="primary"
+              disabled={!key.trim() || st?.secureStore === false}
+              onClick={async () => {
+                const r = await taki.ai.setKey(config.provider, key.trim());
+                setKey("");
+                if (r.ok) toast("Đã lưu khóa API.", "success");
+                else toast(`Không lưu được khóa: ${r.error.detail === "aiNoSecureStore" ? "hệ điều hành không có kho bảo mật" : t(r.error.messageKey)}`, "error");
+                refresh();
+              }}
+            >
+              Lưu khóa
+            </Button>
+            {st?.hasKey && (
+              <Button
+                variant="danger"
+                onClick={async () => {
+                  await taki.ai.setKey(config.provider, null);
+                  refresh();
+                }}
+              >
+                Xóa khóa
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      {st && !st.local && (
+        <div className="st-row st-consent">
+          <label className="ex-check">
+            <input type="checkbox" checked={config.cloudConsent} onChange={(e) => set({ cloudConsent: e.target.checked })} />
+            <span>
+              Khi dùng nhà cung cấp đám mây, phần nội dung bạn chọn sẽ được gửi tới <b>{host}</b>. Bản lõi vẫn chạy offline. Tôi đồng ý gửi phần nội dung được chọn khi tôi bấm Gửi.
+            </span>
+          </label>
+        </div>
+      )}
+      <div className="st-row">
+        <div>
+          <strong>Kiểm tra kết nối</strong>
+          <p>Không gửi nội dung tài liệu{config.provider === "anthropic" ? " (gửi một câu thử rất ngắn)" : " (chỉ đọc danh sách mô hình)"}.</p>
+        </div>
+        <Button
+          disabled={busy === "test"}
+          onClick={async () => {
+            setBusy("test");
+            const r = await taki.ai.test({ provider: config.provider, baseUrl: config.baseUrl || undefined, model: config.model || undefined });
+            setBusy(null);
+            if (r.ok) toast(`Kết nối được${r.value.model ? ` · mô hình ${r.value.model}` : ""}.`, "success");
+            else toast(`Không kết nối được: ${r.error.detail ?? t(r.error.messageKey)}`, "error");
+          }}
+        >
+          {busy === "test" ? "Đang kiểm tra…" : "Kiểm tra kết nối"}
+        </Button>
+      </div>
     </section>
   );
 }

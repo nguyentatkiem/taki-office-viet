@@ -57,6 +57,21 @@ export class RecentStore {
   }
 }
 
+/** aiConfig cũ ({enabled:false}) hoặc hỏng → mặc định an toàn (tắt, Ollama trên máy, chưa đồng ý gửi đám mây). */
+export function migrateAi(raw: unknown): UserSettings["aiConfig"] {
+  const d = { ...DEFAULT_SETTINGS.aiConfig };
+  if (!raw || typeof raw !== "object") return d;
+  const a = raw as Record<string, unknown>;
+  const provider = a.provider === "anthropic" || a.provider === "openai-compatible" || a.provider === "ollama" ? a.provider : d.provider;
+  return {
+    enabled: a.enabled === true,
+    provider,
+    baseUrl: typeof a.baseUrl === "string" ? a.baseUrl.slice(0, 500) : provider === "ollama" ? d.baseUrl : "",
+    model: typeof a.model === "string" ? a.model.slice(0, 200) : "",
+    cloudConsent: a.cloudConsent === true,
+  };
+}
+
 export function migrateSettings(raw: unknown): UserSettings {
   const r = (raw && typeof raw === "object" ? raw : {}) as Partial<UserSettings> & { schemaVersion?: number; language?: string };
   // v0 (không có schemaVersion) dùng khóa "language".
@@ -67,7 +82,7 @@ export function migrateSettings(raw: unknown): UserSettings {
     locale: locale === "en" ? "en" : "vi",
     theme: r.theme === "light" || r.theme === "dark" ? r.theme : "system",
     schemaVersion: DEFAULT_SETTINGS.schemaVersion,
-    aiConfig: { enabled: false },
+    aiConfig: migrateAi((r as { aiConfig?: unknown }).aiConfig),
   } as UserSettings;
 }
 

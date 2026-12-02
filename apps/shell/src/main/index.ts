@@ -1,12 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, session as electronSession, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, session as electronSession, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { existsSync, promises as fsp, statSync } from "node:fs";
 import path from "node:path";
 import { EXTENSIONS, formatFromName, fromSystemError, LEGACY_EXTENSIONS, replaceExt, TakiError, type DocFormat, type ExportFormat } from "@taki/core";
 import { IPC, type ExportRequest, type MenuCommand, type Result, type SaveRequest, type ShellEvent } from "../shared/api";
-import { DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, KvNamespaceSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema } from "../shared/schemas";
+import { AiKeySchema, AiProviderCfgSchema, AiProviderIdSchema, AiRequestSchema, AiRunIdSchema, DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, KvNamespaceSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema } from "../shared/schemas";
 import { sniff } from "@taki/zip-gate";
 import { FileService, MAX_OPEN_BYTES } from "./file-service";
 import { integrationStatus, mcpLaunch, registerIntegration } from "./integrations";
+import { AiManager } from "./ai";
 import { HistoryStore, KvStore, RecentStore, RecoveryStore, SessionStore, SettingsStore, TemplateStore } from "./stores";
 
 const isDev = !!process.env.TAKI_DEV_URL;
@@ -21,6 +22,7 @@ const templatesDir = app.isPackaged ? path.join(process.resourcesPath, "template
 const templates = new TemplateStore(templatesDir);
 const kv = new KvStore(path.join(userData, "kv"));
 const history = new HistoryStore(path.join(userData, "history"));
+const ai = new AiManager(path.join(userData, "ai-keys.bin"), safeStorage, async () => (await settings.get()).aiConfig);
 
 let win: BrowserWindow | null = null;
 let dirtyCount = 0;
@@ -144,6 +146,18 @@ function registerIpc() {
       const ref = files.get(DocIdSchema.parse(docId));
       if (!ref?.path) throw new TakiError("NOT_FOUND");
       return history.read(ref.path, String(id));
+    }),
+  );
+
+  handle(IPC.aiStatus, () => ai.status());
+  handle(IPC.aiRun, (id: unknown, req: unknown) => wrap(() => ai.run(AiRunIdSchema.parse(id), AiRequestSchema.parse(req))));
+  handle(IPC.aiCancel, (id: unknown) => ai.cancel(AiRunIdSchema.parse(id)));
+  handle(IPC.aiModels, (cfg: unknown) => wrap(() => ai.listModels(AiProviderCfgSchema.parse(cfg))));
+  handle(IPC.aiTest, (cfg: unknown) => wrap(() => ai.test(AiProviderCfgSchema.parse(cfg))));
+  handle(IPC.aiSetKey, (p: unknown, key: unknown) =>
+    wrap(async () => {
+      await ai.setKey(AiProviderIdSchema.parse(p), AiKeySchema.parse(key));
+      return true;
     }),
   );
 

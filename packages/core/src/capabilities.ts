@@ -94,9 +94,9 @@ export const CAPABILITIES: Capability[] = [
   P0("AG-01", "agent", "Cài source và app"),
   P0("AG-02", "agent", "CLI"),
   P0("AG-03", "agent", "MCP stdio Claude Code/Codex"),
-  P1("AG-04", "agent", "Provider AI"),
+  { id: "AG-04", editor: "agent", priority: "P1", state: "needsTesting", label: "Provider AI (Ollama, OpenAI-compatible, Anthropic)" },
   P1("AG-05", "agent", "AI theo vùng chọn"),
-  P1("AG-06", "agent", "Duyệt và hoàn tác đề xuất AI"),
+  { id: "AG-06", editor: "agent", priority: "P1", state: "needsTesting", label: "Duyệt và hoàn tác đề xuất AI" },
   P1("AG-07", "agent", "Luồng batch"),
 ];
 

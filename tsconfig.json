@@ -35,6 +35,7 @@
       "@taki/vn-encoding": ["packages/vn-encoding/src/index.ts"],
       "@taki/template-fill": ["packages/template-fill/src/index.ts"],
       "@taki/recon": ["packages/recon/src/index.ts"],
+      "@taki/ai-provider": ["packages/ai-provider/src/index.ts"],
       "@taki/tool-vntext": ["apps/tools/vntext/src/index.ts"],
       "@taki/tool-profile": ["apps/tools/profile/src/index.ts"],
       "@taki/tool-recon": ["apps/tools/recon/src/index.ts"],

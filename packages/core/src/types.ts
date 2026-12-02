@@ -50,8 +50,22 @@ export interface UserSettings {
   outputFolder: string | null;
   nativeMenu: boolean;
   autosaveRecoverySeconds: number;
-  aiConfig: { enabled: false };
+  aiConfig: AiConfig;
 }
+
+export type AiProviderId = "ollama" | "openai-compatible" | "anthropic";
+
+/** Cấu hình Trợ lý AI (AG-04). Khóa API KHÔNG nằm ở đây — lưu riêng bằng safeStorage. */
+export interface AiConfig {
+  enabled: boolean;
+  provider: AiProviderId;
+  baseUrl?: string;
+  model?: string;
+  /** Người dùng đã đồng ý gửi phần nội dung được chọn tới nhà cung cấp đám mây. */
+  cloudConsent: boolean;
+}
+
+export const DEFAULT_AI_CONFIG: AiConfig = { enabled: false, provider: "ollama", baseUrl: "http://127.0.0.1:11434", model: "", cloudConsent: false };
 
 export const DEFAULT_SETTINGS: UserSettings = {
   schemaVersion: 1,
@@ -61,7 +75,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   outputFolder: null,
   nativeMenu: true,
   autosaveRecoverySeconds: 15,
-  aiConfig: { enabled: false },
+  aiConfig: { enabled: false, provider: "ollama", baseUrl: "http://127.0.0.1:11434", model: "", cloudConsent: false },
 };
 
 export interface RecoverySnapshotMeta {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NATIVE_SAVE, replaceExt, type DocFormat, type ErrorPayload, type ExportFormat, type RecoverySnapshotMeta, type UserSettings } from "@taki/core";
 import { setLocale, t } from "@taki/i18n";
-import { Icon, isComposing, mod, type EditorHandle, type EditorHost, type ToolHost } from "@taki/ui";
+import { Icon, isComposing, mod, nextAiRequestId, type AiService, type EditorHandle, type EditorHost, type ToolHost } from "@taki/ui";
 import type { ClassifiedFile, MenuCommand, OpenedDocument, Result, SaveMode } from "../shared/api";
 import { taki } from "./bridge";
 import { CommandBar } from "./CommandBar";
@@ -20,6 +20,27 @@ export function errorText(e: ErrorPayload): string {
   const base = t(e.messageKey);
   if (e.detail && e.detail.startsWith("sniff.")) return t(e.detail, { actual: "" });
   return base;
+}
+
+const AI_DETAIL: Record<string, string> = {
+  aiAuth: "Khóa API không hợp lệ hoặc không có quyền",
+  aiNoKey: "Chưa lưu khóa API",
+  aiModelNotFound: "Không tìm thấy mô hình",
+  aiNoModel: "Chưa chọn mô hình",
+  aiTooLong: "Nội dung quá dài (tối đa 20.000 ký tự) — hãy chọn phạm vi nhỏ hơn",
+  aiEmpty: "Phạm vi đang trống",
+  aiTimeout: "Hết thời gian chờ phản hồi",
+  aiConnect: "Không kết nối được tới nhà cung cấp",
+  aiRateLimited: "Nhà cung cấp đang giới hạn số yêu cầu, thử lại sau",
+  aiEmptyResponse: "Mô hình không trả về nội dung",
+  aiBadResponse: "Phản hồi không hợp lệ",
+  aiNoSecureStore: "Hệ điều hành không có kho bảo mật để lưu khóa",
+};
+
+export function aiErrorText(e: ErrorPayload): string {
+  if (e.detail && AI_DETAIL[e.detail]) return AI_DETAIL[e.detail];
+  if (e.detail && /Cài đặt/.test(e.detail)) return e.detail;
+  return t(e.messageKey);
 }
 
 function warningMessages(keys: string[]): string[] {
@@ -546,8 +567,29 @@ export function App() {
   );
 
   // ---------- Host for editors ----------
+  /** Trợ lý AI qua cầu IPC: AbortSignal → ai.cancel; lỗi trả về dạng Error có thông báo tiếng Việt. */
+  const aiService = useMemo<AiService>(
+    () => ({
+      status: () => taki.ai.status(),
+      run: async (req, signal) => {
+        const id = nextAiRequestId();
+        const onAbort = () => void taki.ai.cancel(id);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        try {
+          const r = await taki.ai.run(id, req);
+          if (!r.ok) throw new Error(r.error.code === "CANCELED" ? "Đã dừng" : aiErrorText(r.error));
+          return r.value;
+        } finally {
+          signal?.removeEventListener("abort", onAbort);
+        }
+      },
+    }),
+    [],
+  );
+
   const hostFor = useCallback(
     (tabId: string): EditorHost => ({
+      ai: aiService,
       changed: () =>
         update(tabId, (x) => ({ ...x, revision: x.revision + 1, lastChangeAt: Date.now(), state: x.state === "saving" ? "saving" : x.ref.access === "read" ? "readOnly" : "dirty" })),
       notify: (m, k) => toast(m, k),
@@ -571,7 +613,7 @@ export function App() {
         return !!r.value;
       },
     }),
-    [confirm, runCommand, update],
+    [aiService, confirm, runCommand, update],
   );
   const hosts = useMemo(() => new Map<string, EditorHost>(), []);
   const toolHosts = useMemo(() => new Map<string, ToolHost>(), []);

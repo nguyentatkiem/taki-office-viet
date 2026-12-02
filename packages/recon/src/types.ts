@@ -76,7 +76,10 @@ export interface NormalizedRow {
   orderDate: string | null;
   status: OrderStatus;
   raw: Record<string, string>;
+  /** Fingerprint nội dung (không gồm tệp): trùng ở hai tệp khác nhau = cùng dữ liệu nhập hai lần. */
   fingerprint: string;
+  /** Mã giao dịch nguồn nếu tệp có cột này. */
+  txnId?: string;
 }
 
 export interface RowError {
@@ -116,10 +119,13 @@ export interface ReconLine {
   status: LineStatus;
   note: string;
   sources: SourceRef[];
+  /** Đơn đã hủy (kể cả khi vẫn có tiền quyết toán và trạng thái là "Lệch"). */
+  cancelled?: boolean;
 }
 
 export interface ReviewItem {
   reason: string;
+  shop?: string;
   orderId: string;
   channel: Channel;
   source: SourceRef;

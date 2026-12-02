@@ -84,7 +84,7 @@ export async function exportWorkbook(r: ReconResult): Promise<Uint8Array> {
       l.orderId,
       CHANNEL_LABEL[l.channel],
       l.shop,
-      dmy(l.orderDate),
+      l.orderDate ? new Date(`${l.orderDate}T00:00:00Z`) : null,
       l.currency,
       mm(l.orderAmount),
       mm(l.refund),
@@ -98,6 +98,7 @@ export async function exportWorkbook(r: ReconResult): Promise<Uint8Array> {
       l.sources.map((s) => `${s.fileName}${s.sheet ? `[${s.sheet}]` : ""}:${s.lineNo}`).join("; "),
     ]);
     row.getCell(1).numFmt = "@";
+    row.getCell(4).numFmt = "dd/mm/yyyy";
     for (let c = 6; c <= 12; c++) row.getCell(c).numFmt = moneyFmt(l.currency);
     if ((l.diff ?? 0) < 0) row.getCell(12).font = { color: { argb: "FFC0392B" } };
   }

@@ -7,6 +7,7 @@ import {
   adapterById,
   applyMapping,
   buildReportPptx,
+  computeTotals,
   detectSchema,
   exportWorkbook,
   fmtMoney,
@@ -16,6 +17,7 @@ import {
   reconcile,
   shopsOf,
   toIsoDate,
+  toMinor,
   type Channel,
   type DatePolicy,
   type Detection,
@@ -37,7 +39,8 @@ interface SrcFile {
   id: string;
   name: string;
   size: number;
-  table: RawTable & { sheets?: string[] };
+  table: RawTable & { sheets?: string[]; headerLineNo?: number };
+  bytes: Uint8Array;
   detection: Detection;
   cfg: FileConfig;
   confirmed: boolean;
@@ -132,11 +135,15 @@ export function ReconTool({ host, active }: ToolProps) {
         const detection = detectSchema(table.header, file.name);
         const remembered = saved[headerSig(table.header)];
         const b = detection.best!;
-        const cfg: FileConfig = remembered
-          ? { ...remembered, datePolicy: remembered.datePolicy ?? "dmy" }
+        // Mapping nhớ lại không mang theo shop (shop thay đổi theo từng tệp). Adapter đổi phiên bản → bỏ mapping cũ, xác nhận lại.
+        const remAdapter = remembered ? adapterById(remembered.schemaId) : undefined;
+        const remValid = !!remembered && !!remAdapter && remAdapter.schemaVersion === remembered.schemaVersion;
+        const cfg: FileConfig = remValid
+          ? { ...remembered, shop: "", datePolicy: remembered.datePolicy ?? "dmy" }
           : { schemaId: b.schemaId, schemaVersion: b.schemaVersion, channel: b.channel, role: b.role, mapping: b.mapping, currency: "VND", shop: "", datePolicy: "dmy" };
         const amb = applyMapping(table, cfg).ambiguousDates;
-        added.push({ id, name: file.name, size: file.size, table, detection, cfg, confirmed: !!remembered || (!detection.ambiguous && amb === 0), ambiguousDates: amb });
+        const confirmed = remValid ? amb === 0 : !detection.ambiguous && amb === 0;
+        added.push({ id, name: file.name, size: file.size, table, bytes, detection, cfg, confirmed, ambiguousDates: amb });
       } catch (e) {
         host.notify(`Không đọc được “${file.name}”: ${(e as Error).message}`, "error");
       }
@@ -146,6 +153,18 @@ export function ReconTool({ host, active }: ToolProps) {
     if (firstAmb) setEditing(firstAmb.id);
     setBusy(false);
     if (input.current) input.current.value = "";
+  }
+
+  /** Đổi dòng tiêu đề → đọc lại tệp, nhận diện lại, bắt buộc xác nhận lại. */
+  async function setHeaderRow(id: string, lineNo: number) {
+    const f = files.find((x) => x.id === id);
+    if (!f || !Number.isInteger(lineNo) || lineNo < 1) return;
+    const table = await readTable(f.bytes, f.name, { fileId: f.id, sheet: f.table.sheet, headerRow: lineNo });
+    if (!table.header.length) return host.notify("Dòng tiêu đề không hợp lệ.", "warning");
+    const detection = detectSchema(table.header, f.name);
+    const b = detection.best!;
+    const cfg: FileConfig = { ...f.cfg, schemaId: b.schemaId, schemaVersion: b.schemaVersion, channel: b.channel, role: b.role, mapping: b.mapping };
+    setFiles((l) => l.map((x) => (x.id === id ? { ...x, table, detection, cfg, confirmed: false, ambiguousDates: applyMapping(table, cfg).ambiguousDates } : x)));
   }
 
   function updateCfg(id: string, patch: Partial<FileConfig>) {
@@ -161,7 +180,8 @@ export function ReconTool({ host, active }: ToolProps) {
           const cand = f.detection.candidates.find((c) => c.schemaId === a.id);
           if (cand) cfg.mapping = cand.mapping;
         }
-        return { ...f, cfg, ambiguousDates: applyMapping(f.table, cfg).ambiguousDates };
+        // Mọi thay đổi (shop, schema, mapping, loại tiền, ngày) đều cần xác nhận lại.
+        return { ...f, cfg, confirmed: false, ambiguousDates: applyMapping(f.table, cfg).ambiguousDates };
       }),
     );
   }
@@ -173,7 +193,7 @@ export function ReconTool({ host, active }: ToolProps) {
     setFiles((l) => l.map((x) => (x.id === f.id ? { ...x, confirmed: true } : x)));
     setEditing(null);
     const saved = ((await host.kv.get<Record<string, FileConfig>>(KV_MAPPINGS)) ?? {}) as Record<string, FileConfig>;
-    saved[headerSig(f.table.header)] = f.cfg;
+    saved[headerSig(f.table.header)] = { ...f.cfg, shop: "" };
     await host.kv.set(KV_MAPPINGS, saved);
   }
 
@@ -198,7 +218,9 @@ export function ReconTool({ host, active }: ToolProps) {
     const pf = parseDmy(from);
     const pt = parseDmy(to);
     if (!pf || !pt || pf > pt) return host.notify("Kỳ đối soát không hợp lệ (dd/mm/yyyy, từ ≤ đến).", "warning");
-    const costNum = cost.trim() ? Number(cost.replace(/\./g, "").replace(",", ".")) : NaN;
+    // Chi phí nhập theo đơn vị chính của loại tiền đối soát → đơn vị nhỏ nhất (USD × 100). Số mơ hồ → không tính lợi nhuận.
+    const costMinor = cost.trim() ? toMinor(cost.trim(), currency) : null;
+    if (costMinor && !costMinor.ok) host.notify(`Chi phí “${cost}” không rõ ràng với ${currency} — chưa tính lợi nhuận.`, "warning");
     setBusy(true);
     setStep(3);
     await new Promise((r) => setTimeout(r, 30));
@@ -215,7 +237,7 @@ export function ReconTool({ host, active }: ToolProps) {
         currency,
         channels: channels.length ? channels : undefined,
         shops: shops.length ? shops : undefined,
-        costs: Number.isFinite(costNum) ? { amount: Math.round(costNum), confirmed: costOk } : undefined,
+        costs: costMinor?.ok ? { amount: costMinor.value, confirmed: costOk } : undefined,
       },
     );
     setRawBySource(raw);
@@ -248,6 +270,8 @@ export function ReconTool({ host, active }: ToolProps) {
     if (!result) return [];
     return result.lines.filter((l) => (statusFilter === "all" || l.status === statusFilter) && (!q || vnIncludes(l.orderId, q) || vnIncludes(l.shop, q) || vnIncludes(l.note, q)));
   }, [result, statusFilter, q]);
+  // Dòng tổng theo đúng các dòng đang hiển thị (bộ lọc trạng thái/tìm kiếm).
+  const shownTotals = useMemo(() => computeTotals(shown, result?.options.currency ?? currency), [shown, result, currency]);
 
   return (
     <div className="rc2">
@@ -521,12 +545,12 @@ export function ReconTool({ host, active }: ToolProps) {
               <tfoot>
                 <tr>
                   <td />
-                  <td colSpan={3}>Tổng ({currency})</td>
-                  <td className="num">{fmtMoney(result.totals.orderAmount, currency)}</td>
-                  <td className="num">{fmtMoney(result.totals.settled, currency)}</td>
-                  <td className="num">{fmtMoney(result.totals.fees, currency)}</td>
-                  <td className="num">{fmtMoney(result.totals.net, currency)}</td>
-                  <td className={`num ${result.totals.diff < 0 ? "neg" : ""}`}>{fmtMoney(result.totals.diff, currency)}</td>
+                  <td colSpan={3}>{shown.length === result.lines.length ? `Tổng (${currency})` : `Tổng ${shown.length} dòng đang lọc (${currency})`}</td>
+                  <td className="num">{fmtMoney(shownTotals.orderAmount, currency)}</td>
+                  <td className="num">{fmtMoney(shownTotals.settled, currency)}</td>
+                  <td className="num">{fmtMoney(shownTotals.fees, currency)}</td>
+                  <td className="num">{fmtMoney(shownTotals.net, currency)}</td>
+                  <td className={`num ${shownTotals.diff < 0 ? "neg" : ""}`}>{fmtMoney(shownTotals.diff, currency)}</td>
                   <td />
                 </tr>
               </tfoot>
@@ -584,6 +608,7 @@ export function ReconTool({ host, active }: ToolProps) {
           file={files.find((f) => f.id === editing)!}
           onChange={(p) => updateCfg(editing, p)}
           onMapping={(m) => updateCfg(editing, { mapping: m })}
+          onHeaderRow={(n) => void setHeaderRow(editing, n)}
           onConfirm={() => void confirmMapping(files.find((f) => f.id === editing)!)}
           onClose={() => setEditing(null)}
         />
@@ -643,7 +668,7 @@ function Kpi({ label, value, cur, icon, danger }: { label: string; value: number
   );
 }
 
-function MappingDialog({ file, onChange, onMapping, onConfirm, onClose }: { file: SrcFile; onChange: (p: Partial<FileConfig>) => void; onMapping: (m: Mapping) => void; onConfirm: () => void; onClose: () => void }) {
+function MappingDialog({ file, onChange, onMapping, onHeaderRow, onConfirm, onClose }: { file: SrcFile; onChange: (p: Partial<FileConfig>) => void; onMapping: (m: Mapping) => void; onHeaderRow: (lineNo: number) => void; onConfirm: () => void; onClose: () => void }) {
   const a = adapterById(file.cfg.schemaId)!;
   const m = file.cfg.mapping;
   const miss = new Set(missingRequired(m, a).flatMap((x) => x.split("|")));
@@ -706,6 +731,21 @@ function MappingDialog({ file, onChange, onMapping, onConfirm, onClose }: { file
         <label className="tk-field">
           <span className="tk-field-label">Shop mặc định (khi tệp không có cột shop)</span>
           <input className="tk-input" value={file.cfg.shop} onChange={(e) => onChange({ shop: e.target.value })} placeholder="Tên shop" />
+        </label>
+        <label className="tk-field">
+          <span className="tk-field-label">Dòng tiêu đề (số dòng trong tệp)</span>
+          <input
+            className="tk-input"
+            type="number"
+            min={1}
+            key={file.table.headerLineNo ?? 0}
+            defaultValue={file.table.headerLineNo ?? ""}
+            onBlur={(e) => {
+              const n = Number(e.target.value);
+              if (n && n !== file.table.headerLineNo) onHeaderRow(n);
+            }}
+            aria-label="Dòng tiêu đề"
+          />
         </label>
       </div>
       <table className="rc2-table rc2-small">

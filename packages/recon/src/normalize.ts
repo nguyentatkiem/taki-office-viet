@@ -1,4 +1,4 @@
-import { isAmbiguousDate, parseDate, parseNumber } from "@taki/vn-tools";
+import { isAmbiguousDate, parseDate } from "@taki/vn-tools";
 import { adapterById } from "./adapters";
 import type { FileConfig, NormalizedRow, OrderStatus, RawTable, RowError } from "./types";
 import { minorDigits } from "./types";
@@ -29,18 +29,65 @@ export function toIsoDate(v: string | number | Date | null, policy: "dmy" | "mdy
   return r.ok ? { ok: true, value: iso(r.value) } : { ok: false, reason: r.reason };
 }
 
-/** Số tiền → số nguyên đơn vị nhỏ nhất. VND ưu tiên kiểu Việt Nam (1.250.000), ngoại tệ ưu tiên kiểu quốc tế (12.50). */
-export function toMinor(v: string | number | Date | null, currency: string): { ok: true; value: number } | { ok: false; reason: string } {
+/**
+ * Số tiền → số nguyên đơn vị nhỏ nhất.
+ * - VND (0 chữ số lẻ): "1.250.000", "1,250,000", "1 250 000" đều là hàng nghìn khi mỗi nhóm đúng 3 chữ số.
+ *   Giá trị có phần lẻ khác 0 hoặc dấu phân cách không rõ ("12,5", "0,5", "12.5") → mơ hồ, đưa vào kiểm tra; không tự nhân/chia.
+ * - Ngoại tệ: ưu tiên kiểu quốc tế (12.50); "1,250"/"1.250" (một dấu + đúng 3 chữ số) là mơ hồ.
+ * - "-", "–", "—" đứng một mình = trống (0). Dấu trừ Unicode (U+2212) và (số) = số âm.
+ */
+export function toMinor(v: string | number | Date | null, currency: string): { ok: true; value: number } | { ok: false; reason: "number" | "ambiguous" } {
   if (v === null || v === "") return { ok: true, value: 0 };
   const d = minorDigits(currency);
-  if (typeof v === "number") return Number.isFinite(v) ? { ok: true, value: Math.round(v * 10 ** d) } : { ok: false, reason: "number" };
+  if (typeof v === "number") {
+    if (!Number.isFinite(v)) return { ok: false, reason: "number" };
+    const x = v * 10 ** d;
+    return Math.abs(x - Math.round(x)) > 1e-6 ? { ok: false, reason: "ambiguous" } : { ok: true, value: Math.round(x) };
+  }
   if (v instanceof Date) return { ok: false, reason: "number" };
-  const s = v.replace(/[A-Za-z₫$€¥]+/g, "").trim();
-  if (!s) return { ok: true, value: 0 };
-  const order: ("vi" | "en")[] = d === 0 ? ["vi", "en"] : ["en", "vi"];
-  for (const p of order) {
-    const r = parseNumber(s, p);
-    if (r.ok) return { ok: true, value: Math.round(r.value * 10 ** d) };
+  let s = v
+    .replace(/[\u2212\uFE63\uFF0D]/g, "-")
+    .replace(/[A-Za-z₫$€¥đĐ]+/g, "")
+    .replace(/[\s\u00A0\u202F\u2009]+/g, " ")
+    .trim();
+  if (!s || /^[-–—]+$/.test(s)) return { ok: true, value: 0 };
+  let neg = false;
+  if (/^\(.*\)$/.test(s)) {
+    neg = true;
+    s = s.slice(1, -1).trim();
+  }
+  if (/^[-+]/.test(s)) {
+    if (s[0] === "-") neg = !neg;
+    s = s.slice(1).trim();
+  }
+  // Khoảng trắng chỉ hợp lệ làm dấu nhóm nghìn.
+  if (/\s/.test(s)) {
+    if (!/^\d{1,3}( \d{3})+$/.test(s)) return { ok: false, reason: "number" };
+    s = s.replace(/ /g, "");
+  }
+  const sign = neg ? -1 : 1;
+  const out = (intPart: string, frac = "") => {
+    const f = frac.replace(/0+$/, "");
+    if (f.length > d) return { ok: false as const, reason: "ambiguous" as const };
+    const value = Number(intPart) * 10 ** d + (f ? Number(f.padEnd(d, "0")) : 0);
+    return Number.isSafeInteger(value) ? { ok: true as const, value: sign * value || 0 } : { ok: false as const, reason: "number" as const };
+  };
+  if (/^\d+$/.test(s)) return out(s);
+  // Nhóm nghìn thuần (không phần lẻ): 1.250.000 / 1,250,000.
+  const pureGroup = /^\d{1,3}([.,])\d{3}(\1\d{3})*$/.exec(s);
+  if (pureGroup) {
+    // Ngoại tệ: "1,250"/"1.250" (một dấu) có thể là 1250 hoặc 1,25 → kiểm tra.
+    if (d > 0 && s.split(pureGroup[1]).length === 2) return { ok: false, reason: "ambiguous" };
+    return out(s.replace(/[.,]/g, ""));
+  }
+  // Nhóm nghìn + phần lẻ với hai dấu khác nhau: 1,250,000.50 / 1.250.000,50.
+  const mixed = /^(\d{1,3}(?:([.,])\d{3})*)([.,])(\d+)$/.exec(s);
+  if (mixed && mixed[2] !== undefined && mixed[2] !== mixed[3]) return out(mixed[1].replace(/[.,]/g, ""), mixed[4]);
+  // Một dấu duy nhất, không phải nhóm 3 chữ số: 12.5 / 12,50 / 0,5.
+  const single = /^(\d+)([.,])(\d{1,2}|\d{4,})$/.exec(s);
+  if (single) {
+    if (d === 0) return single[3].replace(/0+$/, "") ? { ok: false, reason: "ambiguous" } : out(single[1]);
+    return out(single[1], single[3]);
   }
   return { ok: false, reason: "number" };
 }
@@ -83,6 +130,8 @@ export function applyMapping(table: RawTable, cfg: FileConfig): ApplyResult {
       }
     }
   }
+  // Mã giao dịch nguồn (nếu tệp có) — để phân biệt dòng giống hệt nhau trong cùng tệp là trùng thật hay hai giao dịch.
+  const txnCol = table.header.findIndex((h) => /^(mã giao dịch|mã gd|transaction id|transaction no\.?|transaction number|statement id|mã sao kê)$/i.test(h.trim()));
   const col = (cells: RawTable["rows"][number]["cells"], i: number | undefined) => (i === undefined ? null : (cells[i] ?? null));
   const str = (v: string | number | Date | null) => (v === null ? "" : v instanceof Date ? iso(v) : String(v).trim());
   for (const r of table.rows) {
@@ -104,7 +153,7 @@ export function applyMapping(table: RawTable, cfg: FileConfig): ApplyResult {
       const v = col(r.cells, i);
       const x = toMinor(v, currency);
       if (!x.ok) {
-        err(field, str(v), "Số tiền không hợp lệ");
+        err(field, str(v), x.reason === "ambiguous" ? "Số tiền mơ hồ (dấu phân cách hoặc phần lẻ không rõ) — cần kiểm tra, không tự quy đổi" : "Số tiền không hợp lệ");
         bad = true;
         return 0;
       }
@@ -150,6 +199,8 @@ export function applyMapping(table: RawTable, cfg: FileConfig): ApplyResult {
       const kind = amount === 0 && fees !== 0 ? "fee" : refund > 0 && amount === 0 ? "refund" : "order";
       row = { source, channel: cfg.channel, role: "settlement", shop, orderId, kind, amount, refund, fees, payout, currency, date: sd, orderDate: od, status: "completed", raw, fingerprint: "" };
     }
+    const txn = txnCol >= 0 ? str(r.cells[txnCol] ?? null) : "";
+    if (txn) row.txnId = txn;
     row.fingerprint = fnv1a([cfg.channel, cfg.role, orderId, ...Object.values(raw)].join("\u0001"));
     rows.push(row);
   }

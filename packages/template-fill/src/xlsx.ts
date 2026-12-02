@@ -147,6 +147,23 @@ export async function fillXlsx(bytes: Uint8Array, values: FillValues, opts: Fill
   }
   if (stylesChanged && styles) writeXml(zip, "xl/styles.xml", styles);
   if (changed) {
+    // Bỏ giá trị tính sẵn (<v>) của mọi ô công thức: LibreOffice mặc định KHÔNG tính lại khi mở (kể cả có fullCalcOnLoad),
+    // nên giá trị cũ của mẫu sẽ hiện ra / in ra PDF. Không có <v>, cả Excel và LibreOffice đều phải tính.
+    for (const part of worksheetParts(zip)) {
+      const doc = await readXml(zip, part);
+      if (!doc) continue;
+      let stripped = false;
+      for (const c of findAll(doc.root, "c")) {
+        if (!child(c, "f")) continue;
+        const before = c.children.length;
+        c.children = c.children.filter((n) => !(n.type === "el" && n.name === "v"));
+        if (c.children.length !== before || attr(c, "t")) {
+          setAttr(c, "t", null);
+          stripped = true;
+        }
+      }
+      if (stripped) writeXml(zip, part, doc);
+    }
     // Excel/LibreOffice tính lại công thức phụ thuộc ô vừa điền khi mở; bỏ calcChain cũ.
     const wb = await readXml(zip, "xl/workbook.xml");
     if (wb) {
@@ -198,9 +215,18 @@ export async function listXlsxPlaceholders(bytes: Uint8Array): Promise<string[]>
   const zip = await JSZip.loadAsync(bytes.slice());
   const keys = new Set<string>();
   const sst = await readXml(zip, "xl/sharedStrings.xml");
-  const texts = sst ? childrenNamed(sst.root, "si").map(siText) : [];
+  const sis = sst ? childrenNamed(sst.root, "si") : [];
+  const texts: string[] = [];
+  // Chỉ chuỗi dùng chung còn được ô tham chiếu (sau khi điền, sharedStrings vẫn giữ chuỗi mẫu cũ không còn dùng).
   for (const part of worksheetParts(zip)) {
     const doc = await readXml(zip, part);
+    for (const c of doc ? findAll(doc.root, "c") : []) {
+      if (attr(c, "t") === "s") {
+        const v = child(c, "v");
+        const si = v ? sis[Number(textNodeValue(v))] : undefined;
+        if (si) texts.push(siText(si));
+      }
+    }
     for (const is of doc ? findAll(doc.root, "is") : []) texts.push(siText(is));
   }
   for (const s of texts) for (const m of s.matchAll(/\{\{\s*([\w.]+)\s*\}\}/g)) keys.add(m[1]);

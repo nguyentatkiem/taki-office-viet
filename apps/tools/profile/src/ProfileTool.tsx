@@ -37,6 +37,8 @@ export function ProfileTool({ host, active, args }: ToolProps) {
   const [step, setStep] = useState(0);
   const [tplId, setTplId] = useState<string | null>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
+  /** Lựa chọn hồ sơ ở bước chọn mẫu: undefined = chưa chọn (dùng hồ sơ mặc định), null = "Nhập tay". */
+  const [pick, setPick] = useState<string | null | undefined>(undefined);
   const [values, setValues] = useState<Record<string, string>>({});
   const [useLogo, setUseLogo] = useState(true);
   const [showErrors, setShowErrors] = useState(false);
@@ -223,7 +225,7 @@ export function ProfileTool({ host, active, args }: ToolProps) {
           <div className="pr-profile-pick">
             <label>
               Hồ sơ dùng để điền:
-              <select className="tk-select" value={profileId ?? store.defaultId ?? ""} onChange={(e) => setProfileId(e.target.value || null)}>
+              <select className="tk-select" value={(pick === undefined ? store.defaultId : pick) ?? ""} onChange={(e) => setPick(e.target.value || null)}>
                 <option value="">— Nhập tay —</option>
                 {store.profiles.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -248,7 +250,7 @@ export function ProfileTool({ host, active, args }: ToolProps) {
                       {t.format.toUpperCase()} · {t.fields?.length ?? 0} trường
                     </span>
                   </div>
-                  <Button variant="primary" onClick={() => start(t, profileId ?? store.defaultId)}>
+                  <Button variant="primary" onClick={() => start(t, pick === undefined ? store.defaultId : pick)}>
                     Chọn mẫu
                   </Button>
                 </div>

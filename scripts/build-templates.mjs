@@ -235,8 +235,15 @@ s1.background = { color: "FFFFFF" };
 s1.addImage({ data: "image/png;base64," + LOGO.toString("base64"), x: 0.6, y: 0.5, w: 1.8, h: 0.6, objectName: "{{company.logo}}", altText: "{{company.logo}}" });
 s1.addText("BÁO CÁO TUẦN", { x: 0.8, y: 2.3, w: 11.7, h: 1.2, fontFace: "Arial", fontSize: 44, bold: true, color: blue, align: "center" });
 s1.addText("{{report.week}}", { x: 0.8, y: 3.5, w: 11.7, h: 0.6, fontFace: "Arial", fontSize: 20, color: "444444", align: "center" });
-s1.addText("{{company.name}} · {{report.department}}", { x: 0.8, y: 4.2, w: 11.7, h: 0.5, fontFace: "Arial", fontSize: 14, color: "777777", align: "center" });
-s1.addText("Người báo cáo: {{company.signer}}", { x: 0.8, y: 4.8, w: 11.7, h: 0.5, fontFace: "Arial", fontSize: 14, color: "777777", align: "center" });
+// Phòng ban ở dòng riêng (không có dấu "·" nối) — để trống phòng ban không để lại dấu thừa.
+s1.addText(
+  [
+    { text: "{{company.name}}", options: { breakLine: true } },
+    { text: "{{report.department}}" },
+  ],
+  { x: 0.8, y: 4.1, w: 11.7, h: 0.8, fontFace: "Arial", fontSize: 14, color: "777777", align: "center" },
+);
+s1.addText("Người báo cáo: {{company.signer}}", { x: 0.8, y: 4.95, w: 11.7, h: 0.5, fontFace: "Arial", fontSize: 14, color: "777777", align: "center" });
 const bullets = (slide, title, list) => {
   slide.addShape(deck.ShapeType.rect, { x: 0.6, y: 0.5, w: 12.1, h: 0.9, fill: { color: "E3ECFB" }, line: { color: "E3ECFB" } });
   slide.addText(title, { x: 0.8, y: 0.5, w: 11.7, h: 0.9, fontFace: "Arial", fontSize: 28, bold: true, color: blue });
@@ -264,7 +271,7 @@ const thuChiTpl = pv(
     .join("")}</table>`,
 );
 const tuanTpl = pv(
-  `<div style="border:1px solid #d5dbe5;padding:12px 14px;height:250px">${LOGO_TOKEN}<h1 style="color:#1f5fd1;text-align:center;font-size:20px;margin:6px 0 2px">BÁO CÁO TUẦN</h1><div style="text-align:center;font-size:11px;color:#444">{{report.week}}</div><div style="text-align:center;font-size:9px;color:#777;margin-top:4px">{{company.name}} · {{report.department}}</div><div style="text-align:center;font-size:9px;color:#777">Người báo cáo: {{company.signer}}</div><div style="background:#e3ecfb;font-weight:700;padding:4px 8px;margin-top:12px;font-size:11px">1. Kết quả công việc</div><ul style="margin:6px 0;padding-left:18px"><li>Hoàn thành 100% các đầu việc theo kế hoạch.</li><li>Bàn giao bản thử nghiệm cho khách hàng.</li></ul></div>`,
+  `<div style="border:1px solid #d5dbe5;padding:12px 14px;height:250px">${LOGO_TOKEN}<h1 style="color:#1f5fd1;text-align:center;font-size:20px;margin:6px 0 2px">BÁO CÁO TUẦN</h1><div style="text-align:center;font-size:11px;color:#444">{{report.week}}</div><div style="text-align:center;font-size:9px;color:#777;margin-top:4px">{{company.name}}</div><div style="text-align:center;font-size:9px;color:#777">{{report.department}}</div><div style="text-align:center;font-size:9px;color:#777">Người báo cáo: {{company.signer}}</div><div style="background:#e3ecfb;font-weight:700;padding:4px 8px;margin-top:12px;font-size:11px">1. Kết quả công việc</div><ul style="margin:6px 0;padding-left:18px"><li>Hoàn thành 100% các đầu việc theo kế hoạch.</li><li>Bàn giao bản thử nghiệm cho khách hàng.</li></ul></div>`,
 );
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 /** Bản xem trước cho Kho mẫu: điền dữ liệu mẫu hư cấu, logo hiển thị khung giữ chỗ. */

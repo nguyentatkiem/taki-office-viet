@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { convertLegacy, type LegacyEncoding } from "./convert";
+import { convertLegacy, convertLegacySegments, type LegacyEncoding } from "./convert";
 import { classifyFont, encodingOfFont, type FontInfo } from "./fonts";
 import { suspiciousWords } from "./syllable";
 
@@ -42,16 +42,56 @@ function attr(tag: string, name: string): string | null {
   return m ? m[1] : null;
 }
 
-/** Phông ascii/hAnsi của một khối rPr. */
+/** Bỏ phần thuộc tính CŨ của theo dõi thay đổi (<w:rPrChange>…</w:rPrChange>) để chỉ đọc/ghi thuộc tính hiện hành. */
+function splitRPrChange(rPr: string): { head: string; change: string; tail: string } {
+  const i = rPr.indexOf("<w:rPrChange");
+  if (i < 0) return { head: rPr, change: "", tail: "" };
+  const close = "</w:rPrChange>";
+  const j = rPr.indexOf(close, i);
+  const selfClose = /^<w:rPrChange\b[^>]*\/>/.exec(rPr.slice(i));
+  const end = selfClose ? i + selfClose[0].length : j < 0 ? rPr.length : j + close.length;
+  return { head: rPr.slice(0, i), change: rPr.slice(i, end), tail: rPr.slice(end) };
+}
+const currentRPr = (rPr: string) => {
+  const p = splitRPrChange(rPr);
+  return p.head + p.tail;
+};
+
+/** Phông ascii/hAnsi của một khối rPr (bỏ qua thuộc tính cũ trong w:rPrChange). */
 function rFontsOf(rPr: string): string | null {
-  const m = /<w:rFonts\b[^>]*>/.exec(rPr);
+  const m = /<w:rFonts\b[^>]*>/.exec(currentRPr(rPr));
   if (!m) return null;
   return attr(m[0], "w:ascii") ?? attr(m[0], "w:hAnsi") ?? attr(m[0], "w:cs");
+}
+/** Kiểu ký tự (w:rStyle) của run. */
+function rStyleOf(rPr: string): string | null {
+  const m = /<w:rStyle\b[^>]*>/.exec(currentRPr(rPr));
+  return m ? attr(m[0], "w:val") : null;
+}
+
+/** Vị trí kết thúc của phần tử <w:rPr> bắt đầu tại `at` (đếm lồng nhau — w:rPrChange chứa w:rPr con). */
+function rPrEnd(xml: string, at: number): number {
+  const re = /<w:rPr\/>|<w:rPr\b[^>]*>|<\/w:rPr>/g;
+  re.lastIndex = at;
+  let depth = 0;
+  for (let m = re.exec(xml); m; m = re.exec(xml)) {
+    if (m[0] === "</w:rPr>") depth--;
+    else if (!m[0].endsWith("/>")) depth++;
+    if (depth === 0) return m.index + m[0].length;
+  }
+  return xml.length;
 }
 
 interface StyleFonts {
   defaultFont: string | null;
   styles: Map<string, { font: string | null; basedOn: string | null }>;
+}
+
+/** rPr đầu tiên (cân bằng lồng nhau) trong một đoạn XML. */
+function firstRPr(xml: string): string | null {
+  const m = /<w:rPr\b[^>]*>/.exec(xml);
+  if (!m || m[0].endsWith("/>")) return null;
+  return xml.slice(m.index, rPrEnd(xml, m.index));
 }
 
 function readStyles(xml: string | null): StyleFonts {
@@ -63,9 +103,9 @@ function readStyles(xml: string | null): StyleFonts {
     const id = attr(m[1], "w:styleId");
     if (!id) continue;
     const based = /<w:basedOn\s+w:val="([^"]*)"/.exec(m[2]);
-    const rpr = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(m[2]);
-    out.styles.set(id, { font: rpr ? rFontsOf(rpr[0]) : null, basedOn: based ? based[1] : null });
-    if (/w:default="1"/.test(m[1]) && /w:type="paragraph"/.test(m[1]) && rpr && rFontsOf(rpr[0])) out.defaultFont = rFontsOf(rpr[0]);
+    const rpr = firstRPr(m[2].replace(/<w:pPr\b[\s\S]*?<\/w:pPr>/, ""));
+    out.styles.set(id, { font: rpr ? rFontsOf(rpr) : null, basedOn: based ? based[1] : null });
+    if (/w:default="1"/.test(m[1]) && /w:type="paragraph"/.test(m[1]) && rpr && rFontsOf(rpr)) out.defaultFont = rFontsOf(rpr);
   }
   return out;
 }
@@ -81,18 +121,31 @@ function styleFont(sf: StyleFonts, id: string | null): string | null {
   return null;
 }
 
-const TOKEN = /<w:p\b[^>]*\/>|<w:p\b[^>]*>|<\/w:p>|<w:pStyle\b[^>]*\/>|<w:r\b[^>]*\/>|<w:r\b[^>]*>|<\/w:r>|<w:rPr\/>|<w:rPr>[\s\S]*?<\/w:rPr>|<w:t\b[^>]*\/>|<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g;
+const TOKEN = /<w:p\b[^>]*\/>|<w:p\b[^>]*>|<\/w:p>|<w:pStyle\b[^>]*\/>|<w:r\b[^>]*\/>|<w:r\b[^>]*>|<\/w:r>|<w:rPr\/>|<w:rPr>|<w:t\b[^>]*\/>|<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g;
 
 interface RunCtx {
   openPiece: number;
   rPrPiece: number | null;
   font: string | null;
+  /** Phông lấy từ kiểu ký tự (w:rStyle) — sẽ đặt phông trực tiếp cho run khi chuyển. */
+  styleFont: string | null;
   fontFixed?: boolean;
+}
+
+interface Segment {
+  piece: number;
+  open: string;
+  raw: string;
+  conv: string;
+  convertible: boolean;
+  upper: boolean;
+  font: string | null;
+  run: RunCtx | undefined;
 }
 
 /**
  * Đi qua một phần XML của DOCX: tập hợp văn bản theo đoạn (đoạn trong cùng khi lồng textbox),
- * và tuỳ chọn ghi lại phần đã chuyển.
+ * chuyển cả đoạn như một chuỗi (dấu VNI/VIQR có thể nằm ở run sau) rồi ghi lại từng w:t.
  */
 function walkDocxPart(
   xml: string,
@@ -103,71 +156,111 @@ function walkDocxPart(
 ): string {
   const pieces: string[] = [];
   let last = 0;
-  const paraStack: { index: number; style: string | null; before: string; after: string }[] = [];
+  const paraStack: { index: number; style: string | null; segs: Segment[] }[] = [];
   const runStack: RunCtx[] = [];
   const fixes: { piece: number; font: string; insert: boolean }[] = [];
-  const effFont = (run: RunCtx | undefined) => run?.font ?? styleFont(sf, paraStack[paraStack.length - 1]?.style ?? null) ?? sf.defaultFont;
+  const effFont = (run: RunCtx | undefined) => run?.font ?? run?.styleFont ?? styleFont(sf, paraStack[paraStack.length - 1]?.style ?? null) ?? sf.defaultFont;
   const shouldConvert = (font: string | null) => {
     if (ctx.mode === "all" || !ctx.legacyInDoc) return true;
     return !!font && encodingOfFont(font) === ctx.enc;
   };
-  for (const m of xml.matchAll(TOKEN)) {
-    const tok = m[0];
-    const at = m.index ?? 0;
+  /** Chuyển các đoạn chữ liên tiếp cùng loại (cùng được chuyển, cùng chế độ chữ HOA) như một chuỗi. */
+  const convertSegs = (segs: Segment[]) => {
+    for (let i = 0; i < segs.length; ) {
+      if (!segs[i].convertible) {
+        i++;
+        continue;
+      }
+      let j = i + 1;
+      while (j < segs.length && segs[j].convertible && segs[j].upper === segs[i].upper) j++;
+      const group = segs.slice(i, j);
+      const outs = convertLegacySegments(
+        group.map((g) => g.raw),
+        ctx.enc,
+        { tcvn3Uppercase: group[0].upper },
+      );
+      group.forEach((g, k) => (g.conv = outs[k]));
+      i = j;
+    }
+  };
+  const writeSegs = (segs: Segment[], include: boolean) => {
+    if (!write || !include) return;
+    for (const g of segs) {
+      if (g.conv === g.raw) continue;
+      pieces[g.piece] = g.open + encodeXml(g.conv.replace(XML_INVALID, "")) + "</w:t>";
+      // Đổi phông cũ → phông Unicode cho run đã chuyển (một lần mỗi run)
+      const run = g.run;
+      if (write.replaceFonts && run && !run.fontFixed) {
+        const sug = g.font ? classifyFont(g.font).suggestion : null;
+        if (sug) {
+          run.fontFixed = true;
+          if (run.rPrPiece !== null) fixes.push({ piece: run.rPrPiece, font: sug, insert: false });
+          else fixes.push({ piece: run.openPiece, font: sug, insert: true });
+        }
+      }
+    }
+  };
+  TOKEN.lastIndex = 0;
+  for (let m = TOKEN.exec(xml); m; m = TOKEN.exec(xml)) {
+    let tok = m[0];
+    const at = m.index;
+    if (tok === "<w:rPr>") {
+      tok = xml.slice(at, rPrEnd(xml, at));
+      TOKEN.lastIndex = at + tok.length;
+    }
     pieces.push(xml.slice(last, at));
     last = at + tok.length;
-    let emit = tok;
     if (tok.startsWith("<w:p") && !tok.startsWith("<w:pStyle")) {
-      if (!tok.endsWith("/>")) paraStack.push({ index: ctx.next++, style: null, before: "", after: "" });
-      else {
-        ctx.next++;
-      }
+      if (!tok.endsWith("/>")) paraStack.push({ index: ctx.next++, style: null, segs: [] });
+      else ctx.next++;
     } else if (tok === "</w:p>") {
       const p = paraStack.pop();
-      if (p && (p.before || p.after)) {
-        rows.push({ index: p.index, before: p.before, after: p.after, changed: p.before !== p.after, suspicious: suspiciousWords(p.after).map((s) => s.word) });
+      if (p && p.segs.length) {
+        convertSegs(p.segs);
+        const before = p.segs.map((g) => g.raw).join("");
+        const after = p.segs.map((g) => g.conv).join("");
+        if (before || after) rows.push({ index: p.index, before, after, changed: before !== after, suspicious: suspiciousWords(after).map((s) => s.word) });
+        writeSegs(p.segs, !write || write.include(p.index));
       }
     } else if (tok.startsWith("<w:pStyle")) {
       const p = paraStack[paraStack.length - 1];
       if (p) p.style = attr(tok, "w:val");
     } else if (tok.startsWith("<w:r") && !tok.startsWith("<w:rPr")) {
-      if (!tok.endsWith("/>")) runStack.push({ openPiece: pieces.length, rPrPiece: null, font: null });
+      if (!tok.endsWith("/>")) runStack.push({ openPiece: pieces.length, rPrPiece: null, font: null, styleFont: null });
     } else if (tok === "</w:r>") {
       runStack.pop();
     } else if (tok.startsWith("<w:rPr")) {
       const run = runStack[runStack.length - 1];
       if (run && run.rPrPiece === null) {
         run.font = rFontsOf(tok);
+        run.styleFont = styleFont(sf, rStyleOf(tok));
         run.rPrPiece = pieces.length;
       }
     } else if (tok.startsWith("<w:t") && !tok.endsWith("/>")) {
       const p = paraStack[paraStack.length - 1];
       const run = runStack[runStack.length - 1];
       const font = effFont(run);
-      const raw = decodeXml(m[1] ?? "");
-      let conv = raw;
-      if (shouldConvert(font)) {
-        conv = convertLegacy(raw, ctx.enc, { tcvn3Uppercase: !!font && classifyFont(font).uppercase });
-      }
-      if (p) {
-        p.before += raw;
-        p.after += conv;
-      }
-      if (write && conv !== raw && (!p || write.include(p.index))) {
-        const open = /^<w:t\b[^>]*>/.exec(tok)![0];
-        emit = open + encodeXml(conv.replace(XML_INVALID, "")) + "</w:t>";
-        // Đổi phông cũ → phông Unicode cho run đã chuyển (một lần mỗi run)
-        if (write.replaceFonts && run && !run.fontFixed) {
-          const sug = font ? classifyFont(font).suggestion : null;
-          if (sug) {
-            run.fontFixed = true;
-            if (run.rPrPiece !== null) fixes.push({ piece: run.rPrPiece, font: sug, insert: false });
-            else fixes.push({ piece: run.openPiece, font: sug, insert: true });
-          }
-        }
+      const seg: Segment = {
+        piece: pieces.length,
+        open: /^<w:t\b[^>]*>/.exec(tok)![0],
+        raw: decodeXml(m[1] ?? ""),
+        conv: "",
+        convertible: shouldConvert(font),
+        upper: !!font && classifyFont(font).uppercase,
+        font,
+        run,
+      };
+      seg.conv = seg.raw;
+      if (p) p.segs.push(seg);
+      else {
+        // w:t ngoài đoạn văn (hiếm): chuyển riêng.
+        pieces.push(tok);
+        convertSegs([seg]);
+        writeSegs([seg], true);
+        continue;
       }
     }
-    pieces.push(emit);
+    pieces.push(tok);
   }
   pieces.push(xml.slice(last));
   if (!write) return xml;
@@ -179,12 +272,17 @@ function walkDocxPart(
   return pieces.join("");
 }
 
+/** Đặt phông cho run: chỉ sửa thuộc tính hiện hành (không đụng w:rPrChange); w:rFonts đứng sau w:rStyle theo thứ tự schema. */
 function setRunFonts(rPr: string, font: string): string {
-  if (rPr === "<w:rPr/>") return `<w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"/></w:rPr>`;
-  if (/<w:rFonts\b/.test(rPr)) {
-    return rPr.replace(/<w:rFonts\b[^>]*?(\/?)>/, (_m, slash: string) => `<w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"${slash ? "/" : ""}>`);
-  }
-  return rPr.replace("<w:rPr>", `<w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"/>`);
+  const tag = `<w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"/>`;
+  if (rPr === "<w:rPr/>") return `<w:rPr>${tag}</w:rPr>`;
+  const { head, change, tail } = splitRPrChange(rPr);
+  const fix = (part: string) => part.replace(/<w:rFonts\b[^>]*?(\/?)>/, (_m, slash: string) => `<w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"${slash ? "/" : ""}>`);
+  if (/<w:rFonts\b/.test(head)) return fix(head) + change + tail;
+  if (/<w:rFonts\b/.test(tail)) return head + change + fix(tail);
+  const rs = /<w:rStyle\b[^>]*\/>/.exec(head);
+  if (rs) return head.slice(0, rs.index + rs[0].length) + tag + head.slice(rs.index + rs[0].length) + change + tail;
+  return head.replace(/^<w:rPr>/, () => `<w:rPr>${tag}`) + change + tail;
 }
 
 async function loadZip(bytes: Uint8Array) {
@@ -289,7 +387,8 @@ export async function convertXlsxText(bytes: Uint8Array, enc: LegacyEncoding, op
       const whole = ss.slice(u.start, u.end);
       if (include(idx)) {
         const r = convertTNodes(u.inner, enc);
-        out += whole.replace(u.inner, r.xml);
+        // Hàm thay thế: chuỗi dữ liệu có thể chứa "$&", "$'"… (không được hiểu là mẫu thay thế).
+        out += whole.replace(u.inner, () => r.xml);
       } else {
         allIncluded = false;
         out += whole;

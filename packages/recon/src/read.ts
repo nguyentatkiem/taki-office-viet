@@ -4,8 +4,31 @@ import type { RawTable } from "./types";
 
 const isZip = (b: Uint8Array) => b.length > 4 && b[0] === 0x50 && b[1] === 0x4b;
 
-/** Đọc CSV/TSV (mọi bảng mã, delimiter) hoặc XLSX (sheet đầu hoặc sheet chỉ định). Dòng tiêu đề = dòng không rỗng đầu tiên. */
-export async function readTable(bytes: Uint8Array, fileName: string, opts: { fileId?: string; sheet?: string } = {}): Promise<RawTable & { sheets?: string[] }> {
+type Cell = string | number | Date | null;
+const filled = (c: Cell) => c !== null && String(c).trim() !== "";
+const isLabel = (c: Cell) => typeof c === "string" && c.trim() !== "" && !/^[-+(]?[\d.,\s/:%₫$-]+\)?$/.test(c.trim());
+
+/**
+ * Chọn dòng tiêu đề: bỏ qua các dòng tiêu đề báo cáo/kỳ phía trên (thường chỉ 1–2 ô).
+ * Dòng tiêu đề = dòng đầu tiên (trong 30 dòng đầu) có ≥ 2 ô chữ và số ô chữ ≥ 60% số ô có dữ liệu của dòng rộng nhất.
+ * Người dùng có thể chỉ định `headerRow` (số dòng như Excel hiển thị).
+ */
+export function pickHeaderIndex(rows: { cells: Cell[]; lineNo: number }[], headerRow?: number): number {
+  if (headerRow !== undefined) {
+    const i = rows.findIndex((r) => r.lineNo === headerRow);
+    if (i >= 0) return i;
+  }
+  const head = rows.slice(0, 30);
+  const widest = Math.max(0, ...head.map((r) => r.cells.filter(filled).length));
+  const i = head.findIndex((r) => {
+    const labels = r.cells.filter(isLabel).length;
+    return labels >= 2 && labels >= Math.ceil(widest * 0.6);
+  });
+  return i >= 0 ? i : rows.findIndex((r) => r.cells.some(filled));
+}
+
+/** Đọc CSV/TSV (mọi bảng mã, delimiter) hoặc XLSX (sheet đầu hoặc sheet chỉ định). Dòng tiêu đề: xem `pickHeaderIndex`. */
+export async function readTable(bytes: Uint8Array, fileName: string, opts: { fileId?: string; sheet?: string; headerRow?: number } = {}): Promise<RawTable & { sheets?: string[]; headerLineNo?: number }> {
   const fileId = opts.fileId ?? fileName;
   if (isZip(bytes)) {
     const wb = new ExcelJS.Workbook();
@@ -20,19 +43,23 @@ export async function readTable(bytes: Uint8Array, fileName: string, opts: { fil
       for (let c = 1; c <= cnt; c++) cells.push(cellValue(row.getCell(c).value));
       all.push({ cells, lineNo: n });
     });
-    const hi = all.findIndex((r) => r.cells.some((c) => c !== null && String(c).trim() !== ""));
+    const hi = pickHeaderIndex(all, opts.headerRow);
     if (hi < 0) return { fileId, fileName, sheet: ws.name, header: [], rows: [], sheets };
     const header = all[hi].cells.map((c) => (c === null ? "" : String(c).trim()));
-    return { fileId, fileName, sheet: ws.name, header, rows: all.slice(hi + 1).filter((r) => r.cells.some((c) => c !== null && String(c).trim() !== "")), sheets };
+    return { fileId, fileName, sheet: ws.name, header, headerLineNo: all[hi].lineNo, rows: all.slice(hi + 1).filter((r) => r.cells.some(filled)), sheets };
   }
   const { text } = decodeText(bytes);
-  const delim = /\.tsv$/i.test(fileName) ? "\t" : detectDelimiter(text);
+  // Bỏ các dòng tiêu đề báo cáo (không có dấu phân cách) phía trên khi đoán dấu phân cách.
+  const lines = text.split(/\r?\n/);
+  const firstTabular = lines.findIndex((l, i) => i < 30 && /[;,\t|]/.test(l));
+  const delim = /\.tsv$/i.test(fileName) ? "\t" : detectDelimiter(firstTabular > 0 ? lines.slice(firstTabular).join("\n") : text);
   const recs = parseCsvRecords(text, delim);
-  const hi = recs.findIndex((r) => r.fields.some((f) => f.trim() !== ""));
+  const hi = pickHeaderIndex(recs.map((r) => ({ cells: r.fields, lineNo: r.line })), opts.headerRow);
   if (hi < 0) return { fileId, fileName, header: [], rows: [] };
   return {
     fileId,
     fileName,
+    headerLineNo: recs[hi].line,
     header: recs[hi].fields.map((f) => f.trim()),
     rows: recs
       .slice(hi + 1)

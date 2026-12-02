@@ -1,5 +1,5 @@
 import { convertLegacy, type LegacyEncoding } from "./convert";
-import { suspiciousWords, tokenize } from "./syllable";
+import { hasVietnameseDiacritics, suspiciousWords, tokenize } from "./syllable";
 
 export type DetectedEncoding = LegacyEncoding | "unicode";
 
@@ -41,6 +41,15 @@ export function detectEncoding(text: string): Detection {
     const bad = suspiciousWords(text).length;
     return { encoding: "unicode", confidence: bad ? 0.7 : 0.98, evidence: "Văn bản đã dùng chữ Việt Unicode dựng sẵn.", scores: zero };
   }
+  // Chữ Việt chỉ dùng dấu có trong Latin-1 (Giá bán, Bà Tâm, Hà Nội…): nếu mọi từ đều là chữ cái hợp lệ (không có ký tự "rác"
+  // kiểu ¸ µ ­ Ö ä) và hầu hết từ có dấu là âm tiết tiếng Việt đúng → đã là Unicode, KHÔNG chuyển.
+  const suspicious = suspiciousWords(text);
+  const hasDiacritics = hasVietnameseDiacritics(text);
+  if (hasDiacritics && !suspicious.some((w) => w.reason === "garbage")) {
+    const marked = tokenize(text).filter((w) => hasVietnameseDiacritics(w.word)).length || 1;
+    const invalid = suspicious.length;
+    if (invalid / marked <= 0.2) return { encoding: "unicode", confidence: invalid ? 0.85 : 0.95, evidence: "Các từ có dấu đều là chữ Việt Unicode hợp lệ — giữ nguyên.", scores: zero };
+  }
   const cand: LegacyEncoding[] = ["tcvn3", "vni", "viqr"];
   const res = cand.map((e) => ({ e, ...score(text, e) }));
   const scores = { ...zero };
@@ -48,7 +57,8 @@ export function detectEncoding(text: string): Detection {
   res.sort((a, b) => b.value - a.value);
   const best = res[0];
   const words = tokenize(text).length || 1;
-  if (best.changed === 0 || best.value <= 0) {
+  // Văn bản có chữ Việt/Latin có dấu: bảng mã cũ chỉ được chọn khi chuyển đổi thật sự sửa được từ lỗi.
+  if (best.changed === 0 || best.value <= 0 || (hasDiacritics && best.fixed === 0)) {
     return { encoding: "unicode", confidence: 0.6, evidence: "Không thấy mẫu ký tự của bảng mã cũ (có thể là văn bản không dấu hoặc đã là Unicode).", scores };
   }
   const second = res[1]?.value ?? 0;

@@ -1,5 +1,6 @@
 import PptxGenJS from "pptxgenjs";
 import { periodLabel } from "./export";
+import { isCancelled } from "./reconcile";
 import type { Channel, ReconResult } from "./types";
 import { CHANNEL_LABEL, minorDigits } from "./types";
 
@@ -66,9 +67,10 @@ export async function buildReportPptx(r: ReconResult, opts: ReportOptions = {}):
 
   // Doanh thu theo kênh (chỉ dòng cùng loại tiền đối soát)
   const byCh = new Map<Channel, { rev: number; paid: number }>();
-  for (const l of r.lines.filter((x) => x.currency === cur && x.status !== "Đã hủy")) {
+  // Đơn hủy không tính doanh thu (kể cả đơn hủy vẫn có tiền quyết toán, trạng thái "Lệch"); tiền đã thanh toán vẫn hiển thị.
+  for (const l of r.lines.filter((x) => x.currency === cur)) {
     const e = byCh.get(l.channel) ?? { rev: 0, paid: 0 };
-    e.rev += l.orderAmount ?? 0;
+    e.rev += isCancelled(l) ? 0 : (l.orderAmount ?? 0);
     e.paid += l.settled ?? 0;
     byCh.set(l.channel, e);
   }

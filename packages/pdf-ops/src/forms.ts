@@ -33,6 +33,8 @@ export interface FormField {
   readOnly: boolean;
   required: boolean;
   multiline: boolean;
+  /** Danh sách chọn nhiều (optionlist có cờ MultiSelect). */
+  multiSelect?: boolean;
   maxLength?: number;
   widgets: FormWidget[];
   /** Chỉ với chữ ký số: trường đã có giá trị /V (đã ký). Ứng dụng KHÔNG xác minh tính hợp lệ. */
@@ -105,6 +107,7 @@ export async function listFormFields(bytes: Uint8Array): Promise<FormField[]> {
     let value: FormField["value"] = null;
     let options: string[] = [];
     let multiline = false;
+    let multiSelect = false;
     let maxLength: number | undefined;
     try {
       if (f instanceof PDFTextField) {
@@ -121,12 +124,13 @@ export async function listFormFields(bytes: Uint8Array): Promise<FormField[]> {
       } else if (f instanceof PDFOptionList) {
         value = f.getSelected();
         options = f.getOptions();
+        multiSelect = f.isMultiselect();
       }
     } catch {
       /* giá trị hỏng: để null */
     }
     const signed = type === "signature" ? !!f.acroField.dict.get(PDFName.of("V")) : undefined;
-    return { name: f.getName(), type, value, options, readOnly: f.isReadOnly(), required: f.isRequired(), multiline, maxLength, widgets: widgetsOf(doc, f), signed };
+    return { name: f.getName(), type, value, options, readOnly: f.isReadOnly(), required: f.isRequired(), multiline, maxLength, multiSelect, widgets: widgetsOf(doc, f), signed };
   });
 }
 
@@ -172,12 +176,16 @@ export async function fillForm(bytes: Uint8Array, values: Record<string, string 
       if (v === true || v === "true") f.check();
       else f.uncheck();
     } else if (f instanceof PDFRadioGroup) {
+      // Chuỗi rỗng = bỏ chọn (trước đây bị bỏ qua nên không xóa được lựa chọn).
       if (typeof v === "string" && v) f.select(v);
+      else f.clear();
     } else if (f instanceof PDFDropdown) {
       if (typeof v === "string" && v) f.select(v);
+      else f.clear();
     } else if (f instanceof PDFOptionList) {
-      const arr = Array.isArray(v) ? v : typeof v === "string" && v ? [v] : [];
+      const arr = Array.isArray(v) ? v.filter(Boolean) : typeof v === "string" && v ? [v] : [];
       if (arr.length) f.select(arr);
+      else f.clear();
     }
   }
   if (unicode) {

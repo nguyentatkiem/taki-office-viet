@@ -106,6 +106,35 @@ export function mermaidBlocks(html: string): string[] {
   return [...html.matchAll(/<div class="mermaid-block"[^>]*data-mermaid="([^"]*)"/g)].map((m) => decodeURIComponent(m[1]));
 }
 
+/**
+ * Gỡ cấu hình nhúng của Mermaid có thể chèn CSS tùy ý vào tệp xuất: chỉ thị `%%{…}%%` chứa themeCSS/fontFamily/
+ * themeVariables (hoặc escape \\u/\\x để giấu khóa) và các khóa đó trong frontmatter `config:`. Chỉ thị khác (theme, wrap…) được giữ.
+ */
+export function stripMermaidConfig(code: string): string {
+  let out = code.replace(/%%\{[\s\S]*?\}%%/g, (m) => (/themecss|fontfamily|themevariables|\\u|\\x/i.test(m) ? "" : m));
+  const fm = /^(\s*---\r?\n)([\s\S]*?)(\r?\n---\s*(?:\r?\n|$))/.exec(out);
+  if (fm) {
+    // Bỏ khóa nguy hiểm cùng các dòng con thụt sâu hơn (giá trị nhiều dòng của YAML).
+    const lines = fm[2].split(/\r?\n/);
+    const kept: string[] = [];
+    let dropIndent = -1;
+    for (const line of lines) {
+      const ind = /^\s*/.exec(line)![0].length;
+      if (dropIndent >= 0 && (line.trim() === "" || ind > dropIndent)) continue;
+      dropIndent = -1;
+      if (/^\s*['"]?(themeCSS|fontFamily|themeVariables)['"]?\s*:/i.test(line)) {
+        dropIndent = ind;
+        continue;
+      }
+      kept.push(line);
+    }
+    out = fm[1] + kept.join("\n") + fm[3] + out.slice(fm[0].length);
+  }
+  // Chỉ thị bị cắt lệch (chuỗi chứa "}%%"): còn sót khóa nguy hiểm → bỏ mọi dòng có "%%".
+  if (/themecss|fontfamily|themevariables/i.test(out)) out = out.split(/\r?\n/).filter((l) => !l.includes("%%")).join("\n");
+  return out;
+}
+
 /** Thay khối Mermaid thứ i bằng SVG (đã làm sạch) hoặc thông báo lỗi riêng cho khối đó. */
 export function replaceMermaidBlocks(html: string, results: ({ svg: string } | { error: string })[]): string {
   let i = 0;

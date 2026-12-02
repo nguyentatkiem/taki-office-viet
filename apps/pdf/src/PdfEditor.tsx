@@ -93,7 +93,7 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
   const [encrypted, setEncrypted] = useState(false);
   const [perms, setPerms] = useState<PdfPermissions>(ALL_PERMS);
   const [fields, setFields] = useState<FormField[]>([]);
-  const [formValues, setFormValues] = useState<Record<string, string | boolean>>({});
+  const [formValues, setFormValues] = useState<Record<string, string | boolean | string[]>>({});
   const [flatten, setFlatten] = useState(false);
   const [redBoxes, setRedBoxes] = useState<Map<number, Rect[]>>(new Map());
   const [signImg, setSignImg] = useState<{ bytes: Uint8Array; mime: "image/png" | "image/jpeg"; ratio: number; name: string } | null>(null);
@@ -139,7 +139,7 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
     setEncrypted(enc);
     setPerms(await readPermissions(proxy));
     setFields(ff);
-    setFormValues(Object.fromEntries(ff.filter((f) => f.type !== "signature" && f.type !== "button").map((f) => [f.name, typeof f.value === "boolean" ? f.value : Array.isArray(f.value) ? f.value[0] ?? "" : f.value ?? ""])));
+    setFormValues(Object.fromEntries(ff.filter((f) => f.type !== "signature" && f.type !== "button").map((f) => [f.name, initialFormValue(f)])));
     setPdf(proxy);
     setSizes(sz);
     setInfo(inf);
@@ -434,18 +434,23 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
   };
   const placeSign = (page: number, pt: { x: number; y: number }) => {
     if (!signImg) return;
-    const width = 150;
-    const height = width * signImg.ratio;
+    // Kích thước HIỂN THỊ (rộng 150pt). Trên trang xoay 90/270°, tọa độ PDF chưa xoay đảo rộng/cao.
+    const dispW = 150;
+    const dispH = dispW * signImg.ratio;
+    const rot = (((info?.pages[page]?.rotation ?? 0) % 360) + 360) % 360;
+    const swap = rot === 90 || rot === 270;
+    const width = swap ? dispH : dispW;
+    const height = swap ? dispW : dispH;
     void mutate((b) => placeImage(b, page, { x: pt.x - width / 2, y: pt.y - height / 2, width, height }, signImg.bytes, signImg.mime), "Đã đặt chữ ký ảnh (không phải chữ ký số).");
   };
 
   // ---------- Biểu mẫu ----------
   const applyForm = async () => {
-    const changed: Record<string, string | boolean> = {};
+    const changed: Record<string, string | boolean | string[]> = {};
     for (const f of fields) {
       if (!(f.name in formValues) || f.readOnly) continue;
-      const orig = typeof f.value === "boolean" ? f.value : Array.isArray(f.value) ? f.value[0] ?? "" : f.value ?? "";
-      if (formValues[f.name] !== orig || flatten) changed[f.name] = formValues[f.name];
+      const orig = initialFormValue(f);
+      if (JSON.stringify(formValues[f.name]) !== JSON.stringify(orig) || flatten) changed[f.name] = formValues[f.name];
     }
     if (!Object.keys(changed).length && !flatten) return host.notify("Chưa có thay đổi trong biểu mẫu.", "info");
     let needAp = false;
@@ -584,7 +589,7 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
     <div className="tk-editor pf-root">
       <Toolbar label="Công cụ PDF">
         <LTool icon="save" label="Lưu bản sao" title="Lưu bản sao (giữ nguyên tệp gốc)" onClick={saveCopy} />
-        <LTool icon="print" label="In" onClick={() => host.command("print")} />
+        <LTool icon="print" label="In" disabled title="In PDF: hãy mở bằng trình đọc PDF của hệ thống (chưa hỗ trợ in trực tiếp)" onClick={() => undefined} />
         <Sep />
         <ToolButton icon="undo" label="Hoàn tác" shortcut="Ctrl+Z" onClick={() => void undo()} disabled={!canUndo || busy} />
         <ToolButton icon="redo" label="Làm lại" shortcut="Ctrl+Y" onClick={() => void redo()} disabled={!canRedo || busy} />
@@ -732,9 +737,25 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
                             </span>
                             {f.type === "checkbox" ? (
                               <input type="checkbox" checked={!!v} disabled={dis} onChange={(e) => setFormValues((m) => ({ ...m, [f.name]: e.target.checked }))} />
+                            ) : f.type === "optionlist" && f.multiSelect ? (
+                              <select
+                                className="tk-select pf-multi"
+                                multiple
+                                size={Math.min(6, Math.max(2, f.options.length))}
+                                value={Array.isArray(v) ? v : v ? [String(v)] : []}
+                                disabled={dis}
+                                onChange={(e) => {
+                                  const sel = [...e.target.selectedOptions].map((o) => o.value);
+                                  setFormValues((m) => ({ ...m, [f.name]: sel }));
+                                }}
+                              >
+                                {f.options.map((o) => (
+                                  <option key={o} value={o}>{o}</option>
+                                ))}
+                              </select>
                             ) : f.type === "radio" || f.type === "dropdown" || f.type === "optionlist" ? (
-                              <select className="tk-select" value={String(v ?? "")} disabled={dis} onChange={(e) => setFormValues((m) => ({ ...m, [f.name]: e.target.value }))}>
-                                <option value="">—</option>
+                              <select className="tk-select" value={Array.isArray(v) ? v[0] ?? "" : String(v ?? "")} disabled={dis} onChange={(e) => setFormValues((m) => ({ ...m, [f.name]: f.type === "optionlist" ? (e.target.value ? [e.target.value] : []) : e.target.value }))}>
+                                <option value="">— (bỏ chọn)</option>
                                 {f.options.map((o) => (
                                   <option key={o} value={o}>{o}</option>
                                 ))}
@@ -868,3 +889,11 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
     </div>
   );
 });
+
+/** Giá trị ban đầu cho ô biểu mẫu: danh sách chọn nhiều giữ mảng, các loại khác là chuỗi/boolean. */
+function initialFormValue(f: FormField): string | boolean | string[] {
+  if (typeof f.value === "boolean") return f.value;
+  if (f.type === "optionlist") return Array.isArray(f.value) ? f.value : f.value ? [f.value] : [];
+  if (Array.isArray(f.value)) return f.value[0] ?? "";
+  return f.value ?? "";
+}

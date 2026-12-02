@@ -53,14 +53,16 @@ export class OcrSession {
   constructor(private langs: string, private onProgress?: (p: OcrProgress) => void) {}
 
   async start(): Promise<void> {
+    if (this.cancelled) throw new TakiError("CANCELED");
     const codes = this.langs.split("+");
     const blobs: Record<string, string> = {};
     for (const c of codes) blobs[c] = await langBlob(c);
+    if (this.cancelled) throw new TakiError("CANCELED");
     const script = `self.__TK_LANG=${JSON.stringify(blobs)};var __tkf=self.fetch.bind(self);self.fetch=function(u,o){var m=/\\/taki-ocr-lang\\/(\\w+)\\.traineddata(\\.gz)?$/.exec(String(u));if(m&&self.__TK_LANG[m[1]])return __tkf(self.__TK_LANG[m[1]]);return __tkf(u,o)};importScripts(${JSON.stringify(abs(workerUrl))});`;
     this.wrapperUrl = URL.createObjectURL(new Blob([script], { type: "text/javascript" }));
     try {
       const { createWorker } = await import("tesseract.js");
-      this.worker = await createWorker(codes, 1 /* LSTM_ONLY */, {
+      const worker = await createWorker(codes, 1 /* LSTM_ONLY */, {
         workerPath: this.wrapperUrl,
         workerBlobURL: false,
         corePath: abs(simdSupported() ? coreSimdUrl : coreUrl),
@@ -70,17 +72,25 @@ export class OcrSession {
         logger: (m: { status: string; progress: number }) => this.onProgress?.({ status: m.status, progress: m.progress }),
         errorHandler: () => undefined,
       });
+      if (this.cancelled) {
+        // Hủy trong lúc khởi tạo: worker vừa tạo phải được dừng ngay, không giữ lại.
+        void Promise.resolve(worker.terminate()).catch(() => undefined);
+        throw new TakiError("CANCELED");
+      }
+      this.worker = worker;
     } catch (e) {
       this.dispose();
-      if (this.cancelled) throw new TakiError("CANCELED");
+      if (this.cancelled || (e as { code?: string })?.code === "CANCELED") throw new TakiError("CANCELED");
       throw new TakiError("OCR_UNAVAILABLE", String((e as Error)?.message ?? e).slice(0, 200), { cause: e });
     }
   }
 
   async recognize(page: number, image: HTMLCanvasElement): Promise<OcrPage> {
+    if (this.cancelled) throw new TakiError("CANCELED");
     if (!this.worker) throw new TakiError("OCR_UNAVAILABLE", "notStarted");
     try {
       const { data } = await this.worker.recognize(image, {}, { blocks: true, text: true });
+      if (this.cancelled) throw new TakiError("CANCELED");
       return normalizeOcr(page, data as never);
     } catch (e) {
       if (this.cancelled) throw new TakiError("CANCELED");
@@ -90,7 +100,6 @@ export class OcrSession {
 
   cancel() {
     this.cancelled = true;
-    void this.worker?.terminate();
     this.dispose();
   }
 
@@ -101,7 +110,8 @@ export class OcrSession {
   dispose() {
     if (this.wrapperUrl) URL.revokeObjectURL(this.wrapperUrl);
     this.wrapperUrl = null;
-    if (this.worker && !this.cancelled) void this.worker.terminate();
+    const w = this.worker;
     this.worker = null;
+    if (w) void Promise.resolve(w.terminate()).catch(() => undefined);
   }
 }

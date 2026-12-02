@@ -1,4 +1,4 @@
-import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, degrees } from "pdf-lib";
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRef, PDFStream, degrees } from "pdf-lib";
 import { TakiError } from "@taki/core";
 import type { PdfOpResult, PdfWarning } from "./index";
 
@@ -31,52 +31,128 @@ export function displaySize(width: number, height: number, rotation: number): { 
   return rotation % 180 === 0 ? { width, height } : { width: height, height: width };
 }
 
+/** Liên kết nội bộ (Dest hoặc hành động không phải URI) có thể kéo theo trang khác khi sao chép. */
+function isInternalOrActiveLink(a: PDFDict): boolean {
+  if (a.get(PDFName.of("Dest"))) return true;
+  const act = a.lookupMaybe(PDFName.of("A"), PDFDict);
+  if (!act) return false;
+  const s = act.lookupMaybe(PDFName.of("S"), PDFName)?.asString();
+  return s !== "/URI";
+}
+
+/**
+ * Làm sạch một trang được GIỮ trước khi sao chép sang tài liệu mới, để copyPages không kéo theo đối tượng
+ * của trang bị che (qua /P, /IRT, /Popup, /Parent của widget → trường → widget khác → trang gốc, /Dest…).
+ */
+function sanitizeKeptPage(page: PDFDict, warnings: PdfWarning[]): void {
+  // Các khóa trang có thể trỏ sang trang/cấu trúc khác.
+  for (const k of ["B", "StructParents", "PieceInfo", "AA", "Thumb"]) page.delete(PDFName.of(k));
+  const annots = page.lookupMaybe(PDFName.of("Annots"), PDFArray);
+  if (!annots) return;
+  const keepRefs = new Set<string>();
+  const items: { ref: unknown; dict: PDFDict }[] = [];
+  for (let j = 0; j < annots.size(); j++) {
+    const raw = annots.get(j);
+    const a = annots.lookup(j);
+    if (a instanceof PDFDict) items.push({ ref: raw, dict: a });
+  }
+  const kept: unknown[] = [];
+  for (const { ref, dict } of items) {
+    const sub = dict.lookupMaybe(PDFName.of("Subtype"), PDFName)?.asString();
+    if (sub === "/Widget") {
+      if (!warnings.includes("formMayBeLost")) warnings.push("formMayBeLost");
+      continue; // gỡ toàn bộ widget: trường biểu mẫu có thể nối tới widget trên trang bị che
+    }
+    if (sub === "/Link" && isInternalOrActiveLink(dict)) {
+      if (!warnings.includes("linksRemoved")) warnings.push("linksRemoved");
+      continue;
+    }
+    kept.push(ref);
+    keepRefs.add(String(ref));
+  }
+  for (const { ref, dict } of items) {
+    if (!keepRefs.has(String(ref))) continue;
+    dict.delete(PDFName.of("P"));
+    dict.delete(PDFName.of("AA"));
+    dict.delete(PDFName.of("StructParent"));
+    for (const k of ["IRT", "Popup", "Parent"]) {
+      const v = dict.get(PDFName.of(k));
+      if (v && !keepRefs.has(String(v))) dict.delete(PDFName.of(k));
+    }
+    // Hành động không phải URI (GoTo, Launch, JavaScript…) bị bỏ; URI giữ nguyên.
+    const act = dict.lookupMaybe(PDFName.of("A"), PDFDict);
+    if (act && act.lookupMaybe(PDFName.of("S"), PDFName)?.asString() !== "/URI") dict.delete(PDFName.of("A"));
+  }
+  page.set(PDFName.of("Annots"), page.context.obj(kept as never));
+}
+
+/** Xóa mọi đối tượng gián tiếp không còn được tham chiếu từ trailer (pdf-lib ghi cả đối tượng mồ côi). */
+function collectGarbage(doc: PDFDocument): void {
+  const ctx = doc.context;
+  const seen = new Set<string>();
+  const stack: unknown[] = [ctx.trailerInfo.Root, ctx.trailerInfo.Info].filter(Boolean);
+  while (stack.length) {
+    const o = stack.pop();
+    if (o instanceof PDFRef) {
+      const key = o.toString();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      stack.push(ctx.lookup(o));
+    } else if (o instanceof PDFDict) {
+      for (const [, v] of o.entries()) stack.push(v);
+    } else if (o instanceof PDFArray) {
+      for (let i = 0; i < o.size(); i++) stack.push(o.get(i));
+    } else if (o instanceof PDFStream) {
+      for (const [, v] of o.dict.entries()) stack.push(v);
+    }
+  }
+  for (const [ref] of ctx.enumerateIndirectObjects()) if (!seen.has(ref.toString())) ctx.delete(ref);
+}
+
+/** Đảm bảo tệp ra không chứa trang nào ngoài cây trang (dấu hiệu rò rỉ trang bị che). */
+function assertNoOrphanPages(doc: PDFDocument): void {
+  const inTree = new Set(doc.getPages().map((p) => p.ref.toString()));
+  for (const [ref, obj] of doc.context.enumerateIndirectObjects()) {
+    if (obj instanceof PDFDict && obj.lookupMaybe(PDFName.of("Type"), PDFName)?.asString() === "/Page" && !inTree.has(ref.toString())) {
+      throw new TakiError("PROCESS_FAILED", "redactOrphanPage");
+    }
+  }
+}
+
 export async function replacePagesWithImages(bytes: Uint8Array, pages: RasterPage[]): Promise<PdfOpResult> {
   const src = await loadDoc(bytes);
   const out = await PDFDocument.create();
   out.setProducer("TAKI Office Việt");
-  const title = src.getTitle();
-  if (title) out.setTitle(title);
+  // Không chép tiêu đề, tác giả, XMP: có thể chứa chính nội dung bị che.
   const map = new Map(pages.map((p) => [p.index, p]));
   const n = src.getPageCount();
   for (const p of pages) if (!Number.isInteger(p.index) || p.index < 0 || p.index >= n) throw new TakiError("INVALID_FILE", `pageIndex:${p.index}`);
   const warnings: PdfWarning[] = [];
   const acro = src.catalog.lookupMaybe(PDFName.of("AcroForm"), PDFDict);
   const fields = acro?.lookupMaybe(PDFName.of("Fields"), PDFArray);
-  if (fields && fields.size()) warnings.push("formMayBeLost");
+  if (fields && fields.size() && !warnings.includes("formMayBeLost")) warnings.push("formMayBeLost");
   if (src.catalog.lookupMaybe(PDFName.of("Outlines"), PDFDict)) warnings.push("outlineMayBeLost");
-  // Tài liệu mới hoàn toàn: không mang lịch sử ghi gia tăng, metadata XMP hay tệp đính kèm của tệp gốc.
   const keep = [...Array(n).keys()].filter((i) => !map.has(i));
+  for (const i of keep) sanitizeKeptPage(src.getPage(i).node, warnings);
   const copied = keep.length ? await out.copyPages(src, keep) : [];
   let k = 0;
   for (let i = 0; i < n; i++) {
     const r = map.get(i);
     if (!r) {
-      const page = copied[k++];
-      // Liên kết nội bộ trỏ tới trang đã bị thay sẽ hỏng → gỡ mọi /Link có /Dest hoặc /GoTo để an toàn.
-      const annots = page.node.lookupMaybe(PDFName.of("Annots"), PDFArray);
-      if (annots) {
-        for (let j = annots.size() - 1; j >= 0; j--) {
-          const a = annots.lookup(j);
-          if (a instanceof PDFDict && a.lookupMaybe(PDFName.of("Subtype"), PDFName)?.asString() === "/Link" && (a.get(PDFName.of("Dest")) || a.get(PDFName.of("A")))) {
-            annots.remove(j);
-            if (!warnings.includes("linksRemoved")) warnings.push("linksRemoved");
-          }
-        }
-      }
-      out.addPage(page);
+      out.addPage(copied[k++]);
       continue;
     }
     const sp = src.getPage(i);
-    const { width, height } = sp.getSize();
-    const disp = displaySize(width, height, sp.getRotation().angle);
+    // pdf.js dựng theo CropBox → trang ảnh dùng đúng kích thước CropBox (không phải MediaBox).
+    const crop = sp.getCropBox();
+    const disp = displaySize(crop.width, crop.height, sp.getRotation().angle);
     const img = r.mime === "image/png" ? await out.embedPng(r.image) : await out.embedJpg(r.image);
     const np = out.addPage([disp.width, disp.height]);
     np.drawImage(img, { x: 0, y: 0, width: disp.width, height: disp.height });
     np.setRotation(degrees(0));
-    // Giữ MediaBox gốc nếu có offset? Trang ảnh mới bắt đầu từ (0,0) — đủ cho hiển thị và in.
-    void PDFNumber;
   }
+  collectGarbage(out);
+  assertNoOrphanPages(out);
   return { bytes: await out.save({ useObjectStreams: false }), warnings };
 }
 

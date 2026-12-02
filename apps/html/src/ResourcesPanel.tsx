@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { Icon, ToolButton } from "@taki/ui";
-import { bundleHtml, checkLinks, type LinkRef, type LinkStatus } from "@taki/markup";
+import { bundleHtml, checkLinks, fixDataUriMime, type LinkRef, type LinkStatus } from "@taki/markup";
 
 /** HTML-04: danh sách tài nguyên + kiểm tra liên kết + đóng gói một tệp. Không truy cập mạng, không đọc thư mục. */
 
@@ -23,7 +23,7 @@ const KIND: Record<LinkRef["kind"], string> = {
 function readDataUri(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
-    r.onload = () => resolve(String(r.result));
+    r.onload = () => resolve(fixDataUriMime(String(r.result), file.name));
     r.onerror = () => reject(r.error);
     r.readAsDataURL(file);
   });

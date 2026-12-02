@@ -1,5 +1,5 @@
 import katexCssRaw from "../../../node_modules/katex/dist/katex.min.css?raw";
-import { DARK_PREVIEW_CSS, DOCUMENT_CSS, PRINT_CSS, hasMath, mermaidBlocks, previewDocument, renderMarkdown, replaceMermaidBlocks, sanitizeCss, sanitizeHtml } from "@taki/markup";
+import { DARK_PREVIEW_CSS, DOCUMENT_CSS, PRINT_CSS, hasMath, mermaidBlocks, previewDocument, renderMarkdown, replaceMermaidBlocks, sanitizeCss, sanitizeHtml, stripMermaidConfig } from "@taki/markup";
 import { addCodeLineNumbers, MD_PREVIEW_CSS } from "./preview";
 
 /**
@@ -57,6 +57,8 @@ function loadMermaid(): Promise<MermaidApi> {
         theme: "default",
         fontFamily: "Segoe UI, Noto Sans, Arial, sans-serif",
         suppressErrorRendering: true,
+        // Tài liệu không được ghi đè các khóa này bằng chỉ thị/frontmatter (themeCSS chèn CSS tùy ý vào tệp xuất).
+        secure: ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "themeCSS", "themeVariables", "fontFamily", "htmlLabels"],
       });
       return api;
     });
@@ -84,7 +86,7 @@ export async function renderMermaid(codes: string[]): Promise<{ results: ({ svg:
     if (!r) {
       const id = `taki-mmd-${++seq}`;
       try {
-        const { svg } = await api.render(id, code);
+        const { svg } = await api.render(id, stripMermaidConfig(code));
         let css = "";
         const body = svg.replace(/<style[^>]*>([\s\S]*?)<\/style>/gi, (_m, c: string) => {
           css += c;
@@ -138,11 +140,12 @@ function titleOf(md: string, fallback: string) {
 /** HTML độc lập: CSS, phông KaTeX và SVG Mermaid đều nằm trong tệp (không CDN). */
 export async function richStandaloneHtml(md: string, name: string): Promise<string> {
   const { html, css } = await enrich(md);
-  return `<!doctype html>\n<html lang="vi">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${titleOf(md, name)}</title>\n<style>${DOCUMENT_CSS}${css}</style>\n</head>\n<body>\n${sanitizeHtml(html)}</body>\n</html>\n`;
+  // CSS sinh từ Mermaid đã qua sanitizeCss trong renderMermaid; `<` còn sót (nếu có) không thể đóng thẻ style.
+  return `<!doctype html>\n<html lang="vi">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${titleOf(md, name)}</title>\n<style>${DOCUMENT_CSS}${css.replace(/<\/style/gi, "<\\/style")}</style>\n</head>\n<body>\n${sanitizeHtml(html)}</body>\n</html>\n`;
 }
 
 /** HTML in A4, lề 2 cm, có công thức và sơ đồ. */
 export async function richPrintHtml(md: string, name: string): Promise<string> {
   const { html, css } = await enrich(md);
-  return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:"><title>${titleOf(md, name)}</title><style>${DOCUMENT_CSS}${css}${PRINT_CSS}</style></head><body>${sanitizeHtml(html)}</body></html>`;
+  return `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:"><title>${titleOf(md, name)}</title><style>${DOCUMENT_CSS}${css.replace(/<\/style/gi, "<\\/style")}${PRINT_CSS}</style></head><body>${sanitizeHtml(html)}</body></html>`;
 }

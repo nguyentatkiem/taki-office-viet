@@ -64,6 +64,17 @@ export function groupLines(items: TextItem[]): Line[] {
 }
 
 const BULLET = /^([•●▪◦‣\-–*]|\d{1,3}[.)]|[a-zđ][.)])\s+/i;
+/** Dấu đầu dòng dạng ký hiệu (bỏ đi khi xuất danh sách); số/chữ thứ tự được GIỮ nguyên trong văn bản. */
+const SYMBOL_BULLET = /^[•●▪◦‣\-–*]\s+/;
+
+/** Nối dòng kết thúc bằng gạch nối: chỉ nối thành một từ khi phần trước ≥ 3 chữ cái và phần sau > 2 chữ cái thường; ngược lại giữ gạch nối (vd. "e-mail"). */
+function joinHyphen(text: string, next: string): string | null {
+  if (!/-$/.test(text) || !/^[a-zà-ỹđ]/.test(next)) return null;
+  const before = /([A-Za-zÀ-ỹĐđ]+)-$/.exec(text)?.[1] ?? "";
+  const after = /^([a-zà-ỹđ]+)/.exec(next)?.[1] ?? "";
+  if (before.length >= 3 && after.length > 2) return text.slice(0, -1) + next;
+  return text + next; // giữ gạch nối, không chèn khoảng trắng
+}
 
 /** Gom dòng thành đoạn: dòng cách xa (> 1,6× chiều cao), đổi cỡ chữ, hoặc dòng đầu dòng → đoạn mới. */
 export function groupParagraphs(lines: Line[]): Paragraph[] {
@@ -84,8 +95,7 @@ export function groupParagraphs(lines: Line[]): Paragraph[] {
     let text = "";
     for (const l of cur.lines) {
       if (!text) text = l.text;
-      else if (/-$/.test(text) && /^[a-zà-ỹđ]/.test(l.text)) text = text.slice(0, -1) + l.text; // nối từ bị ngắt bằng gạch nối
-      else text += " " + l.text;
+      else text = joinHyphen(text, l.text) ?? text + " " + l.text;
     }
     const lvl = levelOf(first);
     out.push({ text: text.trim(), level: cur.lines.length > 2 && lvl === 3 ? 0 : lvl, bullet: BULLET.test(first.text) });
@@ -110,6 +120,14 @@ export function groupParagraphs(lines: Line[]): Paragraph[] {
   return out;
 }
 
+/** Thoát ký tự Markdown để văn bản trích từ PDF hiển thị đúng nguyên văn. */
+function mdEsc(s: string): string {
+  return s
+    .replace(/[\\`*_[\]<>|~]/g, (c) => "\\" + c)
+    .replace(/^(#{1,6}|>|[-+=])(\s|$)/, "\\$1$2")
+    .replace(/^(\d{1,9})([.)])(\s|$)/, "$1\\$2$3");
+}
+
 function esc(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
@@ -121,10 +139,10 @@ export function paragraphsToHtml(pages: Paragraph[][], opts: { pageBreaks?: bool
     if (pi > 0 && opts.pageBreaks) parts.push('<p style="page-break-before:always"></p>');
     let inList = false;
     for (const p of paras) {
-      if (p.bullet) {
+      if (p.bullet && SYMBOL_BULLET.test(p.text)) {
         if (!inList) parts.push("<ul>");
         inList = true;
-        parts.push(`<li>${esc(p.text.replace(BULLET, ""))}</li>`);
+        parts.push(`<li>${esc(p.text.replace(SYMBOL_BULLET, ""))}</li>`);
         continue;
       }
       if (inList) parts.push("</ul>");
@@ -140,7 +158,7 @@ export function paragraphsToMarkdown(pages: Paragraph[][]): string {
   return pages
     .map((paras) =>
       paras
-        .map((p) => (p.bullet ? `- ${p.text.replace(BULLET, "")}` : p.level ? `${"#".repeat(p.level)} ${p.text}` : p.text))
+        .map((p) => (p.bullet && SYMBOL_BULLET.test(p.text) ? `- ${mdEsc(p.text.replace(SYMBOL_BULLET, ""))}` : p.level ? `${"#".repeat(p.level)} ${mdEsc(p.text)}` : mdEsc(p.text)))
         .join("\n\n"),
     )
     .join("\n\n---\n\n");

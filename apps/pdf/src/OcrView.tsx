@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { stripExt } from "@taki/core";
+import { TakiError, stripExt } from "@taki/core";
 import { exportDocx } from "@taki/docx-engine";
 import {
   groupLines,
@@ -121,18 +121,20 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
       setProgress({ label: "Đang nạp bộ nhận dạng…", value: 0 });
       await s.start();
       for (let k = 0; k < pages.length; k++) {
-        if (s.isCancelled) break;
+        if (s.isCancelled) throw new TakiError("CANCELED");
         setProgress({ label: `Trang ${pages[k] + 1} (${k + 1}/${pages.length})`, value: k / pages.length });
         const { canvas } = await rasterize(pdf, pages[k], OCR_DPI);
+        // recognize() tự ném CANCELED nếu đã hủy trong lúc dựng ảnh trang.
         const r = await s.recognize(pages[k], canvas);
         done.push(r);
         setResults([...done]);
       }
-      if (!s.isCancelled) host.notify(`Đã nhận dạng ${done.length} trang. Hãy kiểm tra các từ được đánh dấu trước khi lưu.`, "success");
+      host.notify(`Đã nhận dạng ${done.length} trang. Hãy kiểm tra các từ được đánh dấu trước khi lưu.`, "success");
     } catch (e) {
-      const code = (e as { code?: string }).code;
+      const code = s.isCancelled ? "CANCELED" : (e as { code?: string }).code;
       if (code === "CANCELED") {
         setResults([]);
+        setEdited({});
         host.notify("Đã dừng OCR. Không có tệp nào được tạo.", "info");
       } else if (code === "OCR_UNAVAILABLE") setError("Không chạy được bộ nhận dạng OCR trên máy này (thiếu hoặc hỏng tài nguyên OCR đi kèm). PDF vẫn xem và trích trang bình thường.");
       else setError(`OCR thất bại: ${(e as Error).message}`);

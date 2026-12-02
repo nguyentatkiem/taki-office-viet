@@ -1,4 +1,5 @@
 import { parse, HTMLElement, TextNode, type Node } from "node-html-parser";
+import { parseSrcset } from "./links";
 
 /**
  * Bộ lọc HTML theo DANH SÁCH CHO PHÉP và TỰ TUẦN TỰ HÓA LẠI.
@@ -101,17 +102,47 @@ export function safeUrl(v: string): boolean {
   return false;
 }
 
-/** Làm sạch CSS: bỏ @import, expression(), behavior, -moz-binding, url() không phải data:. */
+/** Giải mã escape CSS (\\75rl → url, \\@ → @) để bộ lọc không bị qua mặt. */
+function decodeCssEscapes(css: string): string {
+  return css.replace(/\\(?:([0-9a-fA-F]{1,6})[ \t\n\r\f]?|\r\n|([\s\S]))/g, (m, hex: string | undefined, ch: string | undefined) => {
+    if (hex) {
+      const cp = parseInt(hex, 16);
+      return cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? "\ufffd" : String.fromCodePoint(cp);
+    }
+    if (ch === undefined || ch === "\n" || ch === "\r" || ch === "\f" || m === "\\\r\n") return "";
+    return ch;
+  });
+}
+
+/**
+ * Làm sạch CSS: giải mã escape, bỏ @import, expression(), behavior, -moz-binding, image-set(), url() không phải data:.
+ * Mọi ký tự `<` được thay bằng escape CSS `\\3c ` nên không thể đóng thẻ <style> (kể cả `</sty</stylele>`).
+ * Lặp tới khi ổn định để chống lồng ghép.
+ */
 export function sanitizeCss(css: string): string {
-  return decode(css)
-    .replace(/\/\*[\s\S]*?\*\//g, "")
+  let cur = css;
+  for (let i = 0; i < 5; i++) {
+    const next = sanitizeCssOnce(cur);
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+function sanitizeCssOnce(css: string): string {
+  return decodeCssEscapes(decode(css).replace(/\u0000/g, ""))
+    .replace(/\/\*[\s\S]*?(\*\/|$)/g, "")
     .replace(/@import[^;]*;?/gi, "")
     .replace(/@charset[^;]*;?/gi, "")
+    .replace(/@namespace[^;]*;?/gi, "")
     .replace(/expression\s*\(/gi, "(")
     .replace(/(behavior|-moz-binding)\s*:[^;}]*/gi, "")
-    .replace(/url\s*\(\s*(['"]?)([^'")]*)\1\s*\)/gi, (_m, _q: string, u: string) => (/^data:(image|font)\//i.test(u.trim()) ? `url("${u.trim().replace(/"/g, "")}")` : "none"))
+    .replace(/(-webkit-)?image-set\s*\(/gi, "none-blocked(")
+    .replace(/url\s*\(\s*(['"]?)([^'")]*)\1\s*\)/gi, (_m, _q: string, u: string) => (/^data:(image|font)\//i.test(u.trim()) ? `\u0000("${u.trim().replace(/["\\<>]/g, "")}")` : "none"))
+    .replace(/url\s*\(/gi, "none-blocked(")
+    .replace(/\u0000\(/g, "url(")
     .replace(/javascript\s*:/gi, "")
-    .replace(/<\/?style/gi, "");
+    .replace(/</g, "\\3c ");
 }
 
 function serializeChildren(node: HTMLElement, ctx: { svg: boolean }): string {
@@ -153,7 +184,9 @@ function serializeNode(node: Node, ctx: { svg: boolean }): string {
     let v = val;
     if (URL_ATTRS.has(name) && !safeUrl(v)) continue;
     if (name === "srcset") {
-      const parts = v.split(",").map((p) => p.trim()).filter((p) => safeUrl(p.split(/\s+/)[0] ?? ""));
+      const parts = parseSrcset(v)
+        .filter((c) => safeUrl(c.url))
+        .map((c) => [c.url, c.desc].filter(Boolean).join(" "));
       if (!parts.length) continue;
       v = parts.join(", ");
     }

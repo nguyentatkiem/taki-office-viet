@@ -3,6 +3,7 @@ import MarkdownIt from "markdown-it";
 import taskLists from "markdown-it-task-lists";
 import { removeDiacritics } from "@taki/vn-tools";
 import { sanitizeHtml } from "./sanitize";
+import { mathPlugin } from "./math";
 
 export interface OutlineItem {
   level: number;
@@ -38,6 +39,7 @@ export function idAllocator() {
 function makeMd(allowRawHtml: boolean) {
   const md = new MarkdownIt({ html: allowRawHtml, linkify: true, typographer: false });
   md.use(taskLists, { enabled: false, label: true });
+  md.use(mathPlugin);
   // Gắn id và data-line cho heading/khối (sync scroll + outline).
   md.core.ruler.push("taki_ids", (state) => {
     const nextId = idAllocator();
@@ -58,8 +60,8 @@ const mdSafe = makeMd(false);
 const mdRaw = makeMd(true);
 
 /** GFM (bảng, task list, fenced code). Raw HTML mặc định tắt; khi bật vẫn được sanitize. */
-export function renderMarkdown(src: string, opts: { allowRawHtml?: boolean } = {}): string {
-  const html = (opts.allowRawHtml ? mdRaw : mdSafe).render(src);
+export function renderMarkdown(src: string, opts: { allowRawHtml?: boolean; plainMath?: boolean } = {}): string {
+  const html = (opts.allowRawHtml ? mdRaw : mdSafe).render(src, { plainMath: !!opts.plainMath });
   return opts.allowRawHtml ? sanitizeHtml(html) : html;
 }
 

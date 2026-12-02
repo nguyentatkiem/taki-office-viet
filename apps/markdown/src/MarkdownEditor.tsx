@@ -1,13 +1,15 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { markdown as mdLang } from "@codemirror/lang-markdown";
-import { Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
+import { AiPanel, Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
 import { markdownOutline, renderMarkdown, wordCount, type OutlineItem } from "@taki/markup";
 import { exportDocx } from "@taki/docx-engine";
 import { formatBytes } from "@taki/i18n";
 import { SourcePane, type SourcePaneHandle } from "../../html/src/source-pane";
 import { decodeSource, encodeSource, textSaveWarnings } from "../../html/src/text-codec";
 import { LabeledTool } from "../../html/src/HtmlEditor";
-import { buildPreview, printHtml, standaloneHtml } from "./preview";
+import { buildPreview } from "./preview";
+import { richPreview, richPrintHtml, richStandaloneHtml } from "./rich";
+import { applyRange, captureRange, rangeIsStale, type AiRange } from "../../html/src/ai-range";
 import { currentHeading, insertBlock, setHeading, TABLE_TEMPLATE, toggleLinePrefix, wrap } from "./commands";
 
 export const NEW_MARKDOWN = "# Ghi chú mới\n\nNội dung ghi chú. Dùng **đậm**, *nghiêng*, `mã` và [liên kết](https://example.com).\n\n## Việc cần làm\n\n- [ ] Việc thứ nhất\n- [x] Việc đã xong\n";
@@ -75,10 +77,22 @@ export const MarkdownEditor = forwardRef<EditorHandle, EditorProps>(function Mar
   const [fontSize, setFontSize] = useState(13.5);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const pendingScroll = useRef<number | null>(null);
+  const gen = useRef(0);
+  const [aiRange, setAiRange] = useState<AiRange | null>(null);
+
+  /** Xem trước có công thức (KaTeX) và sơ đồ (Mermaid) — dựng bất đồng bộ, chỉ nhận kết quả mới nhất. */
+  const renderPreview = useCallback((text: string) => {
+    const g = ++gen.current;
+    void richPreview(text).then(
+      (h) => g === gen.current && setPreview(h),
+      () => undefined,
+    );
+  }, []);
+  useEffect(() => renderPreview(initial.text), [initial.text, renderPreview]);
 
   const refresh = useCallback(() => {
     pendingScroll.current = pendingScroll.current ?? (pane.current?.view ? pane.current.view.state.doc.lineAt(pane.current.view.lineBlockAtHeight(pane.current.view.scrollDOM.scrollTop).from).number - 1 : 0);
-    setPreview(buildPreview(src.current));
+    renderPreview(src.current);
     setOutline(markdownOutline(src.current));
     setStats({ words: wordCount(src.current), bytes: new TextEncoder().encode(src.current).length });
   }, []);
@@ -137,9 +151,10 @@ export const MarkdownEditor = forwardRef<EditorHandle, EditorProps>(function Mar
     saveWarnings: () => textSaveWarnings(initial.meta),
     exportAs: async (format) => {
       const text = pane.current?.getText() ?? src.current;
-      if (format === "html") return { bytes: new TextEncoder().encode(standaloneHtml(text, doc.displayName)) };
-      if (format === "docx") return { bytes: await exportDocx(renderMarkdown(text)) };
-      if (format === "pdf") return { printHtml: printHtml(text, doc.displayName) };
+      if (format === "html") return { bytes: new TextEncoder().encode(await richStandaloneHtml(text, doc.displayName)) };
+      // DOCX: công thức và sơ đồ giữ dạng mã nguồn (Word không hiển thị được HTML KaTeX/SVG Mermaid).
+      if (format === "docx") return { bytes: await exportDocx(renderMarkdown(text, { plainMath: true })) };
+      if (format === "pdf") return { printHtml: await richPrintHtml(text, doc.displayName) };
       if (format === "md") return { bytes: encodeSource(text, initial.meta) };
       return {};
     },
@@ -195,6 +210,25 @@ export const MarkdownEditor = forwardRef<EditorHandle, EditorProps>(function Mar
           <ToolButton icon="listBullet" label="Danh sách dấu chấm" disabled={ro} onClick={() => v() && toggleLinePrefix(v()!, "- ", /^\s*[-*+]\s+(?!\[[ xX]\])/)} />
           <ToolButton icon="listNumber" label="Danh sách đánh số" disabled={ro} onClick={() => v() && toggleLinePrefix(v()!, "1. ", /^\s*\d+[.)]\s+/)} />
           <ToolButton icon="quote" label="Trích dẫn" disabled={ro} onClick={() => v() && toggleLinePrefix(v()!, "> ", /^\s*>\s?/)} />
+          <ToolButton icon="sum" label="Chèn công thức" disabled={ro} onClick={() => { const view = v(); if (!view) return; if (view.state.selection.main.empty && view.state.doc.lineAt(view.state.selection.main.head).text.trim() === "") insertBlock(view, "$$\nE = mc^2\n$$", 3, 11); else wrap(view, "$", "$", "x^2"); }} />
+          <ToolButton icon="layers" label="Chèn sơ đồ Mermaid" disabled={ro} onClick={() => v() && insertBlock(v()!, "```mermaid\ngraph TD\n  A[Bắt đầu] --> B[Kết thúc]\n```", 11, 47)} />
+        </ToolGroup>
+        <Sep />
+        <ToolGroup>
+          <LabeledTool
+            icon="spark"
+            label="Trợ lý AI"
+            active={!!aiRange}
+            disabled={ro || !host.ai}
+            title={!host.ai ? "Trợ lý AI chưa được bật (Cài đặt → Trợ lý AI)" : "Gửi vùng chọn (hoặc đoạn hiện tại) cho Trợ lý AI — xem trước phạm vi, duyệt thay đổi trước khi áp dụng"}
+            onClick={() => {
+              if (aiRange) return setAiRange(null);
+              const view = v();
+              const r = view && captureRange(view);
+              if (!r) return host.notify("Hãy chọn đoạn văn hoặc đặt con trỏ trong một đoạn có nội dung.", "info");
+              setAiRange(r);
+            }}
+          />
         </ToolGroup>
         <Sep />
         <ToolGroup>
@@ -258,6 +292,24 @@ export const MarkdownEditor = forwardRef<EditorHandle, EditorProps>(function Mar
           {/* allow-same-origin để cuộn đồng bộ; KHÔNG có allow-scripts nên nội dung không thể chạy script. CSP chặn mạng. */}
           <iframe ref={frame} className="mx-frame" title="Xem trước Markdown" sandbox="allow-same-origin" srcDoc={preview} onLoad={onFrameLoad} />
         </section>
+        {aiRange && host.ai && (
+          <AiPanel
+            key={`${aiRange.from}-${aiRange.to}`}
+            ai={host.ai}
+            kind="markdown"
+            mode="lines"
+            scopeLabel={aiRange.label}
+            context={outline.filter((o) => o.line <= (pane.current?.view?.state.doc.lineAt(aiRange.from).number ?? 1) - 1).pop()?.text}
+            original={aiRange.text}
+            isStale={() => rangeIsStale(v() ?? null, aiRange)}
+            onApply={(text) => {
+              const view = v();
+              if (view && applyRange(view, aiRange, text)) setAiRange(null);
+              else host.notify("Đoạn này đã thay đổi trong lúc chờ AI — hãy gửi lại.", "warning");
+            }}
+            onClose={() => setAiRange(null)}
+          />
+        )}
       </div>
     </div>
   );

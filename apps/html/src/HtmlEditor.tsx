@@ -1,11 +1,13 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { html as htmlLang } from "@codemirror/lang-html";
-import { Banner, Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
+import { AiPanel, Banner, Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
 import { bodyOf, findExternalRefs, HEAD_OPEN, previewDocument, sanitizeHtml } from "@taki/markup";
 import { exportDocx } from "@taki/docx-engine";
 import { SourcePane, type SourcePaneHandle } from "./source-pane";
 import { decodeSource, encodeSource, textSaveWarnings } from "./text-codec";
 import { formatHtml } from "./format";
+import { applyRange, captureRange, rangeIsStale, type AiRange } from "./ai-range";
+import { ResourcesPanel } from "./ResourcesPanel";
 
 export type ViewMode = "source" | "split" | "preview";
 
@@ -58,11 +60,15 @@ export const HtmlEditor = forwardRef<EditorHandle, EditorProps>(function HtmlEdi
   const [viewport, setViewport] = useState<(typeof VIEWPORTS)[number]["id"]>("desktop");
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
   const timer = useRef<ReturnType<typeof setTimeout>>();
+  const [aiRange, setAiRange] = useState<AiRange | null>(null);
+  const [resOpen, setResOpen] = useState(false);
+  const [resHtml, setResHtml] = useState(initial.text);
 
   const refresh = useCallback(() => {
     try {
       setPreview(previewDocument(src.current));
       setBlocked(findExternalRefs(src.current));
+      setResHtml(src.current);
       setPreviewError(null);
     } catch (e) {
       // Lỗi parse không thay đổi nguồn — chỉ báo.
@@ -136,6 +142,25 @@ export const HtmlEditor = forwardRef<EditorHandle, EditorProps>(function HtmlEdi
         </ToolGroup>
         <Sep />
         <ToolGroup>
+          <LabeledTool icon="link" label="Tài nguyên" active={resOpen} title="Danh sách tài nguyên, kiểm tra liên kết, đóng gói một tệp" onClick={() => { setResHtml(pane.current?.getText() ?? src.current); setResOpen((o) => !o); }} />
+          <LabeledTool
+            icon="spark"
+            label="Trợ lý AI"
+            active={!!aiRange}
+            disabled={doc.readOnly || !host.ai}
+            title={!host.ai ? "Trợ lý AI chưa được bật (Cài đặt → Trợ lý AI)" : "Gửi vùng chọn (hoặc khối mã hiện tại) cho Trợ lý AI — xem trước phạm vi, duyệt thay đổi trước khi áp dụng"}
+            onClick={() => {
+              if (aiRange) return setAiRange(null);
+              const view = pane.current?.view;
+              const r = view && captureRange(view);
+              if (!r) return host.notify("Hãy chọn đoạn mã hoặc đặt con trỏ trong một khối có nội dung.", "info");
+              if (mode === "preview") setMode("split");
+              setAiRange(r);
+            }}
+          />
+        </ToolGroup>
+        <Sep />
+        <ToolGroup>
           <select className="tk-select" aria-label="Khung nhìn xem trước" value={viewport} onChange={(e) => setViewport(e.target.value as typeof viewport)}>
             {VIEWPORTS.map((v) => (
               <option key={v.id} value={v.id}>{v.label}</option>
@@ -179,6 +204,31 @@ export const HtmlEditor = forwardRef<EditorHandle, EditorProps>(function HtmlEdi
             <iframe className="hx-frame" style={{ width: viewport === "desktop" ? "100%" : vpWidth, minWidth: viewport === "desktop" ? vpWidth / 2 : undefined }} title="Xem trước HTML (cô lập, không chạy script)" sandbox="" srcDoc={preview} />
           </div>
         </section>
+        {resOpen && (
+          <ResourcesPanel
+            html={resHtml}
+            onClose={() => setResOpen(false)}
+            notify={host.notify}
+            onSave={(bundled) => host.saveOutput("html", new TextEncoder().encode(bundled), `${doc.displayName.replace(/\.[^.]+$/, "")}-dong-goi.html`)}
+          />
+        )}
+        {aiRange && host.ai && (
+          <AiPanel
+            key={`${aiRange.from}-${aiRange.to}`}
+            ai={host.ai}
+            kind="html"
+            mode="lines"
+            scopeLabel={aiRange.label}
+            original={aiRange.text}
+            isStale={() => rangeIsStale(pane.current?.view ?? null, aiRange)}
+            onApply={(text) => {
+              const view = pane.current?.view;
+              if (view && applyRange(view, aiRange, text)) setAiRange(null);
+              else host.notify("Đoạn mã đã thay đổi trong lúc chờ AI — hãy gửi lại.", "warning");
+            }}
+            onClose={() => setAiRange(null)}
+          />
+        )}
       </div>
     </div>
   );

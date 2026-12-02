@@ -524,3 +524,9 @@ export async function applyPageOps(bytes: Uint8Array, ops: PageOp[]): Promise<Pd
   }
   return { bytes: cur, warnings: [...warnings] };
 }
+
+export * from "./forms";
+export * from "./redact";
+export * from "./image";
+export * from "./textlayout";
+export * from "./ocr-result";

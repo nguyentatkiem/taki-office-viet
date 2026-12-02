@@ -1,0 +1,107 @@
+import workerUrl from "tesseract.js/dist/worker.min.js?url";
+import coreSimdUrl from "tesseract.js-core/tesseract-core-simd-lstm.wasm.js?url";
+import coreUrl from "tesseract.js-core/tesseract-core-lstm.wasm.js?url";
+import vieUrl from "@tesseract.js-data/vie/4.0.0_best_int/vie.traineddata.gz?url";
+import engUrl from "@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url";
+import { TakiError } from "@taki/core";
+import { normalizeOcr, type OcrPage } from "@taki/pdf-ops";
+
+/**
+ * OCR offline (PDF-05) bằng tesseract.js: worker, lõi wasm và dữ liệu ngôn ngữ đều là tài sản đóng gói cục bộ — không CDN.
+ * Dữ liệu ngôn ngữ được đọc ở luồng chính rồi trao cho worker qua blob: URL (worker bọc lại `fetch`).
+ */
+const LANG_URL: Record<string, string> = { vie: vieUrl, eng: engUrl };
+const FAKE_LANG_BASE = "https://taki-ocr.invalid/taki-ocr-lang";
+
+const abs = (u: string) => new URL(u, location.href).href;
+
+function simdSupported(): boolean {
+  try {
+    // module tối thiểu dùng lệnh SIMD (v128.const)
+    return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 22, 1, 20, 0, 253, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11]));
+  } catch {
+    return false;
+  }
+}
+
+const langBlobCache = new Map<string, string>();
+async function langBlob(code: string): Promise<string> {
+  const hit = langBlobCache.get(code);
+  if (hit) return hit;
+  const u = LANG_URL[code];
+  if (!u) throw new TakiError("OCR_UNAVAILABLE", `lang:${code}`);
+  const r = await fetch(abs(u));
+  if (!r.ok) throw new TakiError("OCR_UNAVAILABLE", `lang:${code}`);
+  const url = URL.createObjectURL(await r.blob());
+  langBlobCache.set(code, url);
+  return url;
+}
+
+export interface OcrProgress {
+  status: string;
+  /** 0–1 trong bước hiện tại (do tesseract báo). */
+  progress: number;
+}
+
+type TessWorker = Awaited<ReturnType<typeof import("tesseract.js")["createWorker"]>>;
+
+/** Phiên OCR: một worker cho một bộ ngôn ngữ; `cancel()` dừng ngay (terminate), không để lại kết quả dở. */
+export class OcrSession {
+  private worker: TessWorker | null = null;
+  private wrapperUrl: string | null = null;
+  private cancelled = false;
+  constructor(private langs: string, private onProgress?: (p: OcrProgress) => void) {}
+
+  async start(): Promise<void> {
+    const codes = this.langs.split("+");
+    const blobs: Record<string, string> = {};
+    for (const c of codes) blobs[c] = await langBlob(c);
+    const script = `self.__TK_LANG=${JSON.stringify(blobs)};var __tkf=self.fetch.bind(self);self.fetch=function(u,o){var m=/\\/taki-ocr-lang\\/(\\w+)\\.traineddata(\\.gz)?$/.exec(String(u));if(m&&self.__TK_LANG[m[1]])return __tkf(self.__TK_LANG[m[1]]);return __tkf(u,o)};importScripts(${JSON.stringify(abs(workerUrl))});`;
+    this.wrapperUrl = URL.createObjectURL(new Blob([script], { type: "text/javascript" }));
+    try {
+      const { createWorker } = await import("tesseract.js");
+      this.worker = await createWorker(codes, 1 /* LSTM_ONLY */, {
+        workerPath: this.wrapperUrl,
+        workerBlobURL: false,
+        corePath: abs(simdSupported() ? coreSimdUrl : coreUrl),
+        langPath: FAKE_LANG_BASE,
+        gzip: true,
+        cacheMethod: "none",
+        logger: (m: { status: string; progress: number }) => this.onProgress?.({ status: m.status, progress: m.progress }),
+        errorHandler: () => undefined,
+      });
+    } catch (e) {
+      this.dispose();
+      if (this.cancelled) throw new TakiError("CANCELED");
+      throw new TakiError("OCR_UNAVAILABLE", String((e as Error)?.message ?? e).slice(0, 200), { cause: e });
+    }
+  }
+
+  async recognize(page: number, image: HTMLCanvasElement): Promise<OcrPage> {
+    if (!this.worker) throw new TakiError("OCR_UNAVAILABLE", "notStarted");
+    try {
+      const { data } = await this.worker.recognize(image, {}, { blocks: true, text: true });
+      return normalizeOcr(page, data as never);
+    } catch (e) {
+      if (this.cancelled) throw new TakiError("CANCELED");
+      throw new TakiError("PROCESS_FAILED", String((e as Error)?.message ?? e).slice(0, 200), { cause: e });
+    }
+  }
+
+  cancel() {
+    this.cancelled = true;
+    void this.worker?.terminate();
+    this.dispose();
+  }
+
+  get isCancelled() {
+    return this.cancelled;
+  }
+
+  dispose() {
+    if (this.wrapperUrl) URL.revokeObjectURL(this.wrapperUrl);
+    this.wrapperUrl = null;
+    if (this.worker && !this.cancelled) void this.worker.terminate();
+    this.worker = null;
+  }
+}

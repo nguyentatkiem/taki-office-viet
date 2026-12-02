@@ -22,6 +22,13 @@ export interface PageViewProps {
   onErase: (a: ExistingAnnotation) => void;
   onNoText: (index: number, noText: boolean) => void;
   registerEl: (index: number, el: HTMLDivElement | null) => void;
+  /** Vùng che đang chờ áp dụng trên trang này (tọa độ PDF). */
+  boxes?: { x: number; y: number; width: number; height: number }[];
+  /** Khung trường biểu mẫu trên trang (tọa độ PDF) — hiện khi bảng Biểu mẫu mở. */
+  fields?: { name: string; rect: [number, number, number, number] }[];
+  onRegion?: (page: number, rect: { x: number; y: number; width: number; height: number }) => void;
+  onPoint?: (page: number, pt: { x: number; y: number }) => void;
+  onRemoveBox?: (page: number, i: number) => void;
 }
 
 type Pt = { x: number; y: number };
@@ -164,13 +171,24 @@ export const PageView = memo(function PageView(p: PageViewProps) {
     if (rects.length) p.onAnnot([{ type: p.tool, page: p.index, rects, color, opacity: p.tool === "highlight" ? 0.45 : 1 }]);
   };
 
-  const overlayActive = !p.readOnly && (p.tool === "note" || p.tool === "rect" || p.tool === "ink" || p.tool === "eraser");
+  const overlayActive = !p.readOnly && (p.tool === "note" || p.tool === "rect" || p.tool === "ink" || p.tool === "eraser" || p.tool === "redact" || p.tool === "sign");
+  /** Hình chữ nhật PDF → khung CSS trên trang (dùng viewport hiện tại, tính cả /Rotate). */
+  const cssRect = (r: { x: number; y: number; width: number; height: number }) => {
+    const vp = vpRef.current;
+    if (!vp) return null;
+    const [x1, y1, x2, y2] = vp.convertToViewportRectangle([r.x, r.y, r.x + r.width, r.y + r.height]) as number[];
+    return { left: Math.min(x1, x2), top: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) };
+  };
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (!overlayActive || e.button !== 0) return;
     const pt = local(e);
     if (p.tool === "note") {
       setNoteDraft({ ...pt, text: "" });
+      return;
+    }
+    if (p.tool === "sign") {
+      p.onPoint?.(p.index, toPdf(pt));
       return;
     }
     if (p.tool === "eraser") {
@@ -180,7 +198,7 @@ export const PageView = memo(function PageView(p: PageViewProps) {
       return;
     }
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    if (p.tool === "rect") setDrag({ a: pt, b: pt });
+    if (p.tool === "rect" || p.tool === "redact") setDrag({ a: pt, b: pt });
     if (p.tool === "ink") setStroke([pt]);
   };
   const onPointerMove = (e: React.PointerEvent) => {
@@ -189,7 +207,10 @@ export const PageView = memo(function PageView(p: PageViewProps) {
   };
   const onPointerUp = () => {
     if (drag) {
-      if (Math.abs(drag.a.x - drag.b.x) > 4 && Math.abs(drag.a.y - drag.b.y) > 4) p.onAnnot([{ type: "square", page: p.index, rect: pdfRect(drag.a, drag.b), color: strokeColor, borderWidth: 2 }]);
+      if (Math.abs(drag.a.x - drag.b.x) > 4 && Math.abs(drag.a.y - drag.b.y) > 4) {
+        if (p.tool === "redact") p.onRegion?.(p.index, pdfRect(drag.a, drag.b));
+        else p.onAnnot([{ type: "square", page: p.index, rect: pdfRect(drag.a, drag.b), color: strokeColor, borderWidth: 2 }]);
+      }
       setDrag(null);
     }
     if (stroke) {
@@ -222,13 +243,13 @@ export const PageView = memo(function PageView(p: PageViewProps) {
       <div ref={textLayerEl} className="textLayer pf-textlayer" />
       {noText && visible && (
         <div className="pf-notext" role="note">
-          Trang {p.index + 1} không có lớp chữ (có thể là bản scan) — chưa có OCR trong bản này. Vẫn xem, xoay, trích trang được.
+          Trang {p.index + 1} không có lớp chữ (có thể là bản scan) — dùng “OCR” để nhận dạng chữ (chạy trên máy, không sửa tệp gốc).
         </div>
       )}
       {error && <div className="pf-page-error" role="alert">Không dựng được trang {p.index + 1}: {error}</div>}
       <div className={`pf-overlay ${overlayActive ? "is-active" : ""}`} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}>
         {drag && (
-          <div className="pf-drag" style={{ left: Math.min(drag.a.x, drag.b.x), top: Math.min(drag.a.y, drag.b.y), width: Math.abs(drag.a.x - drag.b.x), height: Math.abs(drag.a.y - drag.b.y), borderColor: ANNOT_COLORS[strokeIdx].css }} />
+          <div className={`pf-drag ${p.tool === "redact" ? "is-redact" : ""}`} style={{ left: Math.min(drag.a.x, drag.b.x), top: Math.min(drag.a.y, drag.b.y), width: Math.abs(drag.a.x - drag.b.x), height: Math.abs(drag.a.y - drag.b.y), borderColor: p.tool === "redact" ? undefined : ANNOT_COLORS[strokeIdx].css }} />
         )}
         {stroke && (
           <svg className="pf-ink" width={w} height={h}>
@@ -236,6 +257,24 @@ export const PageView = memo(function PageView(p: PageViewProps) {
           </svg>
         )}
       </div>
+      {visible && textReady >= 0 &&
+        p.boxes?.map((b, i) => {
+          const c = cssRect(b);
+          return c ? (
+            <div key={`rd${i}`} className="pf-redbox" style={c} title="Vùng sẽ bị che (chưa áp dụng)">
+              {!p.readOnly && (
+                <button type="button" className="pf-redbox-x" aria-label="Bỏ vùng che" onPointerDown={(e) => e.stopPropagation()} onClick={() => p.onRemoveBox?.(p.index, i)}>
+                  ×
+                </button>
+              )}
+            </div>
+          ) : null;
+        })}
+      {visible &&
+        p.fields?.map((f, i) => {
+          const c = cssRect({ x: f.rect[0], y: f.rect[1], width: f.rect[2] - f.rect[0], height: f.rect[3] - f.rect[1] });
+          return c ? <div key={`fd${i}`} className="pf-fieldbox" style={c} title={`Trường: ${f.name}`} aria-hidden="true" /> : null;
+        })}
       {noteDraft && (
         <div className="pf-notepop" style={{ left: Math.min(noteDraft.x, w - 240), top: Math.min(noteDraft.y, h - 150) }} onPointerDown={(e) => e.stopPropagation()}>
           <textarea

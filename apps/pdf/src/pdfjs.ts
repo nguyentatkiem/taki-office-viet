@@ -7,10 +7,60 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 export { pdfjs };
 export type { PDFDocumentProxy, PDFPageProxy };
 
-/** pdf.js có thể chiếm (detach) ArrayBuffer — luôn truyền bản sao. */
-export async function loadPdf(bytes: Uint8Array): Promise<PDFDocumentProxy> {
-  const task = pdfjs.getDocument({ data: bytes.slice(), isEvalSupported: false, enableXfa: false, stopAtErrors: false });
+/** pdf.js có thể chiếm (detach) ArrayBuffer — luôn truyền bản sao. Mật khẩu chỉ giữ trong bộ nhớ, không ghi log/nháp. */
+export async function loadPdf(bytes: Uint8Array, password?: string): Promise<PDFDocumentProxy> {
+  const task = pdfjs.getDocument({ data: bytes.slice(), isEvalSupported: false, enableXfa: false, stopAtErrors: false, password });
   return task.promise;
+}
+
+/** Lỗi mật khẩu của pdf.js: "need" (chưa nhập) hoặc "incorrect" (sai). */
+export function passwordError(e: unknown): "need" | "incorrect" | null {
+  const err = e as { name?: string; code?: number };
+  if (err?.name !== "PasswordException") return null;
+  return err.code === pdfjs.PasswordResponses.INCORRECT_PASSWORD ? "incorrect" : "need";
+}
+
+export interface PdfPermissions {
+  print: boolean;
+  copy: boolean;
+  modify: boolean;
+  annotate: boolean;
+  fillForms: boolean;
+}
+
+/** Quyền theo cờ của tệp (null từ pdf.js = không giới hạn). */
+export async function readPermissions(doc: PDFDocumentProxy): Promise<PdfPermissions> {
+  const flags = await doc.getPermissions().catch(() => null);
+  if (!flags) return { print: true, copy: true, modify: true, annotate: true, fillForms: true };
+  const F = pdfjs.PermissionFlag;
+  const has = (f: number) => flags.includes(f);
+  return {
+    print: has(F.PRINT) || has(F.PRINT_HIGH_QUALITY),
+    copy: has(F.COPY) || has(F.COPY_FOR_ACCESSIBILITY),
+    modify: has(F.MODIFY_CONTENTS) || has(F.ASSEMBLE),
+    annotate: has(F.MODIFY_ANNOTATIONS),
+    fillForms: has(F.FILL_INTERACTIVE_FORMS) || has(F.MODIFY_ANNOTATIONS),
+  };
+}
+
+/** Dựng trang ra canvas ở mật độ cho trước (dpi), theo hướng hiển thị (đã áp /Rotate). Dùng cho OCR và che dữ liệu. */
+export async function rasterize(doc: PDFDocumentProxy, index: number, dpi: number): Promise<{ canvas: HTMLCanvasElement; viewport: ReturnType<PDFPageProxy["getViewport"]> }> {
+  const page = await doc.getPage(index + 1);
+  const viewport = page.getViewport({ scale: dpi / 72 });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport, annotationMode: pdfjs.AnnotationMode.ENABLE }).promise;
+  return { canvas, viewport };
+}
+
+export function canvasToPng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  return new Promise((resolve, reject) =>
+    canvas.toBlob((b) => (b ? b.arrayBuffer().then((ab) => resolve(new Uint8Array(ab)), reject) : reject(new Error("toBlob"))), "image/png"),
+  );
 }
 
 export interface PageSize {

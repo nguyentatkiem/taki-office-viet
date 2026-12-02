@@ -4,6 +4,11 @@ import { Banner, FindBar, Icon, ToolButton, Toolbar, Sep, type EditorHandle, typ
 import { vnFindAll } from "@taki/vn-tools";
 import { stripExt } from "@taki/core";
 import {
+  fillForm,
+  listFormFields,
+  placeImage,
+  replacePagesWithImages,
+  type FormField,
   addAnnotations,
   deletePages,
   extractPages,
@@ -19,7 +24,8 @@ import {
   type PdfOpResult,
   type PdfWarning,
 } from "@taki/pdf-ops";
-import { loadPdf, pageSizes, type PDFDocumentProxy, type PageSize } from "./pdfjs";
+import { canvasToPng, loadPdf, pageSizes, passwordError, rasterize, readPermissions, type PDFDocumentProxy, type PageSize, type PdfPermissions } from "./pdfjs";
+import { OcrView } from "./OcrView";
 import { PageView, Thumb } from "./PageView";
 import { Organizer } from "./Organizer";
 import { ANNOT_COLORS, LISTED_SUBTYPES, SUBTYPE_LABEL, type Tool } from "./model";
@@ -32,7 +38,10 @@ const WARN_TEXT: Record<PdfWarning, string> = {
 };
 
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
-type Panel = "thumbs" | "outline" | "annots" | null;
+type Panel = "thumbs" | "outline" | "annots" | "forms" | null;
+type Rect = { x: number; y: number; width: number; height: number };
+const ALL_PERMS: PdfPermissions = { print: true, copy: true, modify: true, annotate: true, fillForms: true };
+const REDACT_DPI = 200;
 
 interface OutlineNode {
   title: string;
@@ -75,7 +84,20 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
   const [busy, setBusy] = useState(false);
   const history = useRef<{ past: Uint8Array[]; future: Uint8Array[] }>({ past: [], future: [] });
   const [histTick, setHistTick] = useState(0);
-  const [mode, setMode] = useState<"view" | "organize">("view");
+  const [mode, setMode] = useState<"view" | "organize" | "ocr">("view");
+  const [ocrInitial, setOcrInitial] = useState<"ocr" | "convert">("ocr");
+  const [needPassword, setNeedPassword] = useState<"need" | "incorrect" | null>(null);
+  const [pwInput, setPwInput] = useState("");
+  /** Mật khẩu chỉ ở bộ nhớ của tab — không ghi log, cài đặt hay bản nháp phục hồi. */
+  const passwordRef = useRef<string | undefined>(undefined);
+  const [encrypted, setEncrypted] = useState(false);
+  const [perms, setPerms] = useState<PdfPermissions>(ALL_PERMS);
+  const [fields, setFields] = useState<FormField[]>([]);
+  const [formValues, setFormValues] = useState<Record<string, string | boolean>>({});
+  const [flatten, setFlatten] = useState(false);
+  const [redBoxes, setRedBoxes] = useState<Map<number, Rect[]>>(new Map());
+  const [signImg, setSignImg] = useState<{ bytes: Uint8Array; mime: "image/png" | "image/jpeg"; ratio: number; name: string } | null>(null);
+  const signInput = useRef<HTMLInputElement>(null);
   const [tool, setTool] = useState<Tool>("select");
   const [markKind, setMarkKind] = useState<"highlight" | "underline">("highlight");
   const [colorIdx, setColorIdx] = useState(0);
@@ -100,16 +122,24 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
 
   /** Nạp bytes vào pdf.js + đọc metadata bằng pdf-lib. */
   const applyBytes = useCallback(async (b: Uint8Array) => {
-    const proxy = await loadPdf(b);
+    const proxy = await loadPdf(b, passwordRef.current);
     const sz = await pageSizes(proxy);
     let inf: PdfInfo | null = null;
     let list: ExistingAnnotation[] = [];
+    let enc = false;
+    let ff: FormField[] = [];
     try {
       inf = await pdfInfo(b);
       list = await listAnnotations(b);
-    } catch {
+      ff = await listFormFields(b).catch(() => []);
+    } catch (e) {
       /* pdf-lib không đọc được một số PDF đặc biệt: vẫn xem được bằng pdf.js */
+      enc = (e as { code?: string }).code === "PASSWORD_REQUIRED";
     }
+    setEncrypted(enc);
+    setPerms(await readPermissions(proxy));
+    setFields(ff);
+    setFormValues(Object.fromEntries(ff.filter((f) => f.type !== "signature" && f.type !== "button").map((f) => [f.name, typeof f.value === "boolean" ? f.value : Array.isArray(f.value) ? f.value[0] ?? "" : f.value ?? ""])));
     setPdf(proxy);
     setSizes(sz);
     setInfo(inf);
@@ -127,7 +157,9 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
         const b = doc.bytes ?? (await blankPdf());
         if (!dead) await applyBytes(b);
       } catch (e) {
-        if (!dead) setLoadError(String((e as Error)?.message ?? e));
+        const pw = passwordError(e);
+        if (!dead && pw) setNeedPassword(pw);
+        else if (!dead) setLoadError(String((e as Error)?.message ?? e));
       }
     })();
     return () => {
@@ -137,7 +169,17 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
 
   useEffect(() => () => void pdf?.destroy(), [pdf]);
 
-  const ro = doc.readOnly;
+  /** Lý do không sửa được (chỉ xem): tệp chỉ đọc, PDF mã hóa, hoặc tệp cấm sửa. */
+  const editBlocked = doc.readOnly
+    ? "Tệp chỉ đọc (không có quyền ghi) — dùng Lưu bản sao."
+    : encrypted
+      ? "PDF được mã hóa: xem, tìm, OCR/chuyển đổi (nếu tệp cho phép sao chép) được; chưa hỗ trợ sửa hoặc lưu bỏ mật khẩu (pdf-lib không mã hóa lại được)."
+      : !perms.modify
+        ? "Tệp không cho phép sửa nội dung (quyền của PDF)."
+        : undefined;
+  const ro = !!editBlocked;
+  const annotBlocked = editBlocked ?? (!perms.annotate ? "Tệp không cho phép thêm chú thích (quyền của PDF)." : undefined);
+  const roAnnot = !!annotBlocked;
   const n = sizes.length;
 
   /** Áp một thao tác thật lên bytes (không lớp phủ giả), lưu lịch sử hoàn tác. */
@@ -321,13 +363,99 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
   const noTextNotice = useMemo(() => {
     if (!query || !noTextPages.size) return null;
     const list = [...noTextPages].sort((a, b) => a - b).map((i) => i + 1);
-    return `Không tìm được trong trang ${list.join(", ")} vì trang không có lớp chữ (bản scan). OCR thuộc bản nâng cao (P1).`;
+    return `Không tìm được trong trang ${list.join(", ")} vì trang không có lớp chữ (bản scan). Dùng “OCR” để nhận dạng chữ.`;
   }, [query, noTextPages]);
 
   useEffect(() => {
     if (!active) return;
-    host.setStatus(mode === "organize" ? orgStatus : `${n} trang · Trang ${current + 1}/${n} · ${Math.round(scale * 100)}%`);
-  }, [active, host, mode, orgStatus, n, current, scale]);
+    if (mode === "ocr") return;
+    host.setStatus(mode === "organize" ? orgStatus : `${n} trang · Trang ${current + 1}/${n} · ${Math.round(scale * 100)}%${encrypted ? " · Có mật khẩu (chỉ xem)" : ""}`);
+  }, [active, host, mode, orgStatus, n, current, scale, encrypted]);
+
+  // ---------- Che dữ liệu thật (PDF-06) ----------
+  const redCount = [...redBoxes.values()].reduce((a, b) => a + b.length, 0);
+  const applyRedaction = async () => {
+    if (!pdf || !redCount) return;
+    const pages = [...redBoxes.keys()].sort((a, b) => a - b);
+    const ok = await host.confirm(
+      `Che ${redCount} vùng trên ${pages.length} trang (${pages.map((p) => p + 1).join(", ")}). Các trang này sẽ được chuyển thành ẢNH ${REDACT_DPI} dpi đã tô đen: chữ trên các trang đó không còn chọn/tìm được; chú thích, liên kết và trường biểu mẫu trên các trang đó bị bỏ. Kết quả lưu thành tệp MỚI — tệp gốc không đổi. Tiếp tục?`,
+      { title: "Che dữ liệu", okLabel: "Che và lưu bản sao", danger: true },
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await queue.current;
+      const cur = bytesRef.current!;
+      const raster: { index: number; image: Uint8Array; mime: "image/png" }[] = [];
+      for (const i of pages) {
+        const { canvas, viewport } = await rasterize(pdf, i, REDACT_DPI);
+        const ctx = canvas.getContext("2d")!;
+        ctx.fillStyle = "#000";
+        for (const r of redBoxes.get(i) ?? []) {
+          const [x1, y1, x2, y2] = viewport.convertToViewportRectangle([r.x, r.y, r.x + r.width, r.y + r.height]) as number[];
+          ctx.fillRect(Math.min(x1, x2) - 1, Math.min(y1, y2) - 1, Math.abs(x2 - x1) + 2, Math.abs(y2 - y1) + 2);
+        }
+        raster.push({ index: i, image: await canvasToPng(canvas), mime: "image/png" });
+      }
+      const r = await replacePagesWithImages(cur, raster);
+      // Kiểm tra lại: các trang đã che không còn lớp chữ.
+      const check = await loadPdf(r.bytes);
+      for (const i of pages) {
+        const tc = await (await check.getPage(i + 1)).getTextContent();
+        if (tc.items.some((it) => "str" in it && it.str.trim())) throw new Error(`trang ${i + 1} vẫn còn chữ`);
+      }
+      void check.destroy();
+      const saved = await host.saveOutput("pdf", r.bytes, `${stripExt(doc.displayName)}-da-che.pdf`);
+      if (saved) {
+        setRedBoxes(new Map());
+        setTool("select");
+        const w = r.warnings.length ? ` Lưu ý: ${r.warnings.map((x) => WARN_TEXT[x]).join("; ")}.` : "";
+        host.notify(`Đã che ${redCount} vùng và lưu bản sao. Tệp đang mở không đổi.${w}`, "success");
+      }
+    } catch (e) {
+      host.notify(`Không che được: ${(e as Error).message}. Không có tệp nào được tạo.`, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ---------- Chữ ký ảnh ----------
+  const pickSignImage = async (file: File) => {
+    const mime = file.type === "image/png" ? "image/png" : file.type === "image/jpeg" ? "image/jpeg" : null;
+    if (!mime) return host.notify("Chỉ hỗ trợ ảnh PNG hoặc JPG.", "warning");
+    if (file.size > 5 * 1024 * 1024) return host.notify("Ảnh quá lớn (tối đa 5 MB).", "warning");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const bmp = await createImageBitmap(new Blob([bytes], { type: mime })).catch(() => null);
+    if (!bmp) return host.notify("Không đọc được ảnh.", "error");
+    setSignImg({ bytes, mime, ratio: bmp.height / bmp.width || 0.4, name: file.name });
+    bmp.close();
+    setMode("view");
+    setTool("sign");
+  };
+  const placeSign = (page: number, pt: { x: number; y: number }) => {
+    if (!signImg) return;
+    const width = 150;
+    const height = width * signImg.ratio;
+    void mutate((b) => placeImage(b, page, { x: pt.x - width / 2, y: pt.y - height / 2, width, height }, signImg.bytes, signImg.mime), "Đã đặt chữ ký ảnh (không phải chữ ký số).");
+  };
+
+  // ---------- Biểu mẫu ----------
+  const applyForm = async () => {
+    const changed: Record<string, string | boolean> = {};
+    for (const f of fields) {
+      if (!(f.name in formValues) || f.readOnly) continue;
+      const orig = typeof f.value === "boolean" ? f.value : Array.isArray(f.value) ? f.value[0] ?? "" : f.value ?? "";
+      if (formValues[f.name] !== orig || flatten) changed[f.name] = formValues[f.name];
+    }
+    if (!Object.keys(changed).length && !flatten) return host.notify("Chưa có thay đổi trong biểu mẫu.", "info");
+    let needAp = false;
+    const ok = await mutate(async (b) => {
+      const r = await fillForm(b, changed, { flatten });
+      needAp = r.needAppearances;
+      return r;
+    }, flatten ? "Đã điền và làm phẳng biểu mẫu." : "Đã điền biểu mẫu.");
+    if (ok && needAp) host.notify("Giá trị tiếng Việt được lưu trong trường; trình đọc PDF sẽ tự hiển thị lại (NeedAppearances). Chưa làm phẳng được chữ tiếng Việt trong bản này.", "info");
+  };
 
   const saveCopy = () => host.command("save-copy");
 
@@ -407,6 +535,39 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
     </ul>
   );
 
+  if (needPassword && !pdf) {
+    return (
+      <div className="tk-editor pf-root">
+        <form
+          className="pf-password"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            passwordRef.current = pwInput;
+            setPwInput("");
+            try {
+              await applyBytes(doc.bytes!);
+              setNeedPassword(null);
+            } catch (err) {
+              passwordRef.current = undefined;
+              const pw = passwordError(err);
+              if (pw) setNeedPassword("incorrect");
+              else setLoadError(String((err as Error)?.message ?? err));
+            }
+          }}
+        >
+          <Icon name="lock" size={28} />
+          <h2>PDF được bảo vệ bằng mật khẩu</h2>
+          <p className="pf-muted">“{doc.displayName}” cần mật khẩu để mở. Mật khẩu chỉ dùng trong phiên này, không được lưu.</p>
+          {needPassword === "incorrect" && <p className="pf-pw-error" role="alert">Mật khẩu không đúng. Hãy thử lại.</p>}
+          <input className="tk-input" type="password" autoFocus autoComplete="off" aria-label="Mật khẩu PDF" value={pwInput} onChange={(e) => setPwInput(e.target.value)} />
+          <div className="pf-pw-actions">
+            <button type="submit" className="tk-btn tk-btn-primary" disabled={!pwInput}>Mở</button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
   if (loadError) {
     return (
       <div className="tk-editor">
@@ -431,8 +592,8 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
         <LTool icon="layers" label="Di chuyển" active={mode === "view" && tool === "pan"} onClick={() => { setMode("view"); pickTool("pan"); }} />
         <LTool icon="text" label="Chọn" active={mode === "view" && tool === "select"} onClick={() => { setMode("view"); pickTool("select"); }} />
         <div className="pf-split-btn">
-          <LTool icon="highlight" label={markKind === "highlight" ? "Bút đánh dấu" : "Gạch chân"} active={mode === "view" && (tool === "highlight" || tool === "underline")} disabled={ro} onClick={() => { setMode("view"); pickTool(markKind); }} title="Chọn đoạn văn bản để tô sáng/gạch chân" />
-          <button type="button" className="pf-caret" aria-label="Tùy chọn bút đánh dấu" aria-expanded={markMenu} disabled={ro} onClick={() => setMarkMenu((m) => !m)}>
+          <LTool icon="highlight" label={markKind === "highlight" ? "Bút đánh dấu" : "Gạch chân"} active={mode === "view" && (tool === "highlight" || tool === "underline")} disabled={roAnnot} onClick={() => { setMode("view"); pickTool(markKind); }} title="Chọn đoạn văn bản để tô sáng/gạch chân" />
+          <button type="button" className="pf-caret" aria-label="Tùy chọn bút đánh dấu" aria-expanded={markMenu} disabled={roAnnot} onClick={() => setMarkMenu((m) => !m)}>
             ▾
           </button>
           {markMenu && (
@@ -447,24 +608,47 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
             </div>
           )}
         </div>
-        <LTool icon="note" label="Ghi chú" active={mode === "view" && tool === "note"} disabled={ro} onClick={() => { setMode("view"); pickTool("note"); }} title="Bấm lên trang để đặt ghi chú" />
-        <LTool icon="shape" label="Hình" active={mode === "view" && tool === "rect"} disabled={ro} onClick={() => { setMode("view"); pickTool("rect"); }} title="Kéo để vẽ hình chữ nhật" />
-        <LTool icon="pen" label="Bút" active={mode === "view" && tool === "ink"} disabled={ro} onClick={() => { setMode("view"); pickTool("ink"); }} title="Vẽ tự do" />
-        <LTool icon="trash" label="Xóa" active={mode === "view" && tool === "eraser"} disabled={ro} onClick={() => { setMode("view"); pickTool("eraser"); }} title="Bấm vào chú thích để xóa" />
+        <LTool icon="note" label="Ghi chú" active={mode === "view" && tool === "note"} disabled={roAnnot} onClick={() => { setMode("view"); pickTool("note"); }} title="Bấm lên trang để đặt ghi chú" />
+        <LTool icon="shape" label="Hình" active={mode === "view" && tool === "rect"} disabled={roAnnot} onClick={() => { setMode("view"); pickTool("rect"); }} title="Kéo để vẽ hình chữ nhật" />
+        <LTool icon="pen" label="Bút" active={mode === "view" && tool === "ink"} disabled={roAnnot} onClick={() => { setMode("view"); pickTool("ink"); }} title="Vẽ tự do" />
+        <LTool icon="trash" label="Xóa" active={mode === "view" && tool === "eraser"} disabled={roAnnot} onClick={() => { setMode("view"); pickTool("eraser"); }} title={annotBlocked ?? "Bấm vào chú thích để xóa"} />
+        <LTool icon="shield" label="Che dữ liệu" active={mode === "view" && tool === "redact"} disabled={!!encrypted || !perms.copy} onClick={() => { setMode("view"); pickTool("redact"); }} title={encrypted ? "PDF được mã hóa — chưa hỗ trợ" : "Kéo để chọn vùng cần che thật (xóa khỏi tệp), lưu thành bản sao"} />
+        <LTool icon="pen" label="Chữ ký ảnh" active={mode === "view" && tool === "sign"} disabled={ro} onClick={() => signInput.current?.click()} title={editBlocked ?? "Đặt ảnh chữ ký/con dấu lên trang — đây KHÔNG phải chữ ký số"} />
+        <input ref={signInput} type="file" accept="image/png,image/jpeg" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void pickSignImage(f); }} />
         <Sep />
         <LTool icon="template" label="Tổ chức trang" active={mode === "organize"} onClick={() => setMode((m) => (m === "organize" ? "view" : "organize"))} />
         <LTool icon="search" label="Tìm" onClick={() => { setMode("view"); setFindOpen(true); }} />
         <ToolButton icon="text" label="Sửa nội dung" disabled title="Sửa nội dung: chưa sửa trực tiếp chữ/ảnh trong PDF ở bản này (PDF-04). Ứng dụng không dùng lớp phủ để giả là đã sửa." />
-        <ToolButton icon="eye" label="OCR" disabled title="OCR thuộc bản nâng cao (P1 · PDF-05) — chưa có trong bản này. Ứng dụng không tạo chữ dự đoán." />
-        <ToolButton icon="export" label="Chuyển đổi" disabled title="Chuyển PDF sang DOCX/XLSX thuộc bản nâng cao (P1 · PDF-05)." />
+        <LTool icon="eye" label="OCR" active={mode === "ocr" && ocrInitial === "ocr"} onClick={() => { setOcrInitial("ocr"); setMode("ocr"); }} title="Nhận dạng chữ trang scan (chạy trên máy), lưu DOCX/MD/TXT" />
+        <LTool icon="export" label="PDF sang Word" active={mode === "ocr" && ocrInitial === "convert"} onClick={() => { setOcrInitial("convert"); setMode("ocr"); }} title="Chuyển lớp chữ có sẵn sang DOCX (bố cục gần đúng)" />
       </Toolbar>
-      {(info?.hasSignature || doc.warnings.includes("signature")) && <Banner kind="warning">PDF có chữ ký số. Mọi thay đổi sẽ làm chữ ký mất hiệu lực — hãy dùng “Lưu bản sao” để giữ tệp gốc.</Banner>}
+      {(info?.hasSignature || doc.warnings.includes("signature")) && <Banner kind="warning">Tài liệu có chữ ký số — mọi thay đổi làm chữ ký mất hiệu lực. Ứng dụng không xác minh chữ ký; hãy dùng “Lưu bản sao” để giữ tệp gốc.</Banner>}
+      {editBlocked && encrypted && <Banner kind="info">{editBlocked}</Banner>}
+      {!encrypted && !doc.readOnly && !perms.modify && <Banner kind="info">{editBlocked}</Banner>}
+      {mode === "view" && tool === "redact" && (
+        <Banner kind="warning">
+          Che dữ liệu: kéo để chọn vùng cần che ({redCount} vùng đang chờ). Khi áp dụng, các trang có vùng che được chuyển thành ảnh đã tô đen — chữ gốc bị xóa khỏi tệp, không chỉ phủ màu.{" "}
+          <button type="button" className="tk-btn tk-btn-primary" disabled={!redCount || busy} onClick={() => void applyRedaction()}>
+            Che và lưu bản sao…
+          </button>{" "}
+          <button type="button" className="tk-btn" disabled={!redCount} onClick={() => setRedBoxes(new Map())}>
+            Bỏ tất cả
+          </button>
+        </Banner>
+      )}
+      {mode === "view" && tool === "sign" && signImg && (
+        <Banner kind="info">
+          Bấm lên trang để đặt ảnh “{signImg.name}”. Đây là <strong>chữ ký ảnh</strong>, không phải chữ ký số: không có chứng thư và không xác thực người ký.
+        </Banner>
+      )}
       {mode === "view" && findOpen && (
         <FindBar onFind={(q, d) => void runSearch(q, d)} onClose={() => { setFindOpen(false); setQuery(""); setHits([]); }} count={hits.length} current={hitIdx} showReplace={false} />
       )}
       {mode === "view" && noTextNotice && findOpen && <Banner kind="info">{noTextNotice}</Banner>}
       {!pdf ? (
         <div className="pf-loading" role="status">Đang mở PDF…</div>
+      ) : mode === "ocr" ? (
+        <OcrView key={ocrInitial} initialMode={ocrInitial} pdf={pdf} sizes={sizes} current={current} fileName={doc.displayName} noTextPages={noTextPages} perms={perms} host={host} onClose={() => setMode("view")} />
       ) : mode === "organize" ? (
         <Organizer
           pdf={pdf}
@@ -493,6 +677,7 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
                 ["thumbs", "template", "Trang"],
                 ["outline", "outline", "Dấu trang"],
                 ["annots", "note", "Chú thích"],
+                ...(fields.length ? ([["forms", "template", "Biểu mẫu"]] as const) : []),
               ] as const
             ).map(([id, icon, label]) => (
               <button key={id} type="button" role="tab" aria-selected={panel === id} className={`pf-rail-btn ${panel === id ? "is-on" : ""}`} title={label} aria-label={label} onClick={() => setPanel(panel === id ? null : id)}>
@@ -501,9 +686,9 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
             ))}
           </div>
           {panel && (
-            <aside className="pf-panel" aria-label={panel === "thumbs" ? "Hình thu nhỏ" : panel === "outline" ? "Dấu trang" : "Chú thích"}>
+            <aside className="pf-panel" aria-label={panel === "thumbs" ? "Hình thu nhỏ" : panel === "outline" ? "Dấu trang" : panel === "forms" ? "Biểu mẫu" : "Chú thích"}>
               <header className="pf-panel-head">
-                <span>{panel === "thumbs" ? "Hình thu nhỏ" : panel === "outline" ? "Dấu trang" : `Chú thích (${annots.length})`}</span>
+                <span>{panel === "thumbs" ? "Hình thu nhỏ" : panel === "outline" ? "Dấu trang" : panel === "forms" ? `Biểu mẫu (${fields.length})` : `Chú thích (${annots.length})`}</span>
                 <ToolButton icon="close" label="Đóng bảng" onClick={() => setPanel(null)} />
               </header>
               <div className="pf-panel-body">
@@ -515,6 +700,61 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
                     </button>
                   ))}
                 {panel === "outline" && (outline === null ? <p className="tk-empty">Đang đọc…</p> : outline.length ? renderOutline(outline) : <p className="tk-empty">Tệp không có dấu trang.</p>)}
+                {panel === "forms" && (
+                  <div className="pf-forms">
+                    {fields.some((f) => f.type === "signature") && (
+                      <div className="pf-sigs">
+                        {fields
+                          .filter((f) => f.type === "signature")
+                          .map((f) => (
+                            <p key={f.name}>
+                              <Icon name="shield" size={14} /> <strong>{f.name}</strong>: {f.signed ? "chữ ký số (đã ký — ứng dụng không xác minh)" : "ô chữ ký số trống"}
+                            </p>
+                          ))}
+                      </div>
+                    )}
+                    {fields
+                      .filter((f) => f.type !== "signature" && f.type !== "button" && f.type !== "unknown")
+                      .map((f) => {
+                        const v = formValues[f.name];
+                        const page = f.widgets[0]?.page ?? -1;
+                        const dis = ro || f.readOnly || !perms.fillForms;
+                        return (
+                          <label key={f.name} className="pf-field">
+                            <span>
+                              {f.name}
+                              {f.required && " *"}
+                              {page >= 0 && (
+                                <button type="button" className="pf-field-go" onClick={(e) => { e.preventDefault(); goto(page); }}>
+                                  Trang {page + 1}
+                                </button>
+                              )}
+                            </span>
+                            {f.type === "checkbox" ? (
+                              <input type="checkbox" checked={!!v} disabled={dis} onChange={(e) => setFormValues((m) => ({ ...m, [f.name]: e.target.checked }))} />
+                            ) : f.type === "radio" || f.type === "dropdown" || f.type === "optionlist" ? (
+                              <select className="tk-select" value={String(v ?? "")} disabled={dis} onChange={(e) => setFormValues((m) => ({ ...m, [f.name]: e.target.value }))}>
+                                <option value="">—</option>
+                                {f.options.map((o) => (
+                                  <option key={o} value={o}>{o}</option>
+                                ))}
+                              </select>
+                            ) : f.multiline ? (
+                              <textarea className="tk-input" rows={3} value={String(v ?? "")} maxLength={f.maxLength} disabled={dis} onChange={(e) => setFormValues((m) => ({ ...m, [f.name]: e.target.value }))} />
+                            ) : (
+                              <input className="tk-input" value={String(v ?? "")} maxLength={f.maxLength} disabled={dis} onChange={(e) => setFormValues((m) => ({ ...m, [f.name]: e.target.value }))} />
+                            )}
+                          </label>
+                        );
+                      })}
+                    <label className="pf-flatten">
+                      <input type="checkbox" checked={flatten} disabled={ro} onChange={(e) => setFlatten(e.target.checked)} /> Làm phẳng biểu mẫu (không sửa được nữa)
+                    </label>
+                    <button type="button" className="tk-btn tk-btn-primary" disabled={ro || !perms.fillForms || busy} title={editBlocked ?? (!perms.fillForms ? "Tệp không cho phép điền biểu mẫu" : undefined)} onClick={() => void applyForm()}>
+                      Áp dụng vào biểu mẫu
+                    </button>
+                  </div>
+                )}
                 {panel === "annots" &&
                   (annots.length ? (
                     <ul className="pf-annots">
@@ -605,7 +845,7 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
                   scale={scale}
                   tool={tool}
                   colorIdx={colorIdx}
-                  readOnly={ro}
+                  readOnly={tool === "redact" ? !!encrypted : tool === "sign" ? ro : roAnnot}
                   query={query}
                   currentHit={curHit && curHit.page === i ? curHit.n : -1}
                   existing={annots.filter((a) => a.page === i)}
@@ -614,6 +854,11 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
                   onErase={erase}
                   onNoText={onNoText}
                   registerEl={registerEl}
+                  boxes={redBoxes.get(i)}
+                  fields={panel === "forms" ? fields.flatMap((f) => f.widgets.filter((w) => w.page === i).map((w) => ({ name: f.name, rect: w.rect }))) : undefined}
+                  onRegion={(page, rect) => setRedBoxes((m) => new Map(m).set(page, [...(m.get(page) ?? []), rect]))}
+                  onRemoveBox={(page, k) => setRedBoxes((m) => { const x = new Map(m); const arr = (x.get(page) ?? []).filter((_, j) => j !== k); if (arr.length) x.set(page, arr); else x.delete(page); return x; })}
+                  onPoint={placeSign}
                 />
               ))}
             </div>

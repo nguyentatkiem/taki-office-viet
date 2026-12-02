@@ -41,4 +41,10 @@ TAKI Office Việt (MIT) đóng gói các thư viện mã nguồn mở sau. Gi�
 
 | @fontsource/jetbrains-mono (JetBrains Mono) | 5.1.1 | OFL-1.1 |
 
+| tesseract.js / tesseract.js-core | 5.1.1 | Apache-2.0 |
+| @tesseract.js-data/vie, @tesseract.js-data/eng (dữ liệu Tesseract) | 1.0.0 | Apache-2.0 |
+| katex | 0.16.11 | MIT |
+| mermaid | 11.4.1 | MIT |
+| diff | 7.0.0 | BSD-3-Clause |
+
 Electron và Chromium: MIT/BSD — xem `LICENSES.chromium.html` trong gói cài đặt.

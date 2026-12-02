@@ -1,0 +1,362 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { stripExt } from "@taki/core";
+import { exportDocx } from "@taki/docx-engine";
+import {
+  groupLines,
+  groupParagraphs,
+  OCR_LANGS,
+  paragraphsToHtml,
+  paragraphsToMarkdown,
+  plainTextToParagraphs,
+  type OcrPage,
+  type Paragraph,
+  type TextItem,
+} from "@taki/pdf-ops";
+import { Banner, Button, Icon, ToolButton, escapeHtml, type EditorHost } from "@taki/ui";
+import { OcrSession } from "./ocr";
+import { rasterize, type PDFDocumentProxy, type PageSize, type PdfPermissions } from "./pdfjs";
+
+type Mode = "ocr" | "convert";
+type Range = "all" | "current" | "notext" | "custom";
+type Out = "docx" | "md" | "txt";
+
+const OCR_DPI = 200;
+
+/** "1-3,5" → chỉ số 0-based, lỗi trả null. */
+export function parseRange(spec: string, n: number): number[] | null {
+  const out = new Set<number>();
+  for (const part of spec.split(",").map((s) => s.trim()).filter(Boolean)) {
+    const m = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(part);
+    if (!m) return null;
+    const a = Number(m[1]);
+    const b = m[2] ? Number(m[2]) : a;
+    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
+      if (i < 1 || i > n) return null;
+      out.add(i - 1);
+    }
+  }
+  return out.size ? [...out].sort((x, y) => x - y) : null;
+}
+
+function u8(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+/** UI-14 · OCR và chuyển đổi PDF. Không sửa tệp PDF; kết quả luôn là tệp mới qua hộp thoại Lưu. */
+export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, host, onClose, initialMode }: {
+  initialMode?: Mode;
+  pdf: PDFDocumentProxy;
+  sizes: PageSize[];
+  current: number;
+  fileName: string;
+  noTextPages: Set<number>;
+  perms: PdfPermissions;
+  host: EditorHost;
+  onClose: () => void;
+}) {
+  const n = sizes.length;
+  const [mode, setMode] = useState<Mode>(initialMode ?? (noTextPages.size ? "ocr" : "convert"));
+  const [lang, setLang] = useState("vie");
+  const [range, setRange] = useState<Range>(noTextPages.size ? "notext" : "all");
+  const [custom, setCustom] = useState("");
+  const [out, setOut] = useState<Out>("docx");
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState<{ label: string; value: number } | null>(null);
+  const [results, setResults] = useState<OcrPage[]>([]);
+  const [edited, setEdited] = useState<Record<number, string>>({});
+  const [converted, setConverted] = useState<{ page: number; paras: Paragraph[]; empty: boolean }[]>([]);
+  const [view, setView] = useState(0);
+  const [zoom, setZoom] = useState(0.6);
+  const [error, setError] = useState<string | null>(null);
+  const session = useRef<OcrSession | null>(null);
+  const preview = useRef<HTMLCanvasElement>(null);
+  const [previewBox, setPreviewBox] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+
+  const pages = useMemo(() => {
+    if (range === "all") return [...Array(n).keys()];
+    if (range === "current") return [current];
+    if (range === "notext") return [...noTextPages].sort((a, b) => a - b);
+    return parseRange(custom, n) ?? [];
+  }, [range, custom, n, current, noTextPages]);
+
+  useEffect(() => () => session.current?.cancel(), []);
+  useEffect(() => {
+    host.setStatus(running ? progress?.label ?? "Đang xử lý…" : mode === "ocr" ? `OCR · ${results.length} trang đã nhận dạng` : `PDF sang Word · ${converted.length} trang`);
+  }, [host, running, progress, mode, results.length, converted.length]);
+
+  // Ảnh trang đang xem (bên trái) + khung các từ có độ tin cậy thấp.
+  const shownPage = mode === "ocr" ? results[view]?.page ?? pages[0] ?? current : converted[view]?.page ?? pages[0] ?? current;
+  useEffect(() => {
+    let dead = false;
+    (async () => {
+      if (shownPage === undefined || !preview.current) return;
+      const { canvas } = await rasterize(pdf, shownPage, 72 * zoom * 2);
+      if (dead || !preview.current) return;
+      const c = preview.current;
+      c.width = canvas.width;
+      c.height = canvas.height;
+      c.style.width = `${canvas.width / 2}px`;
+      c.style.height = `${canvas.height / 2}px`;
+      c.getContext("2d")!.drawImage(canvas, 0, 0);
+      setPreviewBox({ w: canvas.width / 2, h: canvas.height / 2 });
+    })().catch(() => undefined);
+    return () => {
+      dead = true;
+    };
+  }, [pdf, shownPage, zoom]);
+
+  const copyBlocked = !perms.copy ? "Tệp không cho phép sao chép nội dung (quyền của PDF) — không trích chữ/OCR để xuất." : undefined;
+
+  const runOcr = async () => {
+    if (!pages.length) return setError("Phạm vi trang không hợp lệ (ví dụ: 1-3, 5).");
+    setError(null);
+    setRunning(true);
+    setResults([]);
+    setEdited({});
+    setView(0);
+    const s = new OcrSession(lang, (p) => setProgress((cur) => ({ label: cur?.label.startsWith("Trang") ? cur.label : statusLabel(p.status), value: p.progress })));
+    session.current = s;
+    const done: OcrPage[] = [];
+    try {
+      setProgress({ label: "Đang nạp bộ nhận dạng…", value: 0 });
+      await s.start();
+      for (let k = 0; k < pages.length; k++) {
+        if (s.isCancelled) break;
+        setProgress({ label: `Trang ${pages[k] + 1} (${k + 1}/${pages.length})`, value: k / pages.length });
+        const { canvas } = await rasterize(pdf, pages[k], OCR_DPI);
+        const r = await s.recognize(pages[k], canvas);
+        done.push(r);
+        setResults([...done]);
+      }
+      if (!s.isCancelled) host.notify(`Đã nhận dạng ${done.length} trang. Hãy kiểm tra các từ được đánh dấu trước khi lưu.`, "success");
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      if (code === "CANCELED") {
+        setResults([]);
+        host.notify("Đã dừng OCR. Không có tệp nào được tạo.", "info");
+      } else if (code === "OCR_UNAVAILABLE") setError("Không chạy được bộ nhận dạng OCR trên máy này (thiếu hoặc hỏng tài nguyên OCR đi kèm). PDF vẫn xem và trích trang bình thường.");
+      else setError(`OCR thất bại: ${(e as Error).message}`);
+    } finally {
+      s.dispose();
+      session.current = null;
+      setRunning(false);
+      setProgress(null);
+    }
+  };
+
+  const runConvert = async () => {
+    if (!pages.length) return setError("Phạm vi trang không hợp lệ (ví dụ: 1-3, 5).");
+    setError(null);
+    setRunning(true);
+    try {
+      const res: { page: number; paras: Paragraph[]; empty: boolean }[] = [];
+      for (const i of pages) {
+        setProgress({ label: `Đọc lớp chữ trang ${i + 1}`, value: res.length / pages.length });
+        const page = await pdf.getPage(i + 1);
+        const tc = await page.getTextContent();
+        const styles = tc.styles as Record<string, { fontFamily?: string }>;
+        const items: TextItem[] = [];
+        for (const it of tc.items) {
+          if (!("str" in it) || !it.str) continue;
+          const [a, b, , d, e, f] = it.transform as number[];
+          const h = Math.hypot(b, d) || Math.abs(d) || it.height || 10;
+          const fam = `${it.fontName} ${styles[it.fontName]?.fontFamily ?? ""}`;
+          items.push({ str: it.str, x: e, y: f, width: it.width || Math.abs(a) * it.str.length * 0.5, height: h, bold: /bold|black|heavy/i.test(fam) });
+        }
+        const paras = groupParagraphs(groupLines(items));
+        res.push({ page: i, paras, empty: paras.length === 0 });
+      }
+      setConverted(res);
+      setView(0);
+    } catch (e) {
+      setError(`Không đọc được lớp chữ: ${(e as Error).message}`);
+    } finally {
+      setRunning(false);
+      setProgress(null);
+    }
+  };
+
+  const ocrParas = (): Paragraph[][] => results.map((r) => plainTextToParagraphs(edited[r.page] ?? r.text));
+  const outParas = (): Paragraph[][] => (mode === "ocr" ? ocrParas() : converted.map((c) => c.paras));
+  const hasOutput = mode === "ocr" ? results.length > 0 : converted.some((c) => !c.empty);
+
+  const save = async () => {
+    const paras = outParas();
+    const base = `${stripExt(fileName)}${mode === "ocr" ? "-ocr" : ""}`;
+    try {
+      if (out === "docx") {
+        const bytes = await exportDocx(paragraphsToHtml(paras, { pageBreaks: true }), { title: stripExt(fileName) });
+        await host.saveOutput("docx", bytes, `${base}.docx`);
+      } else if (out === "md") await host.saveOutput("md", u8(paragraphsToMarkdown(paras) + "\n"), `${base}.md`);
+      else await host.saveOutput("txt", u8(paras.map((p) => p.map((x) => x.text).join("\n\n")).join("\n\n\f\n\n") + "\n"), `${base}.txt`);
+    } catch (e) {
+      host.notify(`Không tạo được tệp: ${(e as Error).message}`, "error");
+    }
+  };
+
+  const total = mode === "ocr" ? results.length : converted.length;
+  const cur = mode === "ocr" ? results[view] : null;
+  const conv = mode === "convert" ? converted[view] : null;
+  const lowSet = useMemo(() => new Set((cur?.lowConfidence ?? []).map((w) => w.text)), [cur]);
+
+  return (
+    <div className="pf-ocr">
+      <div className="pf-ocr-head">
+        <div>
+          <h2>OCR và chuyển đổi PDF</h2>
+          <p className="pf-muted">Tệp PDF gốc không bị thay đổi — kết quả được lưu thành tệp mới.</p>
+        </div>
+        <div className="pf-ocr-tabs" role="tablist" aria-label="Chế độ">
+          <button type="button" role="tab" aria-selected={mode === "ocr"} className={mode === "ocr" ? "is-on" : ""} onClick={() => setMode("ocr")}>
+            <Icon name="eye" size={16} /> Nhận dạng (OCR)
+          </button>
+          <button type="button" role="tab" aria-selected={mode === "convert"} className={mode === "convert" ? "is-on" : ""} onClick={() => setMode("convert")}>
+            <Icon name="doc" size={16} /> PDF sang Word (lớp chữ có sẵn)
+          </button>
+        </div>
+        <ToolButton icon="close" label="Đóng OCR và chuyển đổi" onClick={() => { session.current?.cancel(); onClose(); }} />
+      </div>
+      <div className="pf-ocr-controls">
+        {mode === "ocr" && (
+          <label>
+            Ngôn ngữ nhận dạng
+            <select className="tk-select" value={lang} onChange={(e) => setLang(e.target.value)} disabled={running}>
+              {OCR_LANGS.map((l) => (
+                <option key={l.code} value={l.code}>{l.label}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label>
+          Phạm vi trang
+          <select className="tk-select" value={range} onChange={(e) => setRange(e.target.value as Range)} disabled={running}>
+            <option value="all">Tất cả trang ({n} trang)</option>
+            <option value="current">Trang hiện tại ({current + 1})</option>
+            {noTextPages.size > 0 && <option value="notext">Trang không có lớp chữ ({noTextPages.size})</option>}
+            <option value="custom">Tùy chọn…</option>
+          </select>
+        </label>
+        {range === "custom" && <input className="tk-input pf-ocr-range" placeholder="1-3, 5" aria-label="Danh sách trang" value={custom} onChange={(e) => setCustom(e.target.value)} disabled={running} />}
+        <label>
+          Định dạng đầu ra
+          <select className="tk-select" value={out} onChange={(e) => setOut(e.target.value as Out)} disabled={running}>
+            <option value="docx">DOCX</option>
+            <option value="md">Markdown</option>
+            <option value="txt">Văn bản thuần (TXT)</option>
+          </select>
+        </label>
+        <span className="pf-spacer" />
+        {running ? (
+          <Button icon="close" onClick={() => session.current?.cancel()} disabled={mode !== "ocr"}>
+            Dừng
+          </Button>
+        ) : (
+          <Button variant="primary" icon={mode === "ocr" ? "eye" : "doc"} onClick={() => void (mode === "ocr" ? runOcr() : runConvert())} disabled={!!copyBlocked || !pages.length} title={copyBlocked}>
+            {mode === "ocr" ? "Nhận dạng (OCR)" : "Trích lớp chữ"}
+          </Button>
+        )}
+      </div>
+      {copyBlocked && <Banner kind="warning">{copyBlocked}</Banner>}
+      {mode === "ocr" && <Banner kind="warning">Kết quả nhận dạng có thể chưa hoàn toàn chính xác, vui lòng kiểm tra và chỉnh sửa lại trước khi lưu. Từ được đánh dấu là từ bộ nhận dạng báo độ tin cậy thấp (&lt; 60).</Banner>}
+      {mode === "convert" && <Banner kind="info">Chuyển từ lớp chữ có sẵn: giữ đoạn, đề mục và gạch đầu dòng; bố cục chỉ gần đúng, bảng và cột không được dựng lại. Trang scan không có lớp chữ cần dùng OCR.</Banner>}
+      {error && <Banner kind="error">{error}</Banner>}
+      {progress && (
+        <div className="pf-ocr-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress.value * 100)} aria-label="Tiến độ">
+          <span>{progress.label}</span>
+          <div className="pf-ocr-bar">
+            <div style={{ width: `${Math.round(progress.value * 100)}%` }} />
+          </div>
+        </div>
+      )}
+      <div className="pf-ocr-body">
+        <section className="pf-ocr-left" aria-label="Ảnh trang">
+          <header>
+            <strong>Trang {shownPage + 1}</strong>
+            <span className="pf-spacer" />
+            <ToolButton icon="chevronLeft" label="Trang trước" disabled={view <= 0} onClick={() => setView((v) => v - 1)} />
+            <span className="pf-muted">{total ? `${view + 1} / ${total}` : "—"}</span>
+            <ToolButton icon="chevronRight" label="Trang sau" disabled={view >= total - 1} onClick={() => setView((v) => v + 1)} />
+            <ToolButton icon="minus" label="Thu nhỏ" onClick={() => setZoom((z) => Math.max(0.3, z - 0.15))} />
+            <span className="pf-muted">{Math.round(zoom * 100)}%</span>
+            <ToolButton icon="plus" label="Phóng to" onClick={() => setZoom((z) => Math.min(2, z + 0.15))} />
+          </header>
+          <div className="pf-ocr-img">
+            <div className="pf-ocr-imgwrap" style={{ width: previewBox.w, height: previewBox.h }}>
+              <canvas ref={preview} aria-hidden="true" />
+              {cur &&
+                cur.lowConfidence.map((w, i) =>
+                  w.bbox ? (
+                    <div
+                      key={i}
+                      className="pf-ocr-low"
+                      title={`Cần kiểm tra: “${w.text}” (độ tin cậy ${Math.round(w.confidence ?? 0)})`}
+                      style={{
+                        left: (w.bbox.x0 / (OCR_DPI / 72)) * zoom,
+                        top: (w.bbox.y0 / (OCR_DPI / 72)) * zoom,
+                        width: ((w.bbox.x1 - w.bbox.x0) / (OCR_DPI / 72)) * zoom,
+                        height: ((w.bbox.y1 - w.bbox.y0) / (OCR_DPI / 72)) * zoom,
+                      }}
+                    />
+                  ) : null,
+                )}
+            </div>
+          </div>
+        </section>
+        <section className="pf-ocr-right" aria-label="Văn bản nhận dạng">
+          <header>
+            <strong>{mode === "ocr" ? "Văn bản nhận dạng (có thể chỉnh sửa)" : "Xem trước văn bản"}</strong>
+            {cur?.meanConfidence !== undefined && <span className="pf-muted"> · độ tin cậy trung bình do engine báo: {Math.round(cur.meanConfidence)}</span>}
+          </header>
+          {mode === "ocr" &&
+            (cur ? (
+              <>
+                <textarea
+                  className="pf-ocr-text"
+                  aria-label={`Văn bản trang ${cur.page + 1}`}
+                  value={edited[cur.page] ?? cur.text}
+                  onChange={(e) => setEdited((m) => ({ ...m, [cur.page]: e.target.value }))}
+                />
+                {cur.lowConfidence.length > 0 ? (
+                  <div className="pf-ocr-low-list">
+                    <span>Cần kiểm tra ({cur.lowConfidence.length}):</span>
+                    {[...lowSet].slice(0, 40).map((t) => (
+                      <mark key={t}>{t}</mark>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="pf-muted">Không có từ nào bị bộ nhận dạng báo độ tin cậy thấp.</p>
+                )}
+                {!cur.text.trim() && <p className="pf-muted">Chưa nhận dạng được chữ trên trang này.</p>}
+              </>
+            ) : (
+              <p className="tk-empty">{running ? "Đang nhận dạng…" : "Chọn phạm vi trang và bấm “Nhận dạng (OCR)”. OCR chạy hoàn toàn trên máy."}</p>
+            ))}
+          {mode === "convert" &&
+            (conv ? (
+              conv.empty ? (
+                <p className="tk-empty">Trang {conv.page + 1} không có lớp chữ (có thể là bản scan) — dùng thẻ “Nhận dạng (OCR)”.</p>
+              ) : (
+                <div className="pf-ocr-html" dangerouslySetInnerHTML={{ __html: paragraphsToHtml([conv.paras]).replace(/<(?!\/?(h[1-3]|p|ul|li)\b)[^>]*>/g, (m) => escapeHtml(m)) }} />
+              )
+            ) : (
+              <p className="tk-empty">Bấm “Trích lớp chữ” để xem trước nội dung sẽ chuyển sang Word.</p>
+            ))}
+        </section>
+      </div>
+      <footer className="pf-ocr-foot">
+        <Button onClick={() => { session.current?.cancel(); onClose(); }}>Hủy</Button>
+        <Button variant="primary" icon="save" disabled={!hasOutput || running || !!copyBlocked} onClick={() => void save()}>
+          Lưu thành {out === "docx" ? "DOCX" : out === "md" ? "Markdown" : "TXT"}…
+        </Button>
+      </footer>
+    </div>
+  );
+}
+
+function statusLabel(s: string): string {
+  if (/load/i.test(s) && /lang/i.test(s)) return "Đang nạp dữ liệu ngôn ngữ…";
+  if (/initializ/i.test(s)) return "Đang khởi tạo bộ nhận dạng…";
+  if (/recogniz/i.test(s)) return "Đang nhận dạng…";
+  if (/core|tesseract/i.test(s)) return "Đang nạp bộ nhận dạng…";
+  return "Đang xử lý…";
+}

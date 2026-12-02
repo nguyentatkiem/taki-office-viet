@@ -1,6 +1,6 @@
 import type { Annotation } from "@taki/pdf-ops";
 
-export type Tool = "pan" | "select" | "highlight" | "underline" | "note" | "rect" | "ink" | "eraser";
+export type Tool = "pan" | "select" | "highlight" | "underline" | "note" | "rect" | "ink" | "eraser" | "redact" | "sign";
 
 export const ANNOT_COLORS: { label: string; rgb: [number, number, number]; css: string }[] = [
   { label: "Vàng", rgb: [1, 0.9, 0.2], css: "#ffe633" },

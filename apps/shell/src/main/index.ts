@@ -3,27 +3,48 @@ import { existsSync, promises as fsp, statSync } from "node:fs";
 import path from "node:path";
 import { EXTENSIONS, formatFromName, fromSystemError, LEGACY_EXTENSIONS, replaceExt, TakiError, type DocFormat, type ExportFormat } from "@taki/core";
 import { IPC, type ExportRequest, type MenuCommand, type Result, type SaveRequest, type ShellEvent } from "../shared/api";
-import { AiKeyBaseUrlSchema, AiKeySchema, AiProviderCfgSchema, AiProviderIdSchema, AiRequestSchema, AiRunIdSchema, DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, KvNamespaceSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema } from "../shared/schemas";
+import { AiKeyBaseUrlSchema, AiKeySchema, AiProviderCfgSchema, AiProviderIdSchema, AiRequestSchema, AiRunIdSchema, DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, KvNamespaceSchema, OpenModesSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema } from "../shared/schemas";
 import { sniff } from "@taki/zip-gate";
 import { FileService, MAX_OPEN_BYTES } from "./file-service";
 import { integrationStatus, mcpLaunch, registerIntegration } from "./integrations";
-import { AiManager, applyAiConfigPatch } from "./ai";
+import { AiManager, applyAiConfigPatch, assertAiConfigAllowed } from "./ai";
+import { applyOrgPolicyAtStartup, assertKvWriteAllowed, assertMcpRegisterAllowed, settingsPolicyHooks } from "./org";
 import { getPolicy, loadPolicy, setPolicy } from "./policy";
+import { collabConfigFrom, effectiveOpenMode, isLockArtifact, LockManager, loadDeviceId, HEARTBEAT_MS } from "./locks";
+import { CatalogService, KV_CATALOGS, KV_TRUST } from "./catalog";
+import { CatalogEntryIdSchema, CatalogKeySchema, CatalogUrlSchema, InstalledTemplateIdSchema } from "../shared/schemas";
 import { HistoryStore, KvStore, RecentStore, RecoveryStore, SessionStore, SettingsStore, TemplateStore } from "./stores";
+import { SyncService } from "./sync";
 
 const isDev = !!process.env.TAKI_DEV_URL;
 if (process.env.TAKI_USER_DATA) app.setPath("userData", process.env.TAKI_USER_DATA);
 
 const userData = app.getPath("userData");
 const recent = new RecentStore(userData);
-const settings = new SettingsStore(userData);
+const settings = new SettingsStore(userData, settingsPolicyHooks(getPolicy));
 const session = new SessionStore(userData);
 const recovery = new RecoveryStore(path.join(userData, "recovery"));
 const templatesDir = app.isPackaged ? path.join(process.resourcesPath, "templates") : path.join(app.getAppPath(), "taki/templates");
-const templates = new TemplateStore(templatesDir);
 const kv = new KvStore(path.join(userData, "kv"));
+/** TPL-01: mẫu cài từ kho trực tuyến nằm ở userData/templates (installed + cache). */
+const catalog = new CatalogService({ dir: path.join(userData, "templates"), kv, policy: () => getPolicy() });
+const templates = new TemplateStore(templatesDir, catalog);
 const history = new HistoryStore(path.join(userData, "history"));
-const ai = new AiManager(path.join(userData, "ai-keys.bin"), safeStorage, async () => (await settings.get()).aiConfig);
+// COLLAB-01: khóa sửa trên thư mục dùng chung (docs/P2_DAC_TA.md §4).
+const locks = new LockManager({ deviceId: loadDeviceId(userData), userName: async () => (await settings.get()).displayName?.trim() ?? "", config: () => collabConfigFrom(getPolicy().policy) });
+const ai = new AiManager(path.join(userData, "ai-keys.bin"), safeStorage, async () => (await settings.get()).aiConfig, undefined, getPolicy);
+
+// SYNC-01: đồng bộ hồ sơ, cấu hình, cài đặt qua thư mục đám mây/NAS (docs/P2_DAC_TA.md §3).
+const sync = new SyncService({
+  userData,
+  kv,
+  settings,
+  getPolicy,
+  onApplied: (namespaces) => send({ type: "sync-applied", namespaces }),
+  onStatus: () => send({ type: "sync-status" }),
+});
+kv.onChange = (ns) => sync.markDirty(ns);
+settings.onChange = () => sync.markDirty("settings");
 
 let win: BrowserWindow | null = null;
 let dirtyCount = 0;
@@ -96,9 +117,17 @@ async function wrap<T>(fn: () => Promise<T>): Promise<Result<T>> {
   }
 }
 
-async function openOne(p: string) {
-  const doc = await files.open(p);
+async function openOne(p: string, requested?: "edit" | "readOnly" | "copy") {
+  if (isLockArtifact(p)) throw new TakiError("FORMAT_UNSUPPORTED", "lockFile");
+  const cfg = collabConfigFrom(getPolicy().policy);
+  const lock = requested === "copy" ? null : await locks.foreign(p).catch(() => null);
+  const mode = effectiveOpenMode(requested, lock, cfg);
+  if (mode === "copy") return files.openCopy(p, `${path.basename(p)} (bản sao)`);
+  const doc = await files.open(p, { readOnly: mode === "readOnly" });
   await recent.add(p);
+  if (mode === "readOnly" && lock) doc.lockedBy = lock;
+  // Chỉ giữ khóa khi thật sự mở để sửa; ghi khóa thất bại không chặn việc mở.
+  if (doc.ref.access === "readwrite" && doc.ref.path) await locks.acquire(doc.ref.path).catch(() => false);
   return doc;
 }
 
@@ -125,6 +154,18 @@ async function htmlToPdf(html: string, opts: ExportRequest["pdfOptions"] = {}): 
     return new Uint8Array(pdf);
   } finally {
     w.destroy();
+  }
+}
+
+/** Lỗi có mã của SyncService (policyLocked, folderUnreachable) → TakiError để renderer hiển thị. */
+async function syncCall<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (code === "policyLocked") throw new TakiError("PERMISSION_DENIED", "syncPolicyLocked");
+    if (code === "folderUnreachable") throw new TakiError("NOT_FOUND", "syncFolderUnreachable");
+    throw err;
   }
 }
 
@@ -167,7 +208,11 @@ function registerIpc() {
   handle(IPC.kvSet, async (ns: unknown, value: unknown) => {
     const json = JSON.stringify(value ?? null);
     if (json.length > KV_MAX_BYTES) throw new TakiError("STORAGE_FULL", "kvTooLarge");
-    await kv.set(KvNamespaceSchema.parse(ns), JSON.parse(json));
+    const name = KvNamespaceSchema.parse(ns);
+    assertKvWriteAllowed(getPolicy(), name);
+    // Danh mục mẫu + khóa đã tin chỉ đổi qua catalog.add/remove (có bước đối chiếu dấu vân tay).
+    if (name === KV_CATALOGS || name === KV_TRUST) throw new TakiError("PERMISSION_DENIED", "kvReserved");
+    await kv.set(name, JSON.parse(json));
   });
 
   handle(IPC.pickFiles, async () => {
@@ -187,7 +232,7 @@ function registerIpc() {
       list.map(async (p) => {
         const name = path.basename(p);
         const lower = p.toLowerCase();
-        if (!path.isAbsolute(p) || (!formatFromName(p) && !LEGACY_EXTENSIONS.some((e) => lower.endsWith(e))))
+        if (!path.isAbsolute(p) || isLockArtifact(p) || (!formatFromName(p) && !LEGACY_EXTENSIONS.some((e) => lower.endsWith(e))))
           return { path: p, name, size: 0, sniff: { format: null, status: "unsupported" as const, reasonKey: "sniff.unknown", warnings: [] } };
         try {
           const st = await fsp.stat(p);
@@ -209,16 +254,23 @@ function registerIpc() {
   handle(IPC.integrationsRegister, (id: unknown) =>
     wrap(async () => {
       if (id !== "claude" && id !== "codex") throw new TakiError("FEATURE_UNAVAILABLE");
+      assertMcpRegisterAllowed(getPolicy());
       const r = await registerIntegration(id, launch());
       if (!r.ok) throw new TakiError("PROCESS_FAILED", r.out === "notInstalled" ? "notInstalled" : r.out);
       return r.out;
     }),
   );
 
-  handle(IPC.openPaths, async (paths: unknown) => {
+  handle(IPC.collabCheck, async (paths: unknown) => {
+    const cfg = collabConfigFrom(getPolicy().policy);
+    return Promise.all(PathsSchema.parse(paths).map(async (p) => ({ path: p, lock: files.findByPath(p) ? null : await locks.foreign(p).catch(() => null), enforce: cfg.enabled && cfg.enforceLocks })));
+  });
+
+  handle(IPC.openPaths, async (paths: unknown, rawModes?: unknown) => {
     const list = PathsSchema.parse(paths);
     // Mở nhiều tệp: một tệp lỗi không chặn cả batch (CORE-01).
-    return Promise.all(list.map((p) => wrap(() => openOne(p))));
+    const modes = OpenModesSchema.parse(rawModes) ?? {};
+    return Promise.all(list.map((p) => wrap(() => openOne(p, modes[p]))));
   });
 
   handle(IPC.reload, (docId: unknown) => wrap(() => files.reload(DocIdSchema.parse(docId))));
@@ -226,7 +278,13 @@ function registerIpc() {
   handle(IPC.save, (req: unknown) =>
     wrap(async () => {
       const r = SaveRequestSchema.parse(req) as SaveRequest;
+      const before = files.get(r.docId)?.path ?? null;
       const res = await files.save(r);
+      if (res && r.mode !== "saveCopy") {
+        // COLLAB-01: đổi tệp (Lưu thành) → bỏ khóa cũ, giữ khóa tệp mới; ghi thời điểm lưu cho người khác thấy.
+        if (before && before !== res.path) await locks.release(before).catch(() => undefined);
+        await locks.markSaved(res.path).catch(() => undefined);
+      }
       if (res) {
         await recent.add(res.path);
         if (r.mode !== "saveCopy") await recovery.discard(r.docId).catch(() => undefined);
@@ -264,7 +322,12 @@ function registerIpc() {
     }),
   );
 
-  handle(IPC.closeDoc, (docId: unknown) => files.close(DocIdSchema.parse(docId)));
+  handle(IPC.closeDoc, async (docId: unknown) => {
+    const id = DocIdSchema.parse(docId);
+    const p = files.get(id)?.path;
+    files.close(id);
+    if (p && !files.findByPath(p)) await locks.release(p).catch(() => undefined);
+  });
   handle(IPC.registerUntitled, (format: unknown, name: unknown) => {
     const f = String(format) as DocFormat;
     if (!["docx", "xlsx", "pptx", "pdf", "html", "md", "csv", "tsv"].includes(f)) throw new TakiError("FORMAT_UNSUPPORTED");
@@ -294,6 +357,7 @@ function registerIpc() {
     const parsed = SettingsPatchSchema.parse(patch);
     // Đồng ý gửi đám mây gắn với origin, do Main tính: đổi nhà cung cấp/máy chủ → hủy đồng ý.
     if (parsed.aiConfig) parsed.aiConfig = applyAiConfigPatch((await settings.get()).aiConfig, parsed.aiConfig);
+    if (parsed.aiConfig) assertAiConfigAllowed(getPolicy(), parsed.aiConfig);
     const next = await settings.set(parsed);
     applyMenu(next.nativeMenu);
     return next;
@@ -302,6 +366,22 @@ function registerIpc() {
     const s = await settings.reset();
     applyMenu(s.nativeMenu);
     return s;
+  });
+  handle(IPC.syncStatus, () => sync.status());
+  handle(IPC.syncChooseFolder, async () => {
+    const r = await dialog.showOpenDialog(win!, { title: "Chọn thư mục đồng bộ", properties: ["openDirectory", "createDirectory"] });
+    if (r.canceled || !r.filePaths[0]) return wrap(() => sync.status());
+    return wrap(() => syncCall(() => sync.setFolder(r.filePaths[0])));
+  });
+  handle(IPC.syncDisable, () => wrap(() => syncCall(() => sync.setFolder(null))));
+  handle(IPC.syncNow, async () => {
+    await sync.syncNow();
+    return sync.status();
+  });
+  handle(IPC.syncConflicts, () => sync.conflicts());
+  handle(IPC.syncOpenConflicts, async () => {
+    const d = await sync.conflictsDir();
+    if (d) await shell.openPath(d);
   });
   handle(IPC.settingsOutputFolder, async () => {
     const r = await dialog.showOpenDialog(win!, { properties: ["openDirectory", "createDirectory"] });
@@ -321,6 +401,14 @@ function registerIpc() {
 
   handle(IPC.templatesList, () => templates.list());
   handle(IPC.templatesRead, (id: unknown) => wrap(() => templates.read(String(id))));
+  handle(IPC.catalogState, () => catalog.state());
+  handle(IPC.catalogFetch, (url: unknown) => wrap(() => catalog.fetchCatalog(CatalogUrlSchema.parse(url))));
+  handle(IPC.catalogPreview, (url: unknown, id: unknown) => wrap(() => catalog.preview(CatalogUrlSchema.parse(url), CatalogEntryIdSchema.parse(id))));
+  handle(IPC.catalogProbe, (url: unknown) => wrap(() => catalog.probe(CatalogUrlSchema.parse(url))));
+  handle(IPC.catalogAdd, (url: unknown, key: unknown) => wrap(() => catalog.add(CatalogUrlSchema.parse(url), CatalogKeySchema.parse(key))));
+  handle(IPC.catalogRemove, (url: unknown) => wrap(() => catalog.remove(CatalogUrlSchema.parse(url))));
+  handle(IPC.catalogInstall, (url: unknown, id: unknown) => wrap(() => catalog.install(CatalogUrlSchema.parse(url), CatalogEntryIdSchema.parse(id))));
+  handle(IPC.catalogUninstall, (id: unknown) => wrap(() => catalog.uninstall(InstalledTemplateIdSchema.parse(id))));
 
   handle(IPC.showInFolder, async (p: unknown) => {
     if (typeof p === "string" && path.isAbsolute(p) && (lastOutputs.has(p) || files.findByPath(p) || (await recent.has(p)))) shell.showItemInFolder(p);
@@ -468,7 +556,11 @@ async function createWindow() {
       send({ type: "before-quit" });
     }
   });
-  win.on("closed", () => (win = null));
+  win.on("closed", () => {
+    win = null;
+    // COLLAB-01: không còn cửa sổ (macOS) → không còn sửa tài liệu nào; trả khóa cho người khác.
+    locks.releaseAllSync();
+  });
   win.webContents.on("did-finish-load", () => {
     if (pendingPaths.length) send({ type: "open-paths", paths: pendingPaths.splice(0) });
   });
@@ -498,9 +590,11 @@ if (!process.env.TAKI_MULTI_INSTANCE && !app.requestSingleInstanceLock()) {
     // Chính sách tổ chức (P2 · ORG-01) — đọc một lần lúc khởi động, trước khi đăng ký IPC.
     const policy = await loadPolicy({ packaged: app.isPackaged, override: process.env.TAKI_POLICY_FILE });
     setPolicy(policy);
+    applyOrgPolicyAtStartup(policy);
     if (policy.errors.length) console.warn("[policy]", policy.source, policy.errors);
     registerIpc();
     await createWindow();
+    sync.start();
     // Theo dõi sửa ngoài (CORE-07) bằng polling fingerprint — ổn định trên mọi filesystem/USB.
     setInterval(async () => {
       for (const ref of files.list()) {
@@ -510,10 +604,30 @@ if (!process.env.TAKI_MULTI_INSTANCE && !app.requestSingleInstanceLock()) {
         if (!r.changed) lastNotified.delete(ref.id);
         else if (lastNotified.get(ref.id) !== key) {
           lastNotified.set(ref.id, key);
-          send({ type: "file-changed", docId: ref.id, fingerprint: r.fingerprint, deleted: r.deleted });
+          // COLLAB-01: tên người vừa lưu, lấy từ khóa TAKI của họ (nếu lần lưu gần với thời điểm tệp đổi).
+          const fl = r.deleted ? null : await locks.foreign(ref.path).catch(() => null);
+          const by = fl?.kind === "taki" && fl.lastSave && r.fingerprint && Math.abs(fl.lastSave - r.fingerprint.mtimeMs) < 120_000 ? fl.user : undefined;
+          send({ type: "file-changed", docId: ref.id, fingerprint: r.fingerprint, deleted: r.deleted, by });
         }
       }
     }, 2000);
+    // COLLAB-01: heartbeat khóa đang giữ + báo ai khác đang sửa các tài liệu đang mở.
+    const lastCollab = new Map<string, string>();
+    setInterval(async () => {
+      await locks.heartbeat().catch(() => undefined);
+    }, HEARTBEAT_MS);
+    setInterval(async () => {
+      for (const ref of files.list()) {
+        if (!ref.path) continue;
+        const lock = await locks.foreign(ref.path).catch(() => null);
+        const key = lock ? `${lock.kind}|${lock.user}|${lock.device ?? ""}` : "";
+        if ((lastCollab.get(ref.id) ?? "") !== key) {
+          lastCollab.set(ref.id, key);
+          send({ type: "collab", docId: ref.id, lock });
+        }
+      }
+    }, 10_000);
+    app.on("will-quit", () => locks.releaseAllSync());
     app.on("activate", () => {
       if (!win) void createWindow();
     });

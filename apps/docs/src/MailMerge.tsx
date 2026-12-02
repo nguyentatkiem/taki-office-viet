@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { acceptAllChanges, fillMergeFields, mergeDocx, mergeFieldsIn, recordsFromTable, type ExportOptions, type MergeRecord } from "@taki/docx-engine";
 import { decodeText, detectDelimiter, parseCsv } from "@taki/vn-tools";
 import { sanitizeHtml } from "@taki/markup";
-import { Banner, Button, Field, Modal, type EditorHost } from "@taki/ui";
+import { Banner, Button, Field, Modal, getOrgPolicy, type EditorHost } from "@taki/ui";
+import { orgProfiles } from "@taki/core";
 
 /** Nguồn dữ liệu trộn thư đã đọc. */
 export interface MergeData {
@@ -51,7 +52,8 @@ export async function readProfiles(): Promise<MergeData | null> {
   const bridge = (window as unknown as { taki?: { kv?: { get(ns: string): Promise<unknown> } } }).taki;
   if (!bridge?.kv) return null;
   const store = (await bridge.kv.get("profiles").catch(() => null)) as { profiles?: Record<string, unknown>[] } | null;
-  const list = store?.profiles ?? [];
+  // Hồ sơ do tổ chức cấp (ORG-01) đứng đầu, chỉ đọc.
+  const list: Record<string, unknown>[] = [...orgProfiles(getOrgPolicy()), ...(store?.profiles ?? [])];
   if (!list.length) return null;
   const header = PROFILE_FIELDS.map(([, label]) => label);
   return { name: "Hồ sơ doanh nghiệp", header, records: list.map((p) => Object.fromEntries(PROFILE_FIELDS.map(([k, label]) => [label, String(p[k] ?? "")]))) };

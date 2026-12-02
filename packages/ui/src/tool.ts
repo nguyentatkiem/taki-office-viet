@@ -15,6 +15,8 @@ export interface ToolHost {
     get<T = unknown>(ns: string): Promise<T | null>;
     set(ns: string, value: unknown): Promise<void>;
   };
+  /** Dữ liệu kv vừa được thay từ bên ngoài (đồng bộ SYNC-01) — công cụ nạp lại để không ghi đè bằng bản cũ. Trả về hàm hủy. */
+  onKvChanged?(cb: (namespaces: string[]) => void): () => void;
   /** Văn bản thanh trạng thái khi tab công cụ đang mở. */
   setStatus(text: string): void;
 }

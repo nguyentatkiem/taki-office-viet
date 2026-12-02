@@ -95,26 +95,41 @@ export function migrateSettings(raw: unknown): UserSettings {
     theme: r.theme === "light" || r.theme === "dark" ? r.theme : "system",
     schemaVersion: DEFAULT_SETTINGS.schemaVersion,
     aiConfig: migrateAi((r as { aiConfig?: unknown }).aiConfig),
+    displayName: typeof r.displayName === "string" ? r.displayName.slice(0, 100) : undefined,
   } as UserSettings;
 }
 
+/** Móc chính sách tổ chức (ORG-01): phủ giá trị ép buộc khi đọc, bỏ khóa bị khóa khi ghi. Giá trị ép không được lưu xuống tệp. */
+export interface SettingsPolicyHooks {
+  overlay(s: UserSettings): UserSettings;
+  strip<T extends Partial<UserSettings>>(patch: T): T;
+}
+const NO_SETTINGS_POLICY: SettingsPolicyHooks = { overlay: (s) => s, strip: (p) => p };
+
 export class SettingsStore {
   private store: JsonStore<UserSettings>;
-  constructor(dir: string) {
+  constructor(
+    dir: string,
+    private policy: SettingsPolicyHooks = NO_SETTINGS_POLICY,
+  ) {
     this.store = new JsonStore(path.join(dir, "settings.json"), () => ({ ...DEFAULT_SETTINGS }), migrateSettings);
   }
-  get() {
-    return this.store.read();
+  async get() {
+    return this.policy.overlay(await this.store.read());
   }
   async set(patch: Partial<UserSettings>) {
-    const next = { ...(await this.store.read()), ...patch };
+    const next = { ...(await this.store.read()), ...this.policy.strip(patch) };
     await this.store.write(next);
-    return next;
+    this.onChange?.();
+    return this.policy.overlay(next);
   }
   async reset() {
     await this.store.write({ ...DEFAULT_SETTINGS });
-    return { ...DEFAULT_SETTINGS };
+    this.onChange?.();
+    return this.policy.overlay({ ...DEFAULT_SETTINGS });
   }
+  /** SYNC-01: báo sau mỗi lần ghi (đánh dấu cần đồng bộ). */
+  onChange?: () => void;
 }
 
 export class SessionStore {
@@ -199,7 +214,10 @@ export class KvStore {
     const f = this.file(ns);
     await fsp.mkdir(this.dir, { recursive: true });
     await withFileLock(f, () => atomicWrite(f, new TextEncoder().encode(JSON.stringify(value ?? null))));
+    this.onChange?.(ns);
   }
+  /** SYNC-01: báo sau mỗi lần ghi namespace (đánh dấu cần đồng bộ). */
+  onChange?: (ns: string) => void;
 }
 
 export interface HistoryEntry {
@@ -274,19 +292,34 @@ export class HistoryStore {
   }
 }
 
+/** Nguồn mẫu đã cài từ kho trực tuyến (TPL-01, xem catalog.ts). */
+export interface InstalledTemplates {
+  listInstalled(): Promise<TemplateRecord[]>;
+  readInstalled(id: string): Promise<{ record: TemplateRecord; bytes: Uint8Array } | null>;
+}
+
 export class TemplateStore {
-  constructor(private dir: string) {}
-  async list(): Promise<TemplateRecord[]> {
+  constructor(private dir: string, private installed?: InstalledTemplates) {}
+  private async bundled(): Promise<TemplateRecord[]> {
     try {
       const m = JSON.parse(await fsp.readFile(path.join(this.dir, "manifest.json"), "utf8")) as { templates: TemplateRecord[] };
-      return m.templates;
+      return m.templates.map((t) => ({ ...t, source: "bundled" as const }));
     } catch {
       return [];
     }
   }
+  /** Mẫu có sẵn (chỉ đọc) + mẫu đã cài trực tuyến (id dạng "mau@khoa-danh-muc", không trùng mẫu có sẵn). */
+  async list(): Promise<TemplateRecord[]> {
+    const extra = this.installed ? await this.installed.listInstalled().catch(() => []) : [];
+    return [...(await this.bundled()), ...extra];
+  }
   async read(id: string) {
-    const rec = (await this.list()).find((t) => t.id === id);
-    if (!rec) throw new TakiError("NOT_FOUND", "template");
+    const rec = (await this.bundled()).find((t) => t.id === id);
+    if (!rec) {
+      const inst = this.installed ? await this.installed.readInstalled(id) : null;
+      if (inst) return inst;
+      throw new TakiError("NOT_FOUND", "template");
+    }
     const file = path.join(this.dir, rec.file);
     if (!path.resolve(file).startsWith(path.resolve(this.dir))) throw new TakiError("PATH_NOT_GRANTED");
     return { record: rec, bytes: new Uint8Array(await fsp.readFile(file)) };

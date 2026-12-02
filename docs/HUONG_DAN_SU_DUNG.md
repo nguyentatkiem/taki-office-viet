@@ -131,6 +131,39 @@ Bản P0 có ba mẫu: **Báo giá** (DOCX, có bảng tính tiền và thuế G
 - Bấm **Sử dụng** để mở mẫu thành **bản sao chưa đặt tên** — mẫu gốc không bao giờ bị sửa.
 - Dữ liệu trong mẫu là dữ liệu giả; hãy thay bằng thông tin của bạn rồi *Lưu*.
 
+### Kho mẫu trực tuyến (P2 · TPL-01)
+
+Kho mẫu có hai thẻ: **Có sẵn** (mẫu trong bản cài và mẫu bạn đã cài thêm) và **Trực tuyến** (mẫu từ danh mục do đơn vị của bạn hoặc nhà phát hành tin cậy công bố). TAKI không có máy chủ mẫu riêng — danh mục là tệp tĩnh đặt trên GitHub Pages, web nội bộ…
+
+1. **Trực tuyến → Thêm danh mục**, dán địa chỉ `https://…/catalog.json`, bấm **Kiểm tra**.
+2. Ứng dụng hiện tên danh mục và **dấu vân tay khóa ký** (8 nhóm 4 ký tự). Đối chiếu với nhà phát hành qua kênh khác (email nội bộ, điện thoại) rồi bấm **Tin khóa này và thêm**. Từ đó mọi bản cập nhật của danh mục phải ký bằng đúng khóa này.
+3. Bấm **Cài** trên thẻ mẫu. Trước khi cài, ứng dụng kiểm: chữ ký danh mục → kích thước và mã SHA-256 của tệp → tệp đúng định dạng DOCX/XLSX/PPTX, không phải zip bất thường, **không chứa macro**. Sai một bước là không cài và báo lý do.
+4. Mẫu đã cài hiện trong thẻ **Có sẵn** kèm tên danh mục; bấm **Sử dụng** như mẫu thường (mẫu có trường điền sẽ mở công cụ *Hồ sơ và điền mẫu*). Khi danh mục có phiên bản mới, thẻ mẫu hiện nút **Cập nhật**; **Gỡ** xóa mẫu khỏi máy.
+
+- Mất mạng: thẻ Trực tuyến dùng bản danh mục đã xác thực lần trước và ghi rõ thời điểm. Nếu máy chủ trả về danh mục **chữ ký không khớp**, ứng dụng báo lỗi và **không** dùng bản cũ.
+- Danh sách danh mục được đồng bộ giữa các máy (mục 13 · Đồng bộ), nhưng **khóa đã tin thì không**: trên máy khác, danh mục hiện “chưa tin cậy” cho tới khi bạn bấm **Xác nhận dấu vân tay**.
+- Tổ chức có thể tắt kho trực tuyến, chỉ định sẵn danh mục và khóa tin cậy (khi đó không cần bước 2), hoặc ẩn nút *Thêm danh mục* — xem `docs/QUAN_TRI_TO_CHUC.md`.
+
+**Phát hành một danh mục (dành cho IT / người soạn mẫu)** — ví dụ dùng GitHub Pages:
+
+```bash
+node scripts/catalog.mjs keygen ~/khoa-mau/mau.key
+```
+
+Lệnh in khóa công khai (base64). Giữ tệp `mau.key` ngoài repo, có sao lưu; gửi khóa công khai cho IT để đưa vào `templates.trustedKeys` của chính sách, hoặc công bố dấu vân tay cho người dùng.
+
+```bash
+node scripts/catalog.mjs build ./kho-mau
+```
+
+Đặt các tệp `.docx/.xlsx/.pptx` trong `kho-mau/files/`; lệnh tạo (hoặc cập nhật) `kho-mau/catalog.json` với mã SHA-256 và kích thước. Sửa tên, nhóm, mô tả, `version` (tăng khi đổi mẫu), ảnh xem trước `preview` (PNG/JPEG ≤ 2 MB), và `fields` nếu mẫu có trường điền (cùng cấu trúc `taki/templates/manifest.json`). Sau mỗi lần sửa, chạy lại `build` rồi ký:
+
+```bash
+node scripts/catalog.mjs sign ./kho-mau/catalog.json ~/khoa-mau/mau.key
+```
+
+Đưa cả thư mục `kho-mau` (gồm `catalog.json`, `catalog.json.sig`, `files/`, ảnh xem trước) lên một repo GitHub, bật **Settings → Pages**; địa chỉ danh mục là `https://<tên>.github.io/<repo>/catalog.json`. Giới hạn: danh mục ≤ 1 MB, mỗi mẫu ≤ 20 MB, tối đa 500 mẫu; chỉ `https://`.
+
 Trang **Công cụ** mở các công cụ *Công cụ tiếng Việt*, *Hồ sơ và điền mẫu*, *Đối soát và báo cáo* (xem mục 15) và liệt kê các tính năng nâng cao nằm trong từng trình biên tập.
 
 ![Trang Công cụ](images/05-cong-cu.png)
@@ -334,6 +367,20 @@ Nếu tệp gốc đã bị sửa sau thời điểm lưu nháp, ứng dụng c�
 - Tab **chưa có thay đổi**: hiện thông báo kèm nút **Tải lại**.
 - Tab **đang có thay đổi**: ứng dụng **không tự ghi đè tệp mới hơn**. Bạn có thể *Lưu bản nháp thành bản sao*, *Giữ bản nháp*, hoặc *Tải bản ngoài (bỏ nháp)*. Nếu vẫn bấm *Lưu*, hộp thoại **Xung đột khi lưu** sẽ hỏi lại.
 
+### Cộng tác trên thư mục dùng chung (P2 · COLLAB-01)
+
+Khi nhiều người mở tài liệu trong cùng một thư mục dùng chung (OneDrive, Google Drive, Dropbox, ổ mạng/NAS), ứng dụng dùng **khóa sửa** để tránh hai người ghi đè lên nhau. Không cần máy chủ hay tài khoản.
+
+- Khi bạn mở một tệp để sửa, ứng dụng ghi một tệp ẩn nhỏ `.~taki-lock.<tên tệp>.json` cạnh tài liệu, cập nhật mỗi phút và xóa khi bạn đóng tài liệu hoặc thoát. Nếu máy tắt đột ngột, khóa tự hết hiệu lực sau 5 phút (tổ chức có thể đổi).
+- Nếu người khác đang sửa tệp — bằng TAKI Office, **Microsoft Office** (tệp `~$…`) hoặc **LibreOffice** (tệp `.~lock.…#`) — ứng dụng báo *“Đang được **Tên** sửa từ HH:MM (máy …)”* và cho chọn:
+  - **Mở chỉ đọc**: xem, xuất, sao chép; bấm *Lưu* (Ctrl+S) sẽ mở *Lưu thành* để lưu sang tệp khác.
+  - **Mở bản sao**: mở thành tài liệu chưa đặt tên, không đụng tới tệp gốc.
+  - **Vẫn sửa**: cả hai cùng sửa. Khi người kia lưu trước, bạn sẽ được báo (kèm tên người vừa lưu) và lần *Lưu* tiếp theo của bạn đi qua hộp thoại **Xung đột khi lưu** — không ghi đè âm thầm. Lựa chọn này bị ẩn nếu tổ chức bắt buộc tôn trọng khóa.
+- Khi đang mở, thanh trạng thái hiện **“Tên đang sửa”** nếu có người khác giữ khóa tệp.
+- **Tên hiển thị** đặt trong *Cài đặt → Lưu và khôi phục → Tên hiển thị khi cộng tác* (để trống: dùng tên đăng nhập máy tính).
+- Thư mục chỉ đọc hoặc không ghi được khóa không cản bạn mở tệp. Khóa là **khóa mềm**: chương trình khác không biết quy ước này vẫn có thể ghi tệp — khi đó luồng *Tệp bị sửa bởi chương trình khác* ở trên vẫn bảo vệ bản của bạn.
+- Giới hạn: chưa sửa cùng lúc theo thời gian thực; ứng dụng đám mây có thể đồng bộ tệp khóa chậm vài giây đến vài phút, nên hai người mở gần như cùng lúc có thể chưa thấy khóa của nhau.
+
 ---
 
 ## 13. Cài đặt, chế độ tối và phím tắt
@@ -348,10 +395,43 @@ Mở bằng nút **Cài đặt** (góc phải thanh lệnh) hoặc `Ctrl+,`.
 | **Lưu và khôi phục** | Mở lại các tab của phiên trước; chu kỳ lưu bản nháp (10–120 giây); thư mục xuất mặc định; khôi phục cài đặt gốc (có xác nhận, không ảnh hưởng tài liệu). |
 | **Phím tắt** | Bảng phím tắt đầy đủ. |
 | **Claude Code / Codex** | Xem mục 14. |
+| **Đồng bộ** | Đồng bộ hồ sơ doanh nghiệp, cấu hình và cài đặt giữa các máy qua thư mục đám mây/NAS — xem phần *Đồng bộ giữa các máy* bên dưới. |
 | **Năng lực bản build** | Trạng thái thật của từng chức năng theo đặc tả: *Đã kiểm thử*, *Có, cần kiểm thử*, *Không khả dụng trong build* kèm lý do. |
 | **Giới thiệu** | Phiên bản, hệ điều hành, thư mục dữ liệu, giấy phép, quyền riêng tư. |
 
 ![Năng lực bản build](images/72-nang-luc-ban-build.png)
+
+### Đồng bộ giữa các máy (P2 · SYNC-01)
+
+Dùng khi bạn làm việc trên nhiều máy, ví dụ máy văn phòng và máy xách tay, và muốn hồ sơ doanh nghiệp, ánh xạ cột đối soát, danh mục mẫu và cài đặt giao diện giống nhau ở mọi máy. Chức năng này không cần tài khoản TAKI và không có máy chủ TAKI. Việc chuyển dữ liệu giữa các máy do OneDrive, Google Drive, Dropbox hoặc ổ mạng/NAS mà bạn đã cài đảm nhận.
+
+1. Trên máy thứ nhất, mở **Cài đặt → Đồng bộ → Chọn thư mục…**. Chọn một thư mục nằm trong thư mục OneDrive, Google Drive hoặc Dropbox, hoặc trên ổ mạng, ví dụ `OneDrive\TAKI`. Ứng dụng tạo thư mục con `TAKI Office Sync` bên trong và đồng bộ ngay.
+2. Trên máy thứ hai, chọn **đúng thư mục đó**. Dữ liệu đã có trong thư mục được nạp về máy này. Cài đặt còn để mặc định không ghi đè lên dữ liệu đã có.
+3. Từ đó ứng dụng tự đồng bộ khi bạn sửa hồ sơ hay cài đặt (sau 3 giây), 5 phút một lần, và mỗi khi khởi động. Muốn đồng bộ ngay, bấm **Đồng bộ ngay**.
+
+| Được đồng bộ | Không bao giờ đồng bộ |
+| --- | --- |
+| Hồ sơ doanh nghiệp (kể cả logo dưới 1 MB) | Khóa API và cấu hình Trợ lý AI |
+| Ánh xạ cột đối soát đã xác nhận | Danh sách Gần đây, thư mục xuất (đường dẫn khác nhau giữa các máy) |
+| Danh mục mẫu trực tuyến và khóa đã tin | Bản nháp phục hồi, lịch sử phiên bản |
+| Chủ đề, ngôn ngữ, chu kỳ bản nháp, mở lại phiên | Nội dung tài liệu: hãy để tài liệu trong thư mục đám mây như bình thường |
+
+**Khi hai máy cùng sửa một mục** trước khi kịp đồng bộ, ví dụ cùng sửa một hồ sơ:
+
+- Ứng dụng giữ bản sửa sau. Bản còn lại được lưu vào `TAKI Office Sync/conflicts/`, và Cài đặt → Đồng bộ liệt kê các mục này kèm nút **Mở thư mục xung đột**.
+- Nếu một máy xóa còn máy kia sửa, bản sửa được giữ lại để không mất dữ liệu.
+- Một máy có đồng hồ sai giờ không làm mất bản sửa mới hơn, vì ứng dụng so thứ tự sửa chứ không chỉ so giờ.
+
+**Ứng dụng đám mây tạo bản sao xung đột hoặc tệp đang tải dở:**
+
+- Các tệp như `p1 (1).json`, “…conflicted copy…” hay tệp chưa tải xong bị bỏ qua và được báo trong Cài đặt → Đồng bộ. Dữ liệu trên máy không bị ảnh hưởng.
+- Khi tệp tải xong, lượt đồng bộ sau sẽ nhận.
+
+**Mất kết nối:** nếu không truy cập được thư mục (rút ổ USB, mất mạng tới NAS), ứng dụng báo lỗi trong Cài đặt → Đồng bộ và tự thử lại. Mọi chức năng khác vẫn chạy bình thường.
+
+**Tắt đồng bộ:** bấm **Tắt đồng bộ**. Dữ liệu trên máy và trong thư mục giữ nguyên.
+
+Nếu tổ chức của bạn có chính sách, thư mục đồng bộ có thể do IT chỉ định, hiện biểu tượng khóa và dòng “Do tổ chức quản lý”, hoặc đồng bộ có thể bị tắt. Các cài đặt do tổ chức ép không được đồng bộ.
 
 ### Chế độ tối
 

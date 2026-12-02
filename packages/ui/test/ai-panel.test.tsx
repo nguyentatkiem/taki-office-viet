@@ -132,3 +132,19 @@ describe("AiPanel — giới hạn diff", () => {
     expect(applied).toEqual([text]);
   });
 });
+
+describe("AiPanel — tổ chức tắt AI (ORG-01)", () => {
+  it("hiện lý do của tổ chức và nhãn Do tổ chức quản lý", async () => {
+    const { AiPanel } = await import("../src/AiPanel");
+    const { act, createElement } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const ai = { status: async () => ({ enabled: false, local: true, reason: "Tổ chức của bạn đã tắt Trợ lý AI." }), run: async () => ({ text: "" }), cancel: () => undefined } as never;
+    const div = document.createElement("div");
+    const root = createRoot(div);
+    await act(async () => root.render(createElement(AiPanel, { ai, original: "x", scopeLabel: "Đoạn 1", kind: "prose", onApply: () => undefined, onClose: () => undefined } as never)));
+    await act(async () => undefined);
+    expect(div.textContent).toContain("Tổ chức của bạn đã tắt Trợ lý AI.");
+    expect(div.textContent).toContain("Do tổ chức quản lý");
+    await act(async () => root.unmount());
+  });
+});

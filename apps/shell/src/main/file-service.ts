@@ -66,7 +66,8 @@ export class FileService {
     if (st.size > MAX_OPEN_BYTES) throw new TakiError("FORMAT_UNSUPPORTED", "tooLarge");
   }
 
-  async open(p: string): Promise<OpenedDocument> {
+  /** `readOnly`: mở chỉ đọc theo lựa chọn người dùng (COLLAB-01 — tệp đang được người khác sửa); Lưu sẽ thành Lưu thành. */
+  async open(p: string, opts: { readOnly?: boolean } = {}): Promise<OpenedDocument> {
     await this.validateOpenPath(p);
     const existing = this.findByPath(p);
     let bytes: Uint8Array;
@@ -81,8 +82,8 @@ export class FileService {
     if (!s.format || s.status === "unsupported" || s.status === "needsConversion") {
       throw new TakiError(s.status === "needsConversion" ? "FORMAT_UNSUPPORTED" : "INVALID_FILE", s.reasonKey ?? "unknown");
     }
-    let access: DocumentRef["access"] = "readwrite";
-    try {
+    let access: DocumentRef["access"] = opts.readOnly ? "read" : "readwrite";
+    if (!opts.readOnly) try {
       await fsp.access(p, (await import("node:fs")).constants.W_OK);
     } catch {
       access = "read";
@@ -112,6 +113,22 @@ export class FileService {
     d.ref.fingerprint = await fingerprintOf(d.ref.path);
     const s = await sniff(bytes, d.ref.displayName);
     return { ref: d.ref, bytes, sniff: s };
+  }
+
+  /** Mở nội dung tệp thành tài liệu chưa đặt tên (COLLAB-01 "Mở bản sao") — không giữ đường dẫn nguồn. */
+  async openCopy(p: string, displayName: string): Promise<OpenedDocument> {
+    await this.validateOpenPath(p);
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await fsp.readFile(p));
+    } catch (e) {
+      throw fromSystemError(e);
+    }
+    const s = await sniff(bytes, baseName(p));
+    if (!s.format || s.status === "unsupported" || s.status === "needsConversion") {
+      throw new TakiError(s.status === "needsConversion" ? "FORMAT_UNSUPPORTED" : "INVALID_FILE", s.reasonKey ?? "unknown");
+    }
+    return { ref: this.registerUntitled(s.format, displayName), bytes, sniff: s };
   }
 
   registerUntitled(format: DocFormat, displayName: string): DocumentRef {

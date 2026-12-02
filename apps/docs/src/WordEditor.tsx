@@ -11,7 +11,7 @@ import Table from "@tiptap/extension-table";
 import TableRow from "@tiptap/extension-table-row";
 import TableCell from "@tiptap/extension-table-cell";
 import TableHeader from "@tiptap/extension-table-header";
-import { AiPanel, Banner, Button, Field, FindBar, Modal, escapeHtml, isComposing, printDocument, type AiStatus, type EditorHandle, type EditorHost, type EditorProps, type ExportPayload } from "@taki/ui";
+import { AiPanel, Banner, orgOff, Button, Field, FindBar, Modal, escapeHtml, isComposing, printDocument, type AiStatus, type EditorHandle, type EditorHost, type EditorProps, type ExportPayload } from "@taki/ui";
 import { DEFAULT_MARGINS, exportDocx, htmlToMarkdown, importDocx, initialsOf, PAGE_SIZES, resolveRevisions, type CommentInfo, type PageSetup } from "@taki/docx-engine";
 import { CompareDialog } from "./CompareDialog";
 import { MailMergeDialog, MergeSourceDialog, type MergeData } from "./MailMerge";
@@ -180,7 +180,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
   const [anchored, setAnchored] = useState<Set<string>>(new Set());
   const [tracking, setTracking] = useState(false);
   const [showMarkup, setShowMarkup] = useState(true);
-  const [spellOn, setSpellOn] = useState(true);
+  // Tổ chức tắt chính tả (VN-08) → không gạch chân.
+  const [spellOn, setSpellOn] = useState(() => !orgOff("VN-08"));
   const [activeComment, setActiveComment] = useState<string | null>(null);
   const [author, setAuthor] = useState<string>(() => storedAuthor() ?? "Tôi");
   const [pendingAuthorAction, setPendingAuthorAction] = useState<null | "track" | "comment">(null);
@@ -1071,8 +1072,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
               <BigBtn
                 icon="ai"
                 label="Trợ lý AI"
-                disabled={disabled || !host.ai || aiStatus?.enabled === false}
-                title={!host.ai || aiStatus?.enabled === false ? aiStatus?.reason || "Bật Trợ lý AI trong Cài đặt" : "Đề xuất viết lại cho đoạn đang chọn — bạn duyệt trước khi áp dụng"}
+                disabled={disabled || !host.ai || aiStatus?.enabled === false || !!orgOff("AG-05")}
+                title={orgOff("AG-05") ?? (!host.ai || aiStatus?.enabled === false ? aiStatus?.reason || "Bật Trợ lý AI trong Cài đặt" : "Đề xuất viết lại cho đoạn đang chọn — bạn duyệt trước khi áp dụng")}
                 className={side === "ai" ? "is-active" : ""}
                 onClick={openAi}
               />
@@ -1182,11 +1183,11 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
         {tab === "references" && (
           <>
             <Group label="Mục lục">
-              <BigBtn icon="toc" label="Mục lục" disabled={disabled} title="Chèn mục lục từ các đề mục 1–3" onClick={insertToc} />
-              <BigBtn icon="redo" label="Cập nhật mục lục" disabled={disabled} onClick={refreshTocs} />
+              <BigBtn icon="toc" label="Mục lục" disabled={disabled || !!orgOff("DOC-08")} title={orgOff("DOC-08") ?? "Chèn mục lục từ các đề mục 1–3"} onClick={insertToc} />
+              <BigBtn icon="redo" label="Cập nhật mục lục" disabled={disabled || !!orgOff("DOC-08")} title={orgOff("DOC-08")} onClick={refreshTocs} />
             </Group>
             <Group label="Trộn thư">
-              <BigBtn icon="mail" label={mergeData ? "Đổi nguồn…" : "Chọn nguồn…"} disabled={disabled} title="CSV, XLSX hoặc hồ sơ doanh nghiệp" onClick={() => setModal("mergeSource")} />
+              <BigBtn icon="mail" label={mergeData ? "Đổi nguồn…" : "Chọn nguồn…"} disabled={disabled || !!orgOff("DOC-08")} title={orgOff("DOC-08") ?? "CSV, XLSX hoặc hồ sơ doanh nghiệp"} onClick={() => setModal("mergeSource")} />
               <Dropdown
                 label="Chèn trường trộn"
                 disabled={disabled || !mergeData}
@@ -1220,8 +1221,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
         {tab === "review" && (
           <>
             <Group label="Chính tả">
-              <BigBtn icon="spell" label="Kiểm tra chính tả" title="Tìm lỗi chính tả tiếng Việt kế tiếp" onClick={nextSpelling} />
-              <TBtn icon="spell" label={spellOn ? "Tắt gạch chân chính tả" : "Bật gạch chân chính tả"} active={spellOn} onClick={() => setSpellOn((v) => !v)} />
+              <BigBtn icon="spell" label="Kiểm tra chính tả" disabled={!!orgOff("VN-08")} title={orgOff("VN-08") ?? "Tìm lỗi chính tả tiếng Việt kế tiếp"} onClick={nextSpelling} />
+              <TBtn icon="spell" label={spellOn ? "Tắt gạch chân chính tả" : "Bật gạch chân chính tả"} active={spellOn} disabled={!!orgOff("VN-08")} title={orgOff("VN-08")} onClick={() => setSpellOn((v) => !v)} />
             </Group>
             <Group label="Nhận xét">
               <BigBtn icon="comment" label="Nhận xét mới" disabled={disabled} onClick={startComment} />
@@ -1333,7 +1334,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
               </div>
             </Group>
             <Group label="So sánh">
-              <BigBtn icon="compare" label="So sánh…" title="So sánh với một DOCX khác — tạo tài liệu kết quả mới" onClick={() => setModal("compare")} />
+              <BigBtn icon="compare" label="So sánh…" disabled={!!orgOff("DOC-07")} title={orgOff("DOC-07") ?? "So sánh với một DOCX khác — tạo tài liệu kết quả mới"} onClick={() => setModal("compare")} />
               <BigBtn icon="comment" label={side === "review" ? "Ẩn bảng xem lại" : "Bảng xem lại"} className={side === "review" ? "is-active" : ""} onClick={() => setSide((v) => (v === "review" ? null : "review"))} />
             </Group>
           </>

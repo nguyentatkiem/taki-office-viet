@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { CAPABILITIES, EDITOR_FOR_FORMAT, type DocFormat, type RecentEntry, type TemplateRecord } from "@taki/core";
+import { EDITOR_FOR_FORMAT, getCapability, type DocFormat, type RecentEntry, type TemplateRecord } from "@taki/core";
 import { formatBytes, t } from "@taki/i18n";
 import { Icon } from "@taki/ui";
 import { vnIncludes } from "@taki/vn-tools";
@@ -7,7 +7,8 @@ import type { OpenedDocument, Result } from "../shared/api";
 import { taki } from "./bridge";
 import { FileBadge, FormatTag } from "./FileBadge";
 import { NEW_FORMATS } from "./state";
-import { TOOLS as TOOL_ENTRIES } from "./tools";
+import { OnlineTemplates } from "./OnlineTemplates";
+import { TOOLS as TOOL_ENTRIES, toolOffReason } from "./tools";
 
 export type HomePage = "home" | "recent" | "pinned" | "templates" | "tools" | "settings";
 
@@ -158,7 +159,7 @@ export function Home({ page, setPage, version, onNew, onOpen, onOpenPath, onTemp
           </div>
         )}
         {(page === "recent" || page === "pinned") && <RecentPage page={page} recent={recent} onOpenPath={onOpenPath} actions={actions} initialQuery={query} />}
-        {page === "templates" && <TemplatesPage templates={templates} onTemplate={onTemplate} />}
+        {page === "templates" && <TemplatesPage templates={templates} onTemplate={onTemplate} onReload={() => void taki.templates.list().then(setTemplates)} />}
         {page === "tools" && <ToolsPage onTool={onTool} />}
         {page === "settings" && settingsSlot}
       </div>
@@ -297,13 +298,31 @@ function RecentTable({ items, query, onOpenPath, actions, empty }: { items: Rece
   );
 }
 
-function TemplatesPage({ templates, onTemplate }: { templates: TemplateRecord[]; onTemplate: (id: string) => void }) {
+function TemplatesPage({ templates, onTemplate, onReload }: { templates: TemplateRecord[]; onTemplate: (id: string) => void; onReload: () => void }) {
   const [filter, setFilter] = useState<DocFormat | "all">("all");
+  // TPL-01: thẻ “Có sẵn” (mẫu trong bản cài + mẫu đã cài trực tuyến) / “Trực tuyến” (danh mục có chữ ký).
+  const [tab, setTab] = useState<"local" | "online">("local");
   const list = templates.filter((x) => filter === "all" || x.format === filter);
   return (
     <div className="hm-page">
       <h1>Kho mẫu</h1>
       <p className="hm-sub">Mẫu tài liệu sẵn dùng, giúp bạn tạo nhanh và đồng nhất. {t("templates.note")}</p>
+      <div className="ot-tabs" role="tablist" aria-label="Nguồn mẫu">
+        <button type="button" role="tab" aria-selected={tab === "local"} className={`ot-tab ${tab === "local" ? "is-active" : ""}`} onClick={() => setTab("local")}>
+          Có sẵn
+        </button>
+        <button type="button" role="tab" aria-selected={tab === "online"} className={`ot-tab ${tab === "online" ? "is-active" : ""}`} onClick={() => setTab("online")}>
+          Trực tuyến
+        </button>
+      </div>
+      {tab === "online" ? <OnlineTemplates onChanged={onReload} onUse={onTemplate} /> : <LocalTemplates list={list} filter={filter} setFilter={setFilter} onTemplate={onTemplate} />}
+    </div>
+  );
+}
+
+function LocalTemplates({ list, filter, setFilter, onTemplate }: { list: TemplateRecord[]; filter: DocFormat | "all"; setFilter: (f: DocFormat | "all") => void; onTemplate: (id: string) => void }) {
+  return (
+    <>
       <div className="hm-filters">
         <span className="hm-filter-label">Định dạng:</span>
         <div className="hm-chips" role="group" aria-label="Lọc mẫu theo định dạng">
@@ -320,13 +339,13 @@ function TemplatesPage({ templates, onTemplate }: { templates: TemplateRecord[];
         {list.map((tpl) => (
           <article key={tpl.id} className="hm-tpl">
             <div className="hm-tpl-preview" aria-hidden="true">
-              {tpl.previewHtml ? <iframe title="" sandbox="" srcDoc={tpl.previewHtml} tabIndex={-1} /> : <FileBadge format={tpl.format} size={64} />}
+              {tpl.previewHtml ? <iframe title="" sandbox="" srcDoc={tpl.previewHtml} tabIndex={-1} /> : tpl.previewImage ? <img className="ot-img" src={tpl.previewImage} alt="" /> : <FileBadge format={tpl.format} size={64} />}
             </div>
             <div className="hm-tpl-foot">
               <FileBadge format={tpl.format} size={30} />
               <div className="hm-tpl-text">
                 <strong>{tpl.title}</strong>
-                <span>{tpl.format.toUpperCase()} · {tpl.category}</span>
+                <span>{tpl.format.toUpperCase()} · {tpl.category}{tpl.source === "online" ? ` · ${tpl.catalogName ?? "Trực tuyến"}` : ""}</span>
               </div>
               <button type="button" className="tk-btn tk-btn-primary" onClick={() => onTemplate(tpl.id)} aria-label={`Sử dụng mẫu ${tpl.title}`}>
                 Sử dụng
@@ -335,7 +354,7 @@ function TemplatesPage({ templates, onTemplate }: { templates: TemplateRecord[];
           </article>
         ))}
       </div>
-    </div>
+    </>
   );
 }
 
@@ -357,14 +376,14 @@ function ToolsPage({ onTool }: { onTool: (id: string) => void }) {
       <p className="hm-sub">Công cụ chạy hoàn toàn trên máy, luôn làm việc trên bản sao — tệp gốc không bị thay đổi.</p>
       <div className="hm-tools">
         {TOOL_ENTRIES.map((x) => (
-          <button key={x.id} type="button" className="hm-tool is-live" onClick={() => onTool(x.id)}>
+          <button key={x.id} type="button" className={`hm-tool ${toolOffReason(x) ? "" : "is-live"}`} disabled={!!toolOffReason(x)} title={toolOffReason(x)} onClick={() => onTool(x.id)}>
             <span className="hm-tool-icon">
               <Icon name={x.icon} size={22} />
             </span>
             <div>
               <strong>{x.title}</strong>
               <p>{x.description}</p>
-              <span className="hm-badge is-live">{x.capabilityIds.join(" · ")} · Mở công cụ</span>
+              <span className={`hm-badge ${toolOffReason(x) ? "" : "is-live"}`}>{x.capabilityIds.join(" · ")} · {toolOffReason(x) ?? "Mở công cụ"}</span>
             </div>
           </button>
         ))}
@@ -373,7 +392,7 @@ function ToolsPage({ onTool }: { onTool: (id: string) => void }) {
       <p className="hm-sub">Các tính năng nâng cao sau nằm ngay trong trình biên tập tương ứng.</p>
       <div className="hm-tools">
         {IN_EDITORS.map((x) => {
-          const cap = CAPABILITIES.find((c) => c.id === x.id);
+          const cap = getCapability(x.id);
           const on = !!cap && cap.state !== "unavailable" && cap.state !== "planned";
           return (
             <div key={x.id} className={`hm-tool ${on ? "is-info" : ""}`} aria-disabled={!on}>

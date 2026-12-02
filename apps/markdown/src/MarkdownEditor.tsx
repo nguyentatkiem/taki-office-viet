@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { markdown as mdLang } from "@codemirror/lang-markdown";
-import { AiPanel, Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
+import { AiPanel, orgOff, Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
 import { markdownOutline, renderMarkdown, wordCount, type OutlineItem } from "@taki/markup";
 import { exportDocx } from "@taki/docx-engine";
 import { formatBytes } from "@taki/i18n";
@@ -219,8 +219,8 @@ export const MarkdownEditor = forwardRef<EditorHandle, EditorProps>(function Mar
             icon="spark"
             label="Trợ lý AI"
             active={!!aiRange}
-            disabled={ro || !host.ai}
-            title={!host.ai ? "Trợ lý AI chưa được bật (Cài đặt → Trợ lý AI)" : "Gửi vùng chọn (hoặc đoạn hiện tại) cho Trợ lý AI — xem trước phạm vi, duyệt thay đổi trước khi áp dụng"}
+            disabled={ro || !host.ai || !!orgOff("AG-05")}
+            title={orgOff("AG-05") ?? (!host.ai ? "Trợ lý AI chưa được bật (Cài đặt → Trợ lý AI)" : "Gửi vùng chọn (hoặc đoạn hiện tại) cho Trợ lý AI — xem trước phạm vi, duyệt thay đổi trước khi áp dụng")}
             onClick={() => {
               if (aiRange) return setAiRange(null);
               const view = v();

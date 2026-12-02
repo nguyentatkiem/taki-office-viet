@@ -51,6 +51,8 @@ export interface UserSettings {
   nativeMenu: boolean;
   autosaveRecoverySeconds: number;
   aiConfig: AiConfig;
+  /** COLLAB-01: tên hiển thị cho người khác thấy khi mở cùng tệp; rỗng/thiếu = tên người dùng hệ điều hành. */
+  displayName?: string;
 }
 
 export type AiProviderId = "ollama" | "openai-compatible" | "anthropic";
@@ -105,6 +107,12 @@ export interface TemplateRecord {
   file: string;
   /** HTML xem trước tĩnh (không script) cho thẻ trong Kho mẫu. */
   previewHtml?: string;
+  /** TPL-01: "online" = cài từ kho mẫu trực tuyến; không có = mẫu có sẵn trong bản cài. */
+  source?: "bundled" | "online";
+  /** TPL-01: tên danh mục nguồn (mẫu cài trực tuyến). */
+  catalogName?: string;
+  /** TPL-01: ảnh xem trước dạng data: URL (PNG/JPEG/WebP đã kiểm chữ ký byte). */
+  previewImage?: string;
 }
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "canceled";

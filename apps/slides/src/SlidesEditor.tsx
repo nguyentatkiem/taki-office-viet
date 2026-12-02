@@ -9,7 +9,7 @@ import { FormatPanel } from "./FormatPanel";
 import { alignShapes, allRuns, commonRunValue, distributeShapes, duplicateSlide, mapParas, mapRuns, moveSlides, newSlide, reorderLayers, updateShapes, updateSlide, EMU_PER_CM } from "./ops";
 import { Present } from "./Present";
 import { px, ScaledSlide, SlideView } from "./render";
-import { domToParagraphs } from "./richtext";
+import { domToParagraphs, sameParagraphs } from "./richtext";
 import { Ribbon, SIZES } from "./Ribbon";
 
 const WARN_TEXT: Record<PptxWarning, string> = {
@@ -144,17 +144,24 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   const selShapes = useMemo(() => (slide ? slide.shapes.filter((s) => selection.has(s.id)) : []), [slide, selection]);
   const textTargets = selShapes.filter((s) => s.editable && s.paragraphs && s.kind !== "line" && s.kind !== "image");
 
-  /** Kết thúc chế độ sửa chữ, trả về đoạn hiện tại đọc từ DOM (để gộp với thao tác định dạng). */
-  const flushEditing = (): { id: string; paras: Para[] } | null => {
+  /** Đọc đoạn hiện tại từ vùng đang sửa (không thoát chế độ sửa). null nếu không có gì khác so với model. */
+  const readEditing = (): { id: string; paras: Para[] } | null => {
     if (!editingId || !editorRef.current) return null;
     const s = slide?.shapes.find((x) => x.id === editingId);
     const first = s?.paragraphs?.[0]?.runs[0];
     const { text: _t, ...props } = first ?? { text: "" };
     const paras = domToParagraphs(editorRef.current, props);
+    if (s && sameParagraphs(paras, s.paragraphs)) return null;
+    return { id: editingId, paras };
+  };
+
+  /** Kết thúc chế độ sửa chữ, trả về đoạn đã đổi (null nếu không đổi — tránh đánh dấu thay đổi giả). */
+  const flushEditing = (): { id: string; paras: Para[] } | null => {
+    if (!editingId || !editorRef.current) return null;
+    const f = readEditing();
     editorRef.current.dataset.skip = "1";
-    const id = editingId;
     setEditingId(null);
-    return { id, paras };
+    return f;
   };
 
   const withFlushed = (fn: (d: Deck, ids: Set<string>) => Deck) => {
@@ -233,9 +240,21 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
 
   const selectedSlideKeys = () => (slideSel.size ? slideSel : new Set(slide ? [slide.key] : []));
 
+  /** Đặt đối tượng mới vào chỗ trống: thử giữa, phía dưới, phía trên rồi xếp lệch dần — tránh đè lên tiêu đề/phụ đề. */
   const centerBox = (w: number, h: number) => {
     const d = deckRef.current!;
-    return { x: Math.round((d.size.cx - w) / 2), y: Math.round((d.size.cy - h) / 2), w, h };
+    const shapes = d.slides[cur]?.shapes ?? [];
+    const cx = Math.round((d.size.cx - w) / 2);
+    const hit = (b: { x: number; y: number; w: number; h: number }) =>
+      shapes.some((o) => b.x < o.x + o.w && b.x + b.w > o.x && b.y < o.y + Math.max(o.h, 1) && b.y + Math.max(b.h, 1) > o.y);
+    const ys = [0.5, 0.75, 0.25, 0.88, 0.12].map((f) => Math.round(d.size.cy * f - h / 2));
+    for (const y of ys) {
+      const b = { x: cx, y: Math.max(0, Math.min(d.size.cy - h, y)), w, h };
+      if (!hit(b)) return b;
+    }
+    const step = Math.round(0.25 * EMU_PER_INCH);
+    const n = shapes.length % 8;
+    return { x: Math.min(d.size.cx - w, cx + n * step), y: Math.min(d.size.cy - h, Math.round((d.size.cy - h) / 2) + n * step), w, h };
   };
 
   const addShape = (s: Shape, edit = false) => {
@@ -462,7 +481,8 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   // ---------- handle cho shell ----------
   useImperativeHandle(ref, () => ({
     async serialize() {
-      const f = flushEditing();
+      // Không thoát chế độ sửa (bộ lưu nháp gọi định kỳ); chỉ commit khi nội dung thực sự đổi.
+      const f = readEditing();
       let d = deckRef.current;
       if (f && d) {
         d = updateShapes(d, cur, [f.id], (s) => ({ ...s, paragraphs: f.paras }));

@@ -114,3 +114,14 @@ describe("pptx-engine", () => {
     expect(t).toContain("Slide hai");
   });
 });
+
+describe("tên đối tượng", () => {
+  it("deck mới có ô Tiêu đề/Phụ đề và tên được giữ sau khi lưu", async () => {
+    const { loadPptx, newDeck, savePptx } = await import("../src/index");
+    const a = await loadPptx(await newDeck());
+    expect(a.deck.slides[0].shapes.map((s) => s.name)).toEqual(["Tiêu đề", "Phụ đề"]);
+    a.deck.slides[0].shapes[1].name = "Phụ đề chính";
+    const b = await loadPptx(await savePptx(a.deck, a.handle));
+    expect(b.deck.slides[0].shapes[1].name).toBe("Phụ đề chính");
+  });
+});

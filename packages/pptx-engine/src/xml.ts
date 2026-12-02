@@ -27,8 +27,11 @@ export interface XDoc {
   epilog: string;
 }
 
+/** Ký tự không hợp lệ trong XML 1.0 (trừ tab, LF, CR) — bị loại khi ghi để tệp luôn mở được. */
+export const INVALID_XML_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+
 export function escapeXml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return s.replace(INVALID_XML_CHARS, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 export function unescapeXml(s: string): string {

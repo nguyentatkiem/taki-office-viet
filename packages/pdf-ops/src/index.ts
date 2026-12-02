@@ -14,7 +14,7 @@ import { TakiError } from "@taki/core";
 
 /** Thao tác PDF thuần (Node + trình duyệt) dựa trên pdf-lib. Mọi hàm trả bản PDF mới, không sửa đầu vào. */
 
-export type PdfWarning = "signatureInvalidated" | "formMayBeLost" | "outlineMayBeLost";
+export type PdfWarning = "signatureInvalidated" | "formMayBeLost" | "outlineMayBeLost" | "linksRemoved";
 
 export interface PdfPageInfo {
   index: number;
@@ -128,12 +128,88 @@ export async function reorderPages(bytes: Uint8Array, newOrder: number[]): Promi
   const n = doc.getPageCount();
   if (newOrder.length !== n || new Set(newOrder).size !== n) throw new TakiError("INVALID_FILE", "order");
   checkIdx(doc, newOrder);
-  const warnings = warningsFor(doc, "restructure");
-  const out = await PDFDocument.create();
-  copyInfo(doc, out);
-  const copied = await out.copyPages(doc, newOrder);
-  copied.forEach((p) => out.addPage(p));
-  return { bytes: await save(out), warnings };
+  // Đổi thứ tự ngay trong cây trang của tài liệu: tham chiếu trang giữ nguyên nên liên kết nội bộ,
+  // mục lục và biểu mẫu vẫn trỏ đúng trang (không sao chép sang tài liệu mới).
+  const warnings = warningsFor(doc, "mutate");
+  const pages = doc.getPages();
+  for (let i = n - 1; i >= 0; i--) doc.removePage(i);
+  newOrder.forEach((oldIdx, i) => doc.insertPage(i, pages[oldIdx]));
+  return { bytes: await save(doc), warnings };
+}
+
+const MARK = "TakiSrcPage";
+
+/** Trước khi copyPages: thay trang đích của liên kết nội bộ bằng dấu chỉ số trang nguồn. */
+function markLinkTargets(doc: PDFDocument, tag: number) {
+  const refToIdx = new Map<string, number>();
+  doc.getPages().forEach((p, i) => refToIdx.set(p.ref.toString(), i));
+  const markDest = (arr: PDFArray | undefined) => {
+    if (!arr || arr.size() === 0) return;
+    const first = arr.get(0);
+    if (first instanceof PDFRef && refToIdx.has(first.toString())) arr.set(0, doc.context.obj({ [MARK]: refToIdx.get(first.toString())!, TakiDoc: tag }));
+  };
+  for (const page of doc.getPages()) {
+    const annots = page.node.lookupMaybe(PDFName.of("Annots"), PDFArray);
+    if (!annots) continue;
+    for (let i = 0; i < annots.size(); i++) {
+      const a = annots.lookup(i);
+      if (!(a instanceof PDFDict)) continue;
+      a.delete(PDFName.of("P")); // tham chiếu trang cha sẽ đặt lại sau khi sao chép
+      markDest(a.lookupMaybe(PDFName.of("Dest"), PDFArray));
+      const act = a.lookupMaybe(PDFName.of("A"), PDFDict);
+      if (act?.lookupMaybe(PDFName.of("S"), PDFName)?.asString() === "/GoTo") markDest(act.lookupMaybe(PDFName.of("D"), PDFArray));
+    }
+  }
+}
+
+/**
+ * Sau khi copyPages: nối dấu chỉ số trang về trang mới tương ứng; liên kết trỏ tới trang không được giữ bị gỡ.
+ * `map` khóa "tag:chỉ_số_nguồn" → trang mới.
+ */
+function resolveLinkTargets(out: PDFDocument, map: Map<string, PDFPage>): boolean {
+  let removed = false;
+  const fix = (arr: PDFArray | undefined): "ok" | "drop" | "none" => {
+    if (!arr || arr.size() === 0) return "none";
+    const first = arr.lookup(0);
+    if (!(first instanceof PDFDict) || !first.has(PDFName.of(MARK))) return "none";
+    const idx = first.lookup(PDFName.of(MARK), PDFNumber).asNumber();
+    const tag = first.lookup(PDFName.of("TakiDoc"), PDFNumber).asNumber();
+    const target = map.get(`${tag}:${idx}`);
+    if (!target) return "drop";
+    arr.set(0, target.ref);
+    return "ok";
+  };
+  for (const page of out.getPages()) {
+    const annots = page.node.lookupMaybe(PDFName.of("Annots"), PDFArray);
+    if (!annots) continue;
+    for (let i = annots.size() - 1; i >= 0; i--) {
+      const a = annots.lookup(i);
+      if (!(a instanceof PDFDict)) continue;
+      a.set(PDFName.of("P"), page.ref);
+      const act = a.lookupMaybe(PDFName.of("A"), PDFDict);
+      const r1 = fix(a.lookupMaybe(PDFName.of("Dest"), PDFArray));
+      const r2 = act?.lookupMaybe(PDFName.of("S"), PDFName)?.asString() === "/GoTo" ? fix(act.lookupMaybe(PDFName.of("D"), PDFArray)) : "none";
+      if (r1 === "drop" || r2 === "drop") {
+        annots.remove(i);
+        removed = true;
+      }
+    }
+  }
+  return removed;
+}
+
+/** Sao chép trang có giữ liên kết nội bộ giữa các trang được sao chép. */
+async function copyWithLinks(out: PDFDocument, sources: { doc: PDFDocument; idx: number[] }[]): Promise<boolean> {
+  const map = new Map<string, PDFPage>();
+  for (const [tag, src] of sources.entries()) {
+    markLinkTargets(src.doc, tag);
+    const copied = await out.copyPages(src.doc, src.idx);
+    copied.forEach((p, k) => {
+      out.addPage(p);
+      if (!map.has(`${tag}:${src.idx[k]}`)) map.set(`${tag}:${src.idx[k]}`, p);
+    });
+  }
+  return resolveLinkTargets(out, map);
 }
 
 function copyInfo(src: PDFDocument, dst: PDFDocument) {
@@ -151,7 +227,7 @@ export async function extractPages(bytes: Uint8Array, pageIdx: number[]): Promis
   const warnings = warningsFor(doc, "restructure").filter((w) => w !== "signatureInvalidated");
   const out = await PDFDocument.create();
   copyInfo(doc, out);
-  (await out.copyPages(doc, pageIdx)).forEach((p) => out.addPage(p));
+  if (await copyWithLinks(out, [{ doc, idx: pageIdx }])) warnings.push("linksRemoved");
   return { bytes: await save(out), warnings };
 }
 
@@ -159,14 +235,14 @@ export async function mergePdfs(list: Uint8Array[]): Promise<PdfOpResult> {
   if (!list.length) throw new TakiError("INVALID_FILE", "noInput");
   const out = await PDFDocument.create();
   const warnings = new Set<PdfWarning>();
-  let first = true;
+  const sources: { doc: PDFDocument; idx: number[] }[] = [];
   for (const b of list) {
     const doc = await load(b);
-    if (first) copyInfo(doc, out);
-    first = false;
+    if (!sources.length) copyInfo(doc, out);
     warningsFor(doc, "restructure").forEach((w) => warnings.add(w));
-    (await out.copyPages(doc, doc.getPageIndices())).forEach((p) => out.addPage(p));
+    sources.push({ doc, idx: doc.getPageIndices() });
   }
+  if (await copyWithLinks(out, sources)) warnings.add("linksRemoved");
   return { bytes: await save(out), warnings: [...warnings] };
 }
 
@@ -403,11 +479,25 @@ export async function removeAnnotations(bytes: Uint8Array, targets: { page: numb
   for (const [pi, idx] of byPage) {
     const annots = pages[pi]?.node.Annots();
     if (!annots) continue;
-    for (const i of [...new Set(idx)].sort((a, b) => b - a)) {
+    // Gom phần tử cần xóa (kèm Popup đi theo ghi chú) rồi lọc theo danh tính — không lệch chỉ số.
+    const drop = new Set<string>();
+    const keyOf = (v: unknown) => (v instanceof PDFRef ? v.toString() : v);
+    const dropObj = new Set<unknown>();
+    for (const i of new Set(idx)) {
+      if (i < 0 || i >= annots.size()) continue;
       const d = annots.lookup(i);
       const st = d instanceof PDFDict ? d.lookupMaybe(PDFName.of("Subtype"), PDFName)?.asString() : undefined;
       if (st === "/Widget" || st === "/Link") continue;
-      if (i < annots.size()) annots.remove(i);
+      const raw = annots.get(i);
+      if (raw instanceof PDFRef) drop.add(raw.toString());
+      else dropObj.add(raw);
+      const popup = d instanceof PDFDict ? d.get(PDFName.of("Popup")) : undefined;
+      if (popup instanceof PDFRef) drop.add(popup.toString());
+    }
+    for (let i = annots.size() - 1; i >= 0; i--) {
+      const raw = annots.get(i);
+      const k = keyOf(raw);
+      if ((typeof k === "string" && drop.has(k)) || dropObj.has(raw)) annots.remove(i);
     }
   }
   return { bytes: await save(doc), warnings: warningsFor(doc, "mutate") };

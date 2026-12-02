@@ -20,6 +20,8 @@ export async function newDeck(opts: { title?: string; subtitle?: string } = {}):
   // Ô tiêu đề/phụ đề để trống (editor hiện lời nhắc, không in ra), giữ cỡ chữ qua endParaRPr.
   const { deck, handle } = await loadPptx(bytes);
   const [t, sub] = deck.slides[0].shapes;
+  if (t) t.name = "Tiêu đề";
+  if (sub) sub.name = "Phụ đề";
   if (opts.title === undefined && t?.paragraphs) t.paragraphs = [{ align: "ctr", runs: [{ text: "", sz: 40, b: true, color: "1F2937", font: "Arial" }] }];
   if (opts.subtitle === undefined && sub?.paragraphs) sub.paragraphs = [{ align: "ctr", runs: [{ text: "", sz: 22, color: "4B5563", font: "Arial" }] }];
   return savePptx(deck, handle);

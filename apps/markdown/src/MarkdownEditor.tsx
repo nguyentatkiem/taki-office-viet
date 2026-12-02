@@ -5,7 +5,7 @@ import { markdownOutline, renderMarkdown, wordCount, type OutlineItem } from "@t
 import { exportDocx } from "@taki/docx-engine";
 import { formatBytes } from "@taki/i18n";
 import { SourcePane, type SourcePaneHandle } from "../../html/src/source-pane";
-import { decodeSource, encodeSource } from "../../html/src/text-codec";
+import { decodeSource, encodeSource, textSaveWarnings } from "../../html/src/text-codec";
 import { LabeledTool } from "../../html/src/HtmlEditor";
 import { buildPreview, printHtml, standaloneHtml } from "./preview";
 import { currentHeading, insertBlock, setHeading, TABLE_TEMPLATE, toggleLinePrefix, wrap } from "./commands";
@@ -58,7 +58,7 @@ function OutlineTree({ nodes, onPick, collapsed, toggle }: { nodes: TreeNode[]; 
 }
 
 export const MarkdownEditor = forwardRef<EditorHandle, EditorProps>(function MarkdownEditor({ doc, host, active }, ref) {
-  const initial = useMemo(() => (doc.bytes ? decodeSource(doc.bytes) : { text: NEW_MARKDOWN, meta: { bom: false, eol: "\n" as const } }), [doc.bytes]);
+  const initial = useMemo(() => (doc.bytes ? decodeSource(doc.bytes) : { text: NEW_MARKDOWN, meta: { bom: false, eol: "\n" as const, encoding: "utf-8" as const } }), [doc.bytes]);
   const src = useRef(initial.text);
   const pane = useRef<SourcePaneHandle>(null);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -134,6 +134,7 @@ export const MarkdownEditor = forwardRef<EditorHandle, EditorProps>(function Mar
 
   useImperativeHandle(ref, () => ({
     serialize: async () => encodeSource(pane.current?.getText() ?? src.current, initial.meta),
+    saveWarnings: () => textSaveWarnings(initial.meta),
     exportAs: async (format) => {
       const text = pane.current?.getText() ?? src.current;
       if (format === "html") return { bytes: new TextEncoder().encode(standaloneHtml(text, doc.displayName)) };

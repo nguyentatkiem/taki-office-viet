@@ -17,9 +17,19 @@ export function which(cmd: string): string | null {
   return null;
 }
 
+/** Trích dẫn một tham số cho cmd.exe (đường dẫn có khoảng trắng, &, ^, %…). */
+export function quoteCmdArg(a: string): string {
+  if (a && !/[\s"&|<>^%!()]/.test(a)) return a;
+  return '"' + a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1").replace(/[%!^&|<>()]/g, "^$&") + '"';
+}
+
 function run(file: string, args: string[], timeout = 20000): Promise<{ code: number; out: string }> {
+  // Tệp .cmd/.bat trên Windows phải chạy qua cmd.exe với dòng lệnh đã trích dẫn đầy đủ.
+  const viaCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(file);
+  const bin = viaCmd ? process.env.ComSpec || "cmd.exe" : file;
+  const argv = viaCmd ? ["/d", "/s", "/c", `"${[file, ...args].map(quoteCmdArg).join(" ")}"`] : args;
   return new Promise((resolve) => {
-    execFile(file, args, { timeout, windowsHide: true, shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(file) }, (err, stdout, stderr) => {
+    execFile(bin, argv, { timeout, windowsHide: true, windowsVerbatimArguments: viaCmd }, (err, stdout, stderr) => {
       const code = err ? ((err as { code?: number }).code ?? 1) : 0;
       resolve({ code: typeof code === "number" ? code : 1, out: (stdout + stderr).trim() });
     });

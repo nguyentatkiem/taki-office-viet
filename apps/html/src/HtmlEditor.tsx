@@ -1,10 +1,10 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { html as htmlLang } from "@codemirror/lang-html";
 import { Banner, Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
-import { bodyOf, findExternalRefs, previewDocument, sanitizeHtml } from "@taki/markup";
+import { bodyOf, findExternalRefs, HEAD_OPEN, previewDocument, sanitizeHtml } from "@taki/markup";
 import { exportDocx } from "@taki/docx-engine";
 import { SourcePane, type SourcePaneHandle } from "./source-pane";
-import { decodeSource, encodeSource } from "./text-codec";
+import { decodeSource, encodeSource, textSaveWarnings } from "./text-codec";
 import { formatHtml } from "./format";
 
 export type ViewMode = "source" | "split" | "preview";
@@ -87,12 +87,13 @@ export const HtmlEditor = forwardRef<EditorHandle, EditorProps>(function HtmlEdi
 
   useImperativeHandle(ref, () => ({
     serialize: async () => encodeSource(pane.current?.getText() ?? src.current, initial.meta),
+    saveWarnings: () => textSaveWarnings(initial.meta),
     exportAs: async (format) => {
       const text = pane.current?.getText() ?? src.current;
       if (format === "pdf") {
         const clean = sanitizeHtml(text);
         const page = `<style>@page{size:A4;margin:1.5cm}</style>`;
-        const out = /<head[^>]*>/i.test(clean) ? clean.replace(/<head([^>]*)>/i, `<head$1><meta charset="utf-8">${page}`) : `<!doctype html><html lang="vi"><head><meta charset="utf-8">${page}</head><body>${clean}</body></html>`;
+        const out = HEAD_OPEN.test(clean) ? clean.replace(HEAD_OPEN, (m) => `${m}<meta charset="utf-8">${page}`) : `<!doctype html><html lang="vi"><head><meta charset="utf-8">${page}</head><body>${clean}</body></html>`;
         return { printHtml: out };
       }
       if (format === "docx") return { bytes: await exportDocx(bodyOf(sanitizeHtml(text))) };

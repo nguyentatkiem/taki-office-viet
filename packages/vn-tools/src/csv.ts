@@ -32,7 +32,7 @@ export function decodeText(bytes: Uint8Array, forced?: CsvEncoding): DecodeResul
   if (!forced && !bom) {
     try {
       const text = new TextDecoder("utf-8", { fatal: true }).decode(body);
-      return { text, encoding: "utf-8", bom };
+      return { text: text.normalize("NFC"), encoding: "utf-8", bom };
     } catch {
       encoding = "windows-1258";
     }
@@ -67,13 +67,24 @@ export function detectDelimiter(text: string): Delimiter {
   return best;
 }
 
-/** Parser RFC 4180: hỗ trợ ngoặc kép, xuống dòng trong ô, "" thoát. */
-export function parseCsv(text: string, delimiter: Delimiter = ","): string[][] {
-  const rows: string[][] = [];
+export interface CsvRecord {
+  fields: string[];
+  /** Dòng nguồn (1-based) nơi bản ghi bắt đầu — đúng cả khi ô có xuống dòng trong ngoặc kép. */
+  line: number;
+}
+
+/**
+ * Parser RFC 4180: hỗ trợ ngoặc kép, xuống dòng trong ô, "" thoát.
+ * Giữ dòng trống ở giữa (là một hàng trống như Excel), chỉ bỏ dòng trống ở cuối tệp.
+ */
+export function parseCsvRecords(text: string, delimiter: Delimiter = ","): CsvRecord[] {
+  const rows: CsvRecord[] = [];
   let row: string[] = [];
   let field = "";
   let inQuotes = false;
   let i = 0;
+  let line = 1;
+  let startLine = 1;
   const n = text.length;
   while (i < n) {
     const ch = text[i];
@@ -88,6 +99,7 @@ export function parseCsv(text: string, delimiter: Delimiter = ","): string[][] {
         i++;
         continue;
       }
+      if (ch === "\n" || (ch === "\r" && text[i + 1] !== "\n")) line++;
       field += ch;
       i++;
       continue;
@@ -105,11 +117,13 @@ export function parseCsv(text: string, delimiter: Delimiter = ","): string[][] {
     }
     if (ch === "\r" || ch === "\n") {
       row.push(field);
-      rows.push(row);
+      rows.push({ fields: row, line: startLine });
       row = [];
       field = "";
       if (ch === "\r" && text[i + 1] === "\n") i++;
       i++;
+      line++;
+      startLine = line;
       continue;
     }
     field += ch;
@@ -117,9 +131,16 @@ export function parseCsv(text: string, delimiter: Delimiter = ","): string[][] {
   }
   if (field !== "" || row.length) {
     row.push(field);
-    rows.push(row);
+    rows.push({ fields: row, line: startLine });
   }
-  return rows.filter((r) => !(r.length === 1 && r[0] === ""));
+  const blank = (r: CsvRecord) => r.fields.length === 1 && r.fields[0] === "";
+  while (rows.length && blank(rows[rows.length - 1])) rows.pop();
+  return rows;
+}
+
+/** Như parseCsvRecords nhưng chỉ trả về mảng ô. */
+export function parseCsv(text: string, delimiter: Delimiter = ","): string[][] {
+  return parseCsvRecords(text, delimiter).map((r) => r.fields);
 }
 
 export function toCsv(rows: (string | number | null | undefined)[][], delimiter: Delimiter = ","): string {
@@ -132,7 +153,10 @@ export function toCsv(rows: (string | number | null | undefined)[][], delimiter:
 
 /** Ô có thể bị diễn giải như công thức (CSV injection). */
 export function looksLikeFormula(v: string): boolean {
-  return /^[=+\-@\t\r]/.test(v) && !/^[-+]?\d/.test(v.trim());
+  if (!/^[=+\-@\t\r]/.test(v)) return false;
+  // Chỉ miễn khi toàn bộ chuỗi là một số hợp lệ (ví dụ -50.000, +84…); "-2+3+cmd|…" vẫn bị cảnh báo.
+  const t = v.trim();
+  return !(parseNumber(t, "vi").ok || parseNumber(t, "en").ok || /^\+\d{6,15}$/.test(t));
 }
 
 export type ColumnType = "text" | "number" | "integerVND" | "date" | "skip";
@@ -208,6 +232,8 @@ export interface ImportOptions {
   schema: ColumnSpec[];
   /** Ô trông như công thức: giữ dạng chuỗi (mặc định) hay bỏ dòng. */
   formulaPolicy?: "keepAsText";
+  /** Số dòng nguồn của từng hàng dữ liệu (không gồm tiêu đề), từ parseCsvRecords. */
+  lines?: number[];
 }
 
 export function applySchema(table: string[][], opts: ImportOptions): ImportResult {
@@ -217,7 +243,7 @@ export function applySchema(table: string[][], opts: ImportOptions): ImportResul
   const out: ImportResult = { header: opts.schema.filter((c) => c.type !== "skip").map((c) => c.name), rows: [], errors: [], rejectedRows: [], formulaWarnings: [], importedCount: 0 };
   void header;
   body.forEach((raw, ri) => {
-    const line = baseLine + ri;
+    const line = opts.lines?.[ri] ?? baseLine + ri;
     const rowErrors: RowError[] = [];
     const typed: TypedValue[] = [];
     opts.schema.forEach((col, ci) => {

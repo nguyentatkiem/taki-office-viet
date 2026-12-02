@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, session as electronSession, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { existsSync, promises as fsp, statSync } from "node:fs";
 import path from "node:path";
 import { EXTENSIONS, formatFromName, fromSystemError, LEGACY_EXTENSIONS, replaceExt, TakiError, type DocFormat, type ExportFormat } from "@taki/core";
@@ -93,11 +93,18 @@ async function openOne(p: string) {
   return doc;
 }
 
+let printSeq = 0;
+/** Cửa sổ ẩn dựng trang in: phiên riêng (không chia sẻ với cửa sổ chính), không JS, chặn mọi yêu cầu mạng. */
+function printWindow(): BrowserWindow {
+  const ses = electronSession.fromPartition(`taki-print-${++printSeq}`, { cache: false });
+  ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(data|blob|about|devtools|chrome):/i.test(d.url) }));
+  ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
+  return new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true, session: ses } });
+}
+
 async function htmlToPdf(html: string, opts: ExportRequest["pdfOptions"] = {}): Promise<Uint8Array> {
-  // Cửa sổ ẩn, không JS, không mạng: chỉ để dựng trang in.
-  const w = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true, offscreen: false } });
+  const w = printWindow();
   try {
-    w.webContents.session.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (_d, cb) => cb({ cancel: true }));
     await w.loadURL("data:text/html;charset=utf-8;base64," + Buffer.from(html, "utf8").toString("base64"));
     const pdf = await w.webContents.printToPDF({
       printBackground: true,
@@ -138,6 +145,9 @@ function registerIpc() {
     return Promise.all(
       list.map(async (p) => {
         const name = path.basename(p);
+        const lower = p.toLowerCase();
+        if (!path.isAbsolute(p) || (!formatFromName(p) && !LEGACY_EXTENSIONS.some((e) => lower.endsWith(e))))
+          return { path: p, name, size: 0, sniff: { format: null, status: "unsupported" as const, reasonKey: "sniff.unknown", warnings: [] } };
         try {
           const st = await fsp.stat(p);
           if (!st.isFile()) throw new Error("notFile");
@@ -203,7 +213,7 @@ function registerIpc() {
   handle(IPC.print, (html: unknown) =>
     wrap(async () => {
       if (typeof html !== "string") throw new TakiError("INVALID_FILE");
-      const w = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } });
+      const w = printWindow();
       try {
         await w.loadURL("data:text/html;charset=utf-8;base64," + Buffer.from(html, "utf8").toString("base64"));
         return await new Promise<boolean>((resolve) => w.webContents.print({ printBackground: true }, (ok) => resolve(ok)));
@@ -225,10 +235,16 @@ function registerIpc() {
   handle(IPC.recentRemove, (p: unknown) => recent.remove(String(p)));
   handle(IPC.recentLocate, (oldPath: unknown) =>
     wrap(async () => {
-      const r = await dialog.showOpenDialog(win!, { properties: ["openFile"], defaultPath: path.dirname(String(oldPath)) });
+      const r = await dialog.showOpenDialog(win!, {
+        properties: ["openFile"],
+        defaultPath: path.dirname(String(oldPath)),
+        filters: [{ name: "Tài liệu được hỗ trợ", extensions: ["docx", "xlsx", "pptx", "pdf", "html", "htm", "md", "markdown", "csv", "tsv"] }],
+      });
       if (r.canceled || !r.filePaths[0]) return null;
+      const doc = await files.open(r.filePaths[0]);
       await recent.replacePath(String(oldPath), r.filePaths[0]);
-      return openOne(r.filePaths[0]);
+      await recent.add(r.filePaths[0]);
+      return doc;
     }),
   );
 
@@ -262,8 +278,8 @@ function registerIpc() {
   handle(IPC.templatesList, () => templates.list());
   handle(IPC.templatesRead, (id: unknown) => wrap(() => templates.read(String(id))));
 
-  handle(IPC.showInFolder, (p: unknown) => {
-    if (typeof p === "string" && path.isAbsolute(p)) shell.showItemInFolder(p);
+  handle(IPC.showInFolder, async (p: unknown) => {
+    if (typeof p === "string" && path.isAbsolute(p) && (lastOutputs.has(p) || files.findByPath(p) || (await recent.has(p)))) shell.showItemInFolder(p);
   });
   handle(IPC.openExternalFile, async (p: unknown) => {
     // Chỉ mở tệp do ứng dụng vừa xuất/lưu hoặc trong danh sách gần đây.
@@ -282,7 +298,7 @@ function registerIpc() {
   ipcMain.on(IPC.confirmQuit, (e) => {
     assertSender(e);
     quitConfirmed = true;
-    win?.close();
+    app.quit();
   });
 }
 
@@ -374,6 +390,8 @@ function pathsFromArgv(argv: string[]): string[] {
 }
 
 async function createWindow() {
+  quitConfirmed = false;
+  dirtyCount = 0;
   const s = await settings.get();
   win = new BrowserWindow({
     width: 1360,
@@ -438,8 +456,10 @@ if (!process.env.TAKI_MULTI_INSTANCE && !app.requestSingleInstanceLock()) {
       for (const ref of files.list()) {
         if (!ref.path) continue;
         const r = await files.checkExternal(ref.id);
-        if (r.changed && (r.deleted || r.fingerprint?.mtimeMs !== lastNotified.get(ref.id))) {
-          lastNotified.set(ref.id, r.fingerprint?.mtimeMs ?? -1);
+        const key = r.deleted ? -1 : r.fingerprint?.mtimeMs ?? -2;
+        if (!r.changed) lastNotified.delete(ref.id);
+        else if (lastNotified.get(ref.id) !== key) {
+          lastNotified.set(ref.id, key);
           send({ type: "file-changed", docId: ref.id, fingerprint: r.fingerprint, deleted: r.deleted });
         }
       }

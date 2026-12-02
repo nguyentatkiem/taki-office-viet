@@ -1,4 +1,4 @@
-import FormulaParser, { DepParser, FormulaError, type ParamObj } from "fast-formula-parser";
+import FormulaParser, { DepParser, FormulaError, type CellRef, type ParamObj, type RangeRef } from "fast-formula-parser";
 import { parseDate, parseNumber } from "@taki/vn-tools";
 import { dateToSerial } from "./format";
 import { colIndex, colName, key, typeOf, type CellModel, type CellValue, type SheetModel, type WorkbookModel } from "./model";
@@ -213,6 +213,21 @@ function sheetByName(model: WorkbookModel, name: string | undefined, fallback: S
   return model.sheets.find((s) => s.name.toLowerCase() === n) ?? null;
 }
 
+/** Công thức trả về ngày (hàm ngoài cùng) → tự áp định dạng ngày như Excel khi ô chưa có định dạng. */
+const DATE_FN_RE = /^\s*(TODAY|NOW|DATE|DATEVALUE|EDATE|EOMONTH|WORKDAY)\s*\(/i;
+
+/** Giải tên định nghĩa sang tham chiếu ô/vùng (1-based) cho fast-formula-parser. */
+function resolveName(model: WorkbookModel, name: string): CellRef | RangeRef | null {
+  const ref = model.names?.[name.toLowerCase()];
+  if (!ref) return null;
+  const m = /^(?:'((?:[^']|'')+)'|([^!]+))!\$?([A-Za-z]{1,3})\$?(\d+)(?::\$?([A-Za-z]{1,3})\$?(\d+))?$/.exec(ref.trim());
+  if (!m) return null;
+  const sheet = (m[1] ?? m[2]).replace(/''/g, "'");
+  const from = { row: Number(m[4]), col: colIndex(m[3]) + 1 };
+  if (!m[5]) return { sheet, ...from };
+  return { sheet, from, to: { row: Number(m[6]), col: colIndex(m[5]) + 1 } };
+}
+
 /**
  * Tính lại toàn bộ công thức: lập đồ thị phụ thuộc (DepParser) → sắp xếp topo → tính tuần tự
  * (không đệ quy, an toàn với chuỗi phụ thuộc dài). Ô trong vòng tham chiếu → #REF! và báo `cycles`.
@@ -233,7 +248,8 @@ export function recalc(model: WorkbookModel): RecalcResult {
     }
   }
   const byName = (name: string | undefined, fallback: SheetModel) => sheetByName(model, name, fallback);
-  const dep = new DepParser({ onVariable: () => null });
+  const onVariable = (name: string) => resolveName(model, name);
+  const dep = new DepParser({ onVariable });
   const parseFailed = new Set<number>();
   nodes.forEach((n, i) => {
     let refs: Array<{ sheet?: string; row?: number; col?: number; from?: { row: number; col: number }; to?: { row: number; col: number } }> = [];
@@ -285,21 +301,88 @@ export function recalc(model: WorkbookModel): RecalcResult {
     order.push(i);
     for (const o of nodes[i].out) if (--nodes[o].indeg === 0) queue.push(o);
   }
+  // Ô còn lại sau Kahn = thành viên vòng + ô phụ thuộc vào vòng. Chỉ thành viên vòng thật (SCC) mới là #REF!;
+  // ô phụ thuộc được tính sau, nhận lỗi lan truyền như Excel.
   const cycles: string[] = [];
   const done = new Set(order);
-  nodes.forEach((n, i) => {
-    if (!done.has(i)) {
+  const rest = nodes.map((_, i) => i).filter((i) => !done.has(i));
+  const inCycle = new Set<number>();
+  if (rest.length) {
+    const restSet = new Set(rest);
+    // Tarjan lặp (không đệ quy).
+    let idx = 0;
+    const num = new Map<number, number>();
+    const low = new Map<number, number>();
+    const stack: number[] = [];
+    const onStack = new Set<number>();
+    for (const start of rest) {
+      if (num.has(start)) continue;
+      const work: [number, number][] = [[start, 0]];
+      num.set(start, idx);
+      low.set(start, idx++);
+      stack.push(start);
+      onStack.add(start);
+      while (work.length) {
+        const top = work[work.length - 1];
+        const [v, ei] = top;
+        const deps = nodes[v].deps.filter((d) => restSet.has(d));
+        if (ei < deps.length) {
+          top[1]++;
+          const w = deps[ei];
+          if (!num.has(w)) {
+            num.set(w, idx);
+            low.set(w, idx++);
+            stack.push(w);
+            onStack.add(w);
+            work.push([w, 0]);
+          } else if (onStack.has(w)) low.set(v, Math.min(low.get(v)!, num.get(w)!));
+        } else {
+          work.pop();
+          if (work.length) {
+            const p = work[work.length - 1][0];
+            low.set(p, Math.min(low.get(p)!, low.get(v)!));
+          }
+          if (low.get(v) === num.get(v)) {
+            const comp: number[] = [];
+            let w: number;
+            do {
+              w = stack.pop()!;
+              onStack.delete(w);
+              comp.push(w);
+            } while (w !== v);
+            if (comp.length > 1 || nodes[v].deps.includes(v)) comp.forEach((x) => inCycle.add(x));
+          }
+        }
+      }
+    }
+    for (const i of inCycle) {
+      const n = nodes[i];
       cycles.push(`${n.sheet.name}!${colName(n.c)}${n.r + 1}`);
       n.cell.v = "#REF!";
       n.cell.t = "e";
       n.cell.stale = false;
     }
-  });
+    // Ô phụ thuộc vòng: sắp topo trên phần còn lại, coi thành viên vòng là đã xong.
+    const indeg = new Map<number, number>();
+    for (const i of rest) if (!inCycle.has(i)) indeg.set(i, nodes[i].deps.filter((d) => restSet.has(d) && !inCycle.has(d)).length);
+    const q = [...indeg].filter(([, d]) => d === 0).map(([i]) => i);
+    while (q.length) {
+      const i = q.pop()!;
+      order.push(i);
+      for (const o of nodes[i].out) {
+        if (!indeg.has(o)) continue;
+        const d = indeg.get(o)! - 1;
+        indeg.set(o, d);
+        if (d === 0) q.push(o);
+      }
+    }
+  }
 
   const cellValue = (s: SheetModel, r: number, c: number) => toParserValue(s.cells.get(key(r, c)));
   let current: SheetModel = model.sheets[0];
   const parser = new FormulaParser({
     functions: EXTRA_FUNCTIONS,
+    onVariable,
     onCell: (ref) => {
       const s = byName(ref.sheet, current);
       if (!s) throw FE.REF;
@@ -334,6 +417,15 @@ export function recalc(model: WorkbookModel): RecalcResult {
       const res = parser.parse(cell.f!, { row: n.r + 1, col: n.c + 1, sheet: n.sheet.name });
       setResult(cell, res);
       cell.stale = false;
+      if (cell.v === "#NAME?" && cell.cached !== undefined && cell.cached !== null && cell.cached !== "#NAME?") {
+        // Tên/hàm chưa giải được: giữ giá trị đã lưu trong tệp, đánh dấu chưa tính lại (không ghi đè cache bằng #NAME?).
+        cell.v = cell.cached;
+        cell.t = typeOf(cell.cached);
+        cell.stale = true;
+        stale++;
+      } else if (cell.t === "n" && !cell.numFmt && DATE_FN_RE.test(cell.f!)) {
+        cell.numFmt = /^\s*NOW\s*\(/i.test(cell.f!) ? "dd/mm/yyyy hh:mm" : "dd/mm/yyyy";
+      }
     } catch (e) {
       const msg = (e as Error)?.message ?? "";
       if (/not implemented/i.test(msg) && cell.cached !== undefined && cell.cached !== null) {
@@ -406,32 +498,60 @@ export function parseInput(text: string, prev?: CellModel): CellModel | null {
 
 const REF_RE = /((?:'(?:[^']|'')+'|[A-Za-z_À-ỹ][\w.À-ỹ]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![\w(!])/g;
 
+/** Tham chiếu ô hoặc vùng: [Sheet!]A1 hoặc [Sheet!]A1:B2 (tiền tố sheet áp cho cả hai đầu). */
+const RANGE_RE = /((?:'(?:[^']|'')+'|[A-Za-z_À-ỹ][\w.À-ỹ]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?::(\$?)([A-Za-z]{1,3})(\$?)(\d+))?(?![\w(!])/g;
+
+/**
+ * Dịch một đoạn [a, b] (chỉ số 0) khi chèn (delta>0) / xóa (delta<0) tại `at`.
+ * Trả về null nếu toàn bộ đoạn bị xóa. Xóa một phần → co lại như Excel.
+ */
+export function shiftSpan(a: number, b: number, at: number, delta: number): [number, number] | null {
+  if (delta > 0) return [a >= at ? a + delta : a, b >= at ? b + delta : b];
+  const n = -delta;
+  const end = at + n; // vùng xóa [at, end)
+  if (a >= at && b < end) return null;
+  const na = a < at ? a : a >= end ? a - n : at;
+  const nb = b < at ? b : b >= end ? b - n : at - 1;
+  return na > nb ? null : [na, nb];
+}
+
 /**
  * Dịch tham chiếu A1 trong công thức khi chèn (delta>0) hoặc xóa (delta<0) hàng/cột của `targetSheet`.
- * Bỏ qua chuỗi trong ngoặc kép. Tham chiếu vào vùng bị xóa → #REF!.
+ * Bỏ qua chuỗi trong ngoặc kép. Vùng (A1:B5) được xử lý như một khối: xóa một phần thì co lại,
+ * xóa toàn bộ → #REF!. Tiền tố sheet của đầu vùng áp cho cả đầu cuối.
  */
 export function shiftFormula(f: string, opts: { formulaSheet: string; targetSheet: string; kind: "rows" | "cols"; at: number; delta: number }): string {
   const parts = f.split(/("(?:[^"]|"")*")/);
   return parts
     .map((part, i) => {
       if (i % 2 === 1) return part;
-      return part.replace(REF_RE, (whole, sheetPrefix: string | undefined, d1: string, col: string, d2: string, row: string, offset: number, str: string) => {
-        const before = str[offset - 1];
-        if (before && /[\w.]/.test(before) && !sheetPrefix) return whole;
-        const sheetName = sheetPrefix ? sheetPrefix.slice(0, -1).replace(/^'|'$/g, "").replace(/''/g, "'") : opts.formulaSheet;
-        if (sheetName.toLowerCase() !== opts.targetSheet.toLowerCase()) return whole;
-        let r = Number(row) - 1;
-        let c = colIndex(col);
-        if (c > 16383) return whole;
-        if (opts.kind === "rows") {
-          if (opts.delta < 0 && r >= opts.at && r < opts.at - opts.delta) return `${sheetPrefix ?? ""}#REF!`;
-          if (r >= opts.at) r += opts.delta;
-        } else {
-          if (opts.delta < 0 && c >= opts.at && c < opts.at - opts.delta) return `${sheetPrefix ?? ""}#REF!`;
-          if (c >= opts.at) c += opts.delta;
-        }
-        return `${sheetPrefix ?? ""}${d1}${colName(c)}${d2}${r + 1}`;
-      });
+      return part.replace(
+        RANGE_RE,
+        (whole, sheetPrefix: string | undefined, d1: string, col: string, d2: string, row: string, e1: string | undefined, col2: string | undefined, e2: string | undefined, row2: string | undefined, offset: number, str: string) => {
+          const before = str[offset - 1];
+          if (before && /[\w.]/.test(before) && !sheetPrefix) return whole;
+          const sheetName = sheetPrefix ? sheetPrefix.slice(0, -1).replace(/^'|'$/g, "").replace(/''/g, "'") : opts.formulaSheet;
+          if (sheetName.toLowerCase() !== opts.targetSheet.toLowerCase()) return whole;
+          const pre = sheetPrefix ?? "";
+          let r1 = Number(row) - 1;
+          let c1 = colIndex(col);
+          let r2 = row2 !== undefined ? Number(row2) - 1 : r1;
+          let c2 = col2 !== undefined ? colIndex(col2) : c1;
+          if (c1 > 16383 || c2 > 16383) return whole;
+          const isRange = row2 !== undefined;
+          if (opts.kind === "rows") {
+            const sp = shiftSpan(Math.min(r1, r2), Math.max(r1, r2), opts.at, opts.delta);
+            if (!sp) return `${pre}#REF!`;
+            [r1, r2] = r1 <= r2 ? sp : [sp[1], sp[0]];
+          } else {
+            const sp = shiftSpan(Math.min(c1, c2), Math.max(c1, c2), opts.at, opts.delta);
+            if (!sp) return `${pre}#REF!`;
+            [c1, c2] = c1 <= c2 ? sp : [sp[1], sp[0]];
+          }
+          const first = `${pre}${d1}${colName(c1)}${d2}${r1 + 1}`;
+          return isRange ? `${first}:${e1 ?? ""}${colName(c2)}${e2 ?? ""}${r2 + 1}` : first;
+        },
+      );
     })
     .join("");
 }

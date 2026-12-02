@@ -1,51 +1,189 @@
-import { parse, HTMLElement, type Node } from "node-html-parser";
+import { parse, HTMLElement, TextNode, type Node } from "node-html-parser";
 
-const DROP_TAGS = new Set(["script", "iframe", "object", "embed", "base", "frame", "frameset", "applet", "portal", "noscript"]);
-const URL_ATTRS = ["href", "src", "action", "formaction", "xlink:href", "poster", "background", "srcset", "data"];
+/**
+ * Bộ lọc HTML theo DANH SÁCH CHO PHÉP và TỰ TUẦN TỰ HÓA LẠI.
+ *
+ * Không trả lại chuỗi gốc: mọi phần tử được ghi lại từ cây đã phân tích, chỉ với thẻ/thuộc tính hợp lệ,
+ * giá trị luôn được bọc ngoặc kép và thoát ký tự. Nhờ vậy trình duyệt thấy đúng thứ bộ lọc đã kiểm,
+ * tránh lỗi "parser differential" (cách bộ phân tích và trình duyệt hiểu HTML khác nhau).
+ * Nội dung tệp là đầu vào không tin cậy (NFR-06). Chạy được cả Node lẫn trình duyệt.
+ */
 
-function badUrl(v: string): boolean {
-  const s = v.replace(/[\u0000- ]/g, "").toLowerCase();
-  return s.startsWith("javascript:") || s.startsWith("vbscript:") || (s.startsWith("data:") && !s.startsWith("data:image/") && !s.startsWith("data:font/"));
+/** Bỏ cả phần tử và toàn bộ nội dung bên trong. */
+const DROP_SUBTREE = new Set([
+  "script", "iframe", "object", "embed", "base", "frame", "frameset", "applet", "portal", "noscript", "template",
+  "math", "link", "foreignobject", "animate", "animatemotion", "animatetransform", "set", "use", "handler", "listener",
+  "xml", "xss", "param", "dialog", "canvas", "audio", "video", "track", "slot", "noembed", "noframes", "plaintext", "xmp",
+]);
+
+const HTML_TAGS = new Set([
+  "html", "head", "body", "title", "meta", "style",
+  "div", "span", "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "a", "img", "picture", "source",
+  "ul", "ol", "li", "dl", "dt", "dd", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup", "col",
+  "strong", "b", "em", "i", "u", "s", "strike", "del", "ins", "sub", "sup", "small", "big", "mark", "code", "pre", "kbd",
+  "samp", "var", "blockquote", "q", "cite", "abbr", "address", "figure", "figcaption", "section", "article", "header",
+  "footer", "nav", "main", "aside", "details", "summary", "time", "label", "input", "font", "center", "wbr", "ruby", "rt", "rp",
+]);
+
+const SVG_TAGS = new Set([
+  "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "tspan", "defs",
+  "lineargradient", "radialgradient", "stop", "title", "desc", "clippath", "mask", "pattern", "symbol", "marker",
+]);
+/** Tên đúng chữ hoa/thường của thẻ SVG khi ghi lại. */
+const SVG_CASE: Record<string, string> = { lineargradient: "linearGradient", radialgradient: "radialGradient", clippath: "clipPath" };
+
+const VOID = new Set(["br", "hr", "img", "meta", "col", "source", "input", "wbr"]);
+
+const GLOBAL_ATTRS = new Set(["id", "class", "style", "title", "lang", "dir", "align", "valign", "width", "height", "hidden", "role", "translate"]);
+const TAG_ATTRS: Record<string, string[]> = {
+  a: ["href", "name"],
+  img: ["src", "srcset", "alt", "loading", "border"],
+  source: ["srcset", "type", "media"],
+  ol: ["start", "type", "reversed"],
+  ul: ["type"],
+  li: ["value", "type"],
+  td: ["colspan", "rowspan", "bgcolor", "nowrap", "headers", "scope"],
+  th: ["colspan", "rowspan", "bgcolor", "nowrap", "headers", "scope"],
+  table: ["border", "cellpadding", "cellspacing", "bgcolor", "summary"],
+  tr: ["bgcolor"],
+  col: ["span"],
+  colgroup: ["span"],
+  font: ["color", "face", "size"],
+  time: ["datetime"],
+  details: ["open"],
+  meta: ["charset", "name", "content"],
+  input: ["type", "checked", "disabled"],
+  html: ["xmlns"],
+  q: ["cite"],
+  blockquote: ["cite"],
+  del: ["datetime"],
+  ins: ["datetime"],
+  body: ["bgcolor"],
+};
+const SVG_ATTRS = new Set([
+  "viewbox", "xmlns", "d", "fill", "stroke", "stroke-width", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
+  "points", "transform", "opacity", "fill-opacity", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-dasharray",
+  "font-size", "font-family", "font-weight", "text-anchor", "dominant-baseline", "offset", "stop-color", "stop-opacity",
+  "gradientunits", "gradienttransform", "preserveaspectratio", "fill-rule", "clip-rule", "clip-path", "mask", "dx", "dy",
+  "patternunits", "markerwidth", "markerheight", "refx", "refy", "orient", "marker-end", "marker-start", "version",
+]);
+const SVG_ATTR_CASE: Record<string, string> = {
+  viewbox: "viewBox", gradientunits: "gradientUnits", gradienttransform: "gradientTransform", preserveaspectratio: "preserveAspectRatio",
+  patternunits: "patternUnits", markerwidth: "markerWidth", markerheight: "markerHeight", refx: "refX", refy: "refY",
+};
+const URL_ATTRS = new Set(["href", "src", "cite"]);
+
+function esc(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function escAttr(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function decode(s: string): string {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);?/gi, (m, e: string) => {
+    const k = e.toLowerCase();
+    if (k[0] === "#") {
+      const cp = k[1] === "x" ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
+      return Number.isFinite(cp) && cp > 0 && cp < 0x110000 ? String.fromCodePoint(cp) : "";
+    }
+    return ({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " } as Record<string, string>)[k] ?? m;
+  });
 }
 
-function walk(node: Node) {
-  if (!(node instanceof HTMLElement)) return;
-  for (const child of [...node.childNodes]) {
-    if (child instanceof HTMLElement) {
-      const tag = (child.rawTagName || "").toLowerCase();
-      if (DROP_TAGS.has(tag)) {
-        child.remove();
-        continue;
-      }
-      if (tag === "meta" && /refresh/i.test(child.getAttribute("http-equiv") ?? "")) {
-        child.remove();
-        continue;
-      }
-      for (const name of Object.keys(child.attributes)) {
-        const lname = name.toLowerCase();
-        const val = child.getAttribute(name) ?? "";
-        if (lname.startsWith("on")) child.removeAttribute(name);
-        else if (URL_ATTRS.includes(lname) && badUrl(val)) child.removeAttribute(name);
-        else if (lname === "style" && /expression\s*\(|javascript:|url\s*\(\s*['"]?\s*javascript:/i.test(val)) child.removeAttribute(name);
-      }
-      walk(child);
-    }
+/** URL an toàn: không javascript:/vbscript:/data: ngoài ảnh/phông (đã giải mã thực thể và bỏ ký tự điều khiển). */
+export function safeUrl(v: string): boolean {
+  const s = decode(v).replace(/[\u0000- \u007f-\u009f]/g, "").toLowerCase();
+  const m = /^([a-z][a-z0-9+.-]*):/.exec(s);
+  if (!m) return true; // tương đối, #neo
+  const scheme = m[1];
+  if (scheme === "http" || scheme === "https" || scheme === "mailto" || scheme === "tel" || scheme === "blob") return true;
+  if (scheme === "data") return /^data:(image\/(png|jpe?g|gif|webp|bmp|avif)|font\/)/.test(s);
+  return false;
+}
+
+/** Làm sạch CSS: bỏ @import, expression(), behavior, -moz-binding, url() không phải data:. */
+export function sanitizeCss(css: string): string {
+  return decode(css)
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/@import[^;]*;?/gi, "")
+    .replace(/@charset[^;]*;?/gi, "")
+    .replace(/expression\s*\(/gi, "(")
+    .replace(/(behavior|-moz-binding)\s*:[^;}]*/gi, "")
+    .replace(/url\s*\(\s*(['"]?)([^'")]*)\1\s*\)/gi, (_m, _q: string, u: string) => (/^data:(image|font)\//i.test(u.trim()) ? `url("${u.trim().replace(/"/g, "")}")` : "none"))
+    .replace(/javascript\s*:/gi, "")
+    .replace(/<\/?style/gi, "");
+}
+
+function serializeChildren(node: HTMLElement, ctx: { svg: boolean }): string {
+  let out = "";
+  for (const child of node.childNodes) out += serializeNode(child, ctx);
+  return out;
+}
+
+function serializeNode(node: Node, ctx: { svg: boolean }): string {
+  if (node instanceof TextNode) return esc(decode(node.rawText));
+  if (!(node instanceof HTMLElement)) return "";
+  const tag = (node.rawTagName || "").toLowerCase();
+  if (!tag) return serializeChildren(node, ctx);
+  if (DROP_SUBTREE.has(tag)) return "";
+  if (tag === "meta" && node.getAttribute("http-equiv") !== undefined) return "";
+
+  const inSvg = ctx.svg || tag === "svg";
+  if (tag === "style") {
+    // <style> trong SVG/MathML được trình duyệt phân tích như markup → bỏ hẳn.
+    if (ctx.svg) return "";
+    return `<style>${sanitizeCss(node.text)}</style>`;
   }
+  const allowed = inSvg ? SVG_TAGS.has(tag) : HTML_TAGS.has(tag);
+  if (!allowed) return serializeChildren(node, { svg: inSvg }); // thẻ lạ: giữ nội dung, bỏ thẻ
+  if (tag === "title" || tag === "textarea") return `<${tag}>${esc(node.text)}</${tag}>`;
+
+  let attrs = "";
+  const extra = TAG_ATTRS[tag] ?? [];
+  for (const [rawName, rawVal] of Object.entries(node.attributes)) {
+    const name = rawName.toLowerCase();
+    if (!/^[a-z][a-z0-9:_-]*$/.test(name)) continue;
+    const val = String(rawVal ?? "");
+    let ok = false;
+    if (name.startsWith("on")) ok = false;
+    else if (inSvg) ok = SVG_ATTRS.has(name) || GLOBAL_ATTRS.has(name) || name.startsWith("data-") || name.startsWith("aria-");
+    else ok = GLOBAL_ATTRS.has(name) || extra.includes(name) || name.startsWith("data-") || name.startsWith("aria-");
+    if (!ok) continue;
+    if (tag === "input" && name === "type" && val.toLowerCase() !== "checkbox") continue;
+    let v = val;
+    if (URL_ATTRS.has(name) && !safeUrl(v)) continue;
+    if (name === "srcset") {
+      const parts = v.split(",").map((p) => p.trim()).filter((p) => safeUrl(p.split(/\s+/)[0] ?? ""));
+      if (!parts.length) continue;
+      v = parts.join(", ");
+    }
+    if (name === "style") v = sanitizeCss(v);
+    if (["fill", "stroke", "mask", "clip-path", "marker-end", "marker-start"].includes(name) && /url\s*\(/i.test(v) && !/^url\(\s*['"]?#/i.test(v)) continue;
+    const outName = inSvg ? SVG_ATTR_CASE[name] ?? name : name;
+    attrs += ` ${outName}="${escAttr(v)}"`;
+  }
+  if (tag === "input") attrs += " disabled";
+  const outTag = inSvg ? SVG_CASE[tag] ?? tag : tag;
+  if (VOID.has(tag) && !inSvg) return `<${outTag}${attrs}>`;
+  return `<${outTag}${attrs}>${serializeChildren(node, { svg: inSvg })}</${outTag}>`;
 }
 
 /**
- * Làm sạch HTML cho preview/xuất: bỏ script, handler on*, javascript:, iframe/object/embed, base, meta refresh.
- * Nội dung tệp là đầu vào không tin cậy (NFR-06). Chạy được cả Node lẫn trình duyệt.
+ * Làm sạch HTML cho preview/xuất: chỉ giữ thẻ/thuộc tính an toàn; bỏ script, handler on*, javascript:,
+ * iframe/object/embed, base, meta http-equiv, link, @import, SVG hoạt ảnh, MathML.
  */
 export function sanitizeHtml(html: string): string {
-  const root = parse(html, { comment: false, blockTextElements: { script: true, noscript: true, style: true, pre: true, textarea: true } });
-  walk(root);
-  return root.toString();
+  // Bỏ khai báo doctype (và BOM) trước khi phân tích: node-html-parser coi nó là văn bản, nếu giữ lại sẽ
+  // thành chữ "&lt;!doctype&gt;" đứng trước <html>, đẩy <head> (và thẻ CSP) ra ngoài phần head.
+  const doctype = /^\uFEFF?\s*<!doctype html/i.test(html) ? "<!doctype html>" : "";
+  const body = html.replace(/^\uFEFF?\s*<!doctype[^>]*>/i, "");
+  const root = parse(body, { comment: false, lowerCaseTagName: false, blockTextElements: { script: true, noscript: true, style: true, textarea: true, xmp: true, plaintext: true, noembed: true, noframes: true } });
+  return doctype + serializeChildren(root, { svg: false });
 }
 
 /** Tài nguyên ngoài/tương đối mà preview sẽ chặn (HTML-02). */
 export function findExternalRefs(html: string): string[] {
-  const root = parse(html, { comment: false, blockTextElements: { script: true, style: true, pre: true } });
+  const root = parse(html, { comment: false, blockTextElements: { script: true, style: true } });
   const out = new Set<string>();
   for (const el of root.querySelectorAll("[src],[href],[srcset],[poster]")) {
     const tag = (el.rawTagName || "").toLowerCase();
@@ -70,6 +208,9 @@ export function findExternalRefs(html: string): string[] {
 
 export const PREVIEW_CSP = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:; media-src data: blob:";
 
+/** Thẻ mở <head> thật (không khớp nhầm <header>). */
+export const HEAD_OPEN = /<head(\s[^>]*)?>/i;
+
 /** Tạo srcdoc cô lập cho iframe sandbox="" (không script, không mạng). */
 export function previewDocument(html: string, opts: { baseCss?: string; isFragment?: boolean } = {}): string {
   const clean = sanitizeHtml(html);
@@ -77,7 +218,7 @@ export function previewDocument(html: string, opts: { baseCss?: string; isFragme
   const css = opts.baseCss ? `<style>${opts.baseCss}</style>` : "";
   const isFull = !opts.isFragment && /<html[\s>]/i.test(clean);
   if (isFull) {
-    if (/<head[^>]*>/i.test(clean)) return clean.replace(/<head([^>]*)>/i, `<head$1>${csp}${css}`);
+    if (HEAD_OPEN.test(clean)) return clean.replace(HEAD_OPEN, (m) => `${m}${csp}${css}`);
     return clean.replace(/<html([^>]*)>/i, `<html$1><head>${csp}${css}</head>`);
   }
   return `<!doctype html><html lang="vi"><head><meta charset="utf-8">${csp}${css}</head><body>${clean}</body></html>`;
@@ -85,6 +226,6 @@ export function previewDocument(html: string, opts: { baseCss?: string; isFragme
 
 /** Lấy phần body (hoặc toàn bộ nếu là fragment). */
 export function bodyOf(html: string): string {
-  const m = /<body[^>]*>([\s\S]*)<\/body>/i.exec(html);
-  return m ? m[1] : html.replace(/<!doctype[^>]*>/i, "").replace(/<\/?(html|head)[^>]*>/gi, "").replace(/<(title|meta|link)[^>]*>(?:[^<]*<\/title>)?/gi, "");
+  const m = /<body(?:\s[^>]*)?>([\s\S]*)<\/body>/i.exec(html);
+  return m ? m[1] : html.replace(/<!doctype[^>]*>/i, "").replace(/<\/?(html|head)(\s[^>]*)?>/gi, "").replace(/<(title|meta|link)(\s[^>]*)?>(?:[^<]*<\/title>)?/gi, "");
 }

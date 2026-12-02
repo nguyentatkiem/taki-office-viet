@@ -121,7 +121,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
   const [zoom, setZoom] = useState(1);
   const [tab, setTab] = useState<RibbonTab>("home");
   const [outlineOpen, setOutlineOpen] = useState(true);
-  const [warnings, setWarnings] = useState(initialWarnings);
+  const [warnings] = useState(initialWarnings);
   const [bannerOpen, setBannerOpen] = useState(initialWarnings.length > 0);
   const [find, setFind] = useState<{ open: boolean; replace: boolean }>({ open: false, replace: false });
   const [findState, setFindState] = useState<{ query: string; matches: Match[]; current: number }>({ query: "", matches: [], current: -1 });
@@ -270,8 +270,18 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
   const onReplace = useCallback(
     (q: string, r: string) => {
       if (!editor || readOnly) return;
-      const m = findState.matches[findState.current];
-      if (!m || q !== findState.query) return onFind(q, 1);
+      if (q !== findState.query || findState.current < 0) return onFind(q, 1);
+      // Tính lại kết quả trên tài liệu hiện tại: vị trí cũ có thể đã lệch sau khi người dùng sửa.
+      const live = findInDoc(editor.state.doc, q);
+      const mapped = findKey.getState(editor.state)?.matches[findState.current];
+      const m = mapped ? live.find((x) => x.from === mapped.from && x.to === mapped.to) : undefined;
+      if (!m) {
+        // Chỗ đang chọn không còn khớp: chỉ chuyển tới kết quả gần nhất, không thay nhầm.
+        const from = editor.state.selection.from;
+        const idx = live.findIndex((x) => x.from >= from);
+        applyFind(q, live, live.length ? (idx < 0 ? 0 : idx) : -1);
+        return;
+      }
       editor.view.dispatch(editor.state.tr.insertText(r, m.from, m.to));
       const matches = findInDoc(editor.state.doc, q);
       const idx = matches.findIndex((x) => x.from >= m.from + r.length);
@@ -308,9 +318,9 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
   const zoomBy = useCallback((dir: 1 | -1 | 0) => {
     setZoom((z) => {
       if (dir === 0) return 1;
-      const i = ZOOMS.findIndex((x) => x >= z - 0.001);
-      const next = ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, (i < 0 ? ZOOMS.length - 1 : i) + dir))];
-      return next;
+      // Mức kế tiếp lớn/nhỏ hơn hẳn mức hiện tại (kể cả sau "Vừa chiều rộng" như 1,13).
+      if (dir === 1) return ZOOMS.find((x) => x > z + 0.001) ?? ZOOMS[ZOOMS.length - 1];
+      return [...ZOOMS].reverse().find((x) => x < z - 0.001) ?? ZOOMS[0];
     });
   }, []);
   const fitWidth = useCallback(() => {

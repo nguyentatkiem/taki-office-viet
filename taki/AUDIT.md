@@ -7,10 +7,19 @@ Trạng thái theo quy ước đặc tả: **Có và đã kiểm thử** · **C�
 
 | Bộ kiểm thử | Lệnh | Kết quả (Linux x64) |
 | --- | --- | --- |
-| Unit test (9 tệp) | `npm test` | 85/85 đạt |
-| Typecheck | `npm run typecheck` | sạch |
+| Unit test (21 tệp) | `npm test` | 182/182 đạt |
+| Typecheck + lint (biến thừa) | `npm run typecheck && npm run lint` | sạch |
 | Smoke CLI + MCP stdio | `node taki/smoke.mjs` | 16/16 đạt |
-| E2E Electron thật | `xvfb-run -a npm run test:e2e` | 26/26 đạt, ảnh tại `tests/e2e/.tmp/screenshots` |
+| E2E Electron — luồng chung | `xvfb-run -a npm run test:e2e` | 26/26 đạt, ảnh tại `tests/e2e/.tmp/screenshots` |
+| E2E Electron — thao tác từng editor + đọc lại bằng LibreOffice | `xvfb-run -a node tests/e2e/editors.mjs` | 37/37 đạt (Word/Excel/PowerPoint lưu rồi mở bằng LibreOffice; PDF xoay trang kiểm bằng pdf-lib; theme tối; cửa sổ 800×600; không lỗi JS) |
+| Hiệu năng (1 lần đo, container 4 lõi) | `xvfb-run -a node tests/e2e/perf.mjs` | Home 0,08 s · XLSX 10.000×20 1,75 s · PDF 100 trang 0,23 s · DOCX 30 trang 0,44 s · gõ p95 33 ms. Chưa đo đủ 20 lần trên máy chuẩn theo NFR-02 |
+
+## Vòng rà soát và sửa lỗi (02/12/2026)
+
+Ba agent rà mã độc lập (shell/bảo mật; Word/Excel; PowerPoint/PDF/HTML/Markdown) tái hiện được 43 lỗi; tất cả đã sửa kèm test hồi quy. Các nhóm chính:
+- **Dữ liệu:** công thức tham chiếu sheet khác/vùng bị dời sai khi chèn-xóa hàng; sắp xếp làm công thức trỏ nhầm hàng; mất hyperlink/rich text ở ô không sửa; ô gộp không dời; tên định nghĩa bị ghi đè `#NAME?`; ký tự điều khiển làm DOCX/PPTX không mở được; mất đoạn trống; mất ghi chú khi nhân bản slide; mất đối tượng trùng id; thuộc tính `b="0"` bị bỏ; liên kết nội bộ PDF hỏng khi sắp xếp/trích trang; thao tác PDF nhanh liên tiếp làm mất chú thích; “Định dạng” HTML xóa ký tự `<`.
+- **Lưu và phục hồi:** bản nháp “hồi sinh” sau khi lưu/bỏ; khôi phục ghi đè tệp đã đổi bên ngoài mà không hỏi; tự động lưu nháp từng xóa lịch sử hoàn tác (Excel) và đẩy người dùng ra khỏi chế độ sửa chữ (PowerPoint); mở nhiều tệp làm mất mục Gần đây; trạng thái xung đột không hiển thị; Cmd+Q trên macOS bỏ qua hỏi lưu.
+- **Bảo mật:** cửa sổ in tải tài nguyên mạng từ HTML không tin cậy và chặn mạng nhầm trên phiên chính; nhiều cách vượt qua bộ lọc HTML; doctype bị biến thành chữ làm CSP xem trước mất hiệu lực (phát hiện bởi E2E); zip bomb khai báo sai kích thước; trích dẫn tham số khi đăng ký Claude/Codex trên Windows; chèn công thức CSV; tên tệp dành riêng của Windows.
 
 ## Shell và thao tác chung
 

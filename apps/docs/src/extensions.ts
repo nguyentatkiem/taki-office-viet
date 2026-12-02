@@ -250,22 +250,30 @@ export function findInDoc(doc: PMNode, query: string): Match[] {
   doc.descendants((node, pos) => {
     if (!node.isTextblock) return true;
     // Ghép text của khối với bảng ánh xạ ký tự → vị trí PM.
+    // Gom theo cụm ký tự (ký tự gốc + dấu tổ hợp U+0300–U+036F) để văn bản NFD
+    // (Unikey "Unicode tổ hợp") khớp như NFC. Mỗi ký tự đã gập ánh xạ về [đầu, cuối) của cụm.
     let folded = "";
-    const map: number[] = [];
+    const starts: number[] = [];
+    const ends: number[] = [];
     node.forEach((child, offset) => {
       if (!child.isText) return;
       const text = child.text ?? "";
-      for (let i = 0; i < text.length; i++) {
-        const f = foldChar(text[i]);
+      let i = 0;
+      while (i < text.length) {
+        let j = i + 1;
+        while (j < text.length && /[\u0300-\u036f]/.test(text[j])) j++;
+        const f = foldChar(text.slice(i, j));
         for (let k = 0; k < f.length; k++) {
           folded += f[k];
-          map.push(pos + 1 + offset + i);
+          starts.push(pos + 1 + offset + i);
+          ends.push(pos + 1 + offset + j);
         }
+        i = j;
       }
     });
     let i = folded.indexOf(needle);
     while (i >= 0 && needle.length) {
-      out.push({ from: map[i], to: map[i + needle.length - 1] + 1 });
+      out.push({ from: starts[i], to: ends[i + needle.length - 1] });
       i = folded.indexOf(needle, i + needle.length);
     }
     return false;

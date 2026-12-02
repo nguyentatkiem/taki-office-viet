@@ -169,7 +169,8 @@ export class FileService {
     }
 
     return withFileLock(target, async () => {
-      if (mode === "save" && !req.force) {
+      const ontoSource = mode === "save" || (!!d.ref.path && samePath(d.ref.path, target));
+      if (ontoSource && !req.force) {
         const ext = await this.checkExternal(d.ref.id);
         if (ext.changed) throw new TakiError("FILE_CHANGED", ext.deleted ? "deleted" : "modified");
       }

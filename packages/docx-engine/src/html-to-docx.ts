@@ -78,6 +78,8 @@ interface Ctx {
 }
 
 let instanceCounter = 0;
+/** Giá trị bắt đầu khác 1 của <ol start>, mỗi giá trị một cấu hình đánh số. */
+const usedStarts = new Set<number>();
 
 const BLOCK_TAGS = new Set([
   "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table", "blockquote", "pre", "hr", "div", "section", "article", "header", "footer", "main", "figure", "figcaption", "body", "html", "thead", "tbody", "tfoot", "tr",
@@ -198,9 +200,15 @@ function styleFromElement(el: HTMLElement, base: RunStyle): RunStyle {
   return s;
 }
 
+/** Ký tự điều khiển không hợp lệ trong XML 1.0 (Tab/LF/CR được giữ). */
+const XML_INVALID = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g;
+export function stripXmlInvalid(t: string): string {
+  return t.replace(XML_INVALID, "");
+}
+
 function textRun(text: string, s: RunStyle, extra: { break?: number } = {}): TextRun {
   return new TextRun({
-    text,
+    text: stripXmlInvalid(text),
     bold: s.bold,
     italics: s.italics,
     underline: s.underline ? {} : undefined,
@@ -262,7 +270,13 @@ function inlines(nodes: Node[], s: RunStyle, ctx: Ctx, pre = false): ParagraphCh
         const lines = t.split(/\r?\n/);
         lines.forEach((line, i) => out.push(textRun(line, s, i > 0 ? { break: 1 } : {})));
       } else {
-        out.push(textRun(t, s));
+        // \v (ngắt dòng mềm của Word) → xuống dòng; \f → ngắt trang.
+        const parts = t.split(/([\x0B\x0C])/);
+        for (const part of parts) {
+          if (part === "\x0B") out.push(textRun("", s, { break: 1 }));
+          else if (part === "\x0C") out.push(new PageBreak());
+          else if (stripXmlInvalid(part)) out.push(textRun(part, s));
+        }
       }
       continue;
     }
@@ -283,7 +297,7 @@ function inlines(nodes: Node[], s: RunStyle, ctx: Ctx, pre = false): ParagraphCh
     const ns = styleFromElement(n, s);
     const kids = inlines(n.childNodes, ns, ctx, pre);
     if (ns.link && ns.link !== s.link) {
-      const runs = kids.filter((k): k is TextRun => k instanceof TextRun);
+      const runs = kids.filter((k) => k instanceof TextRun || k instanceof ImageRun || k instanceof PageBreak);
       if (runs.length) out.push(new ExternalHyperlink({ link: ns.link, children: runs }));
     } else {
       out.push(...kids);
@@ -338,8 +352,8 @@ function paragraphFrom(el: HTMLElement, children: ParagraphChild[], ctx: Ctx, ex
   });
 }
 
-function hasBlockChild(el: HTMLElement): boolean {
-  return el.childNodes.some((c) => isElement(c) && BLOCK_TAGS.has(tagOf(c)));
+function hasBlockDescendant(el: HTMLElement): boolean {
+  return el.childNodes.some((c) => isElement(c) && (BLOCK_TAGS.has(tagOf(c)) || hasBlockDescendant(c)));
 }
 
 /** Chuyển danh sách node thành các khối Paragraph/Table. */
@@ -355,6 +369,12 @@ function blocks(nodes: Node[], ctx: Ctx, base: RunStyle = {}): (Paragraph | Tabl
     pendingInline = [];
   };
   for (const n of nodes) {
+    if (isElement(n) && !BLOCK_TAGS.has(tagOf(n)) && hasBlockDescendant(n)) {
+      // Phần tử nội dòng (span/a/strong…) bọc khối: xử lý như khối để không mất nội dung.
+      flush();
+      out.push(...blocks(n.childNodes, ctx, styleFromElement(n, base)));
+      continue;
+    }
     if (!isElement(n) || !BLOCK_TAGS.has(tagOf(n))) {
       pendingInline.push(n);
       continue;
@@ -377,7 +397,7 @@ function blocks(nodes: Node[], ctx: Ctx, base: RunStyle = {}): (Paragraph | Tabl
       case "h5":
       case "h6":
       case "figcaption": {
-        if (hasBlockChild(el)) {
+        if (hasBlockDescendant(el)) {
           out.push(...blocks(el.childNodes, ctx, s));
           break;
         }
@@ -401,7 +421,13 @@ function blocks(nodes: Node[], ctx: Ctx, base: RunStyle = {}): (Paragraph | Tabl
         break;
       case "ul":
       case "ol": {
-        const ref = tag === "ol" ? "tk-number" : "tk-bullet";
+        const startAttr = Number(el.getAttribute("start") ?? "1");
+        const start = Number.isInteger(startAttr) && startAttr > 0 && startAttr < 32768 ? startAttr : 1;
+        let ref = tag === "ol" ? "tk-number" : "tk-bullet";
+        if (tag === "ol" && start !== 1) {
+          ref = `tk-number-s${start}`;
+          usedStarts.add(start);
+        }
         const instance = tag === "ol" ? ++instanceCounter : 0;
         const level = ctx.listRef === null ? 0 : ctx.listDepth + 1;
         for (const li of el.childNodes) {
@@ -433,7 +459,7 @@ function blocks(nodes: Node[], ctx: Ctx, base: RunStyle = {}): (Paragraph | Tabl
         break;
       default:
         // div, section, figure, body…
-        if (hasBlockChild(el)) out.push(...blocks(el.childNodes, ctx, s));
+        if (hasBlockDescendant(el)) out.push(...blocks(el.childNodes, ctx, s));
         else {
           const kids = inlines(el.childNodes, s, ctx);
           if (kids.length) out.push(paragraphFrom(el, kids, ctx));
@@ -446,7 +472,7 @@ function blocks(nodes: Node[], ctx: Ctx, base: RunStyle = {}): (Paragraph | Tabl
 
 function listItem(li: HTMLElement, ctx: Ctx, s: RunStyle): (Paragraph | Table)[] {
   const out: (Paragraph | Table)[] = [];
-  const numbering = { reference: ctx.listRef!, level: ctx.listDepth, instance: ctx.listRef === "tk-number" ? ctx.listInstance : undefined };
+  const numbering = { reference: ctx.listRef!, level: ctx.listDepth, instance: ctx.listRef?.startsWith("tk-number") ? ctx.listInstance : undefined };
   let first = true;
   let inlineBuf: Node[] = [];
   const isTask = li.getAttribute("data-type") === "taskItem" || li.getAttribute("data-checked") !== undefined;
@@ -474,7 +500,7 @@ function listItem(li: HTMLElement, ctx: Ctx, s: RunStyle): (Paragraph | Table)[]
       flushInline();
       const el = c as HTMLElement;
       if (tag === "label") continue; // checkbox của task list
-      if (hasBlockChild(el)) {
+      if (hasBlockDescendant(el)) {
         // div bao (task item của Tiptap)
         for (const cc of el.childNodes) {
           const t2 = tagOf(cc);
@@ -520,8 +546,8 @@ function tableFrom(el: HTMLElement, ctx: Ctx, s: RunStyle): Table | null {
         children: cells.map((td) => {
           const header = tagOf(td) === "th";
           const cs = styleFromElement(td, s);
-          let kids = hasBlockChild(td) ? blocks(td.childNodes, { ...ctx, listRef: null, listDepth: 0, blockquote: 0 }, cs) : [];
-          if (!hasBlockChild(td)) {
+          let kids = hasBlockDescendant(td) ? blocks(td.childNodes, { ...ctx, listRef: null, listDepth: 0, blockquote: 0 }, cs) : [];
+          if (!hasBlockDescendant(td)) {
             const inl = inlines(td.childNodes, cs, ctx);
             kids = [new Paragraph({ children: inl, alignment: alignmentOf(td) })];
           }
@@ -541,7 +567,7 @@ function tableFrom(el: HTMLElement, ctx: Ctx, s: RunStyle): Table | null {
   return new Table({ rows: trs, width: { size: 100, type: WidthType.PERCENTAGE }, borders });
 }
 
-function levels(kind: "bullet" | "number") {
+function levels(kind: "bullet" | "number", start = 1) {
   const bullets = ["•", "◦", "▪", "•", "◦", "▪", "•", "◦", "▪"];
   const formats = [LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN, LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN, LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN];
   return Array.from({ length: 9 }, (_, level) => ({
@@ -549,6 +575,7 @@ function levels(kind: "bullet" | "number") {
     format: kind === "bullet" ? LevelFormat.BULLET : formats[level],
     text: kind === "bullet" ? bullets[level] : `%${level + 1}.`,
     alignment: AlignmentType.LEFT,
+    start: level === 0 ? start : 1,
     style: { paragraph: { indent: { left: 720 * (level + 1), hanging: 360 } } },
   }));
 }
@@ -562,6 +589,7 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
   const pageWidth = opts.landscape ? size.height : size.width;
   const contentWidthPx = Math.max(100, Math.round((pageWidth - margins.left - margins.right) / 15));
   instanceCounter = 0;
+  usedStarts.clear();
   const ctx: Ctx = { listDepth: 0, listRef: null, listInstance: 0, blockquote: 0, contentWidthPx };
   let children = blocks(body.childNodes, ctx);
   if (!children.length || !(children[children.length - 1] instanceof Paragraph)) children = [...children, new Paragraph({ children: [] })];
@@ -593,6 +621,7 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
       config: [
         { reference: "tk-bullet", levels: levels("bullet") },
         { reference: "tk-number", levels: levels("number") },
+        ...[...usedStarts].map((n) => ({ reference: `tk-number-s${n}`, levels: levels("number", n) })),
       ],
     },
     sections: [

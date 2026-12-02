@@ -1,7 +1,7 @@
 import type JSZip from "jszip";
 import { openZipSafely } from "@taki/zip-gate";
 import { type Deck, type Para, type PptxWarning, type Run, type Shape, type ShapeKind, type Slide } from "./model";
-import { IMAGE_MIME, readRels, readXml, REL_IMAGE, REL_LAYOUT, REL_MASTER, REL_NOTES, REL_SLIDE, REL_THEME, toBase64, type Rel } from "./opc";
+import { IMAGE_MIME, readRels, readXml, REL_LAYOUT, REL_MASTER, REL_NOTES, REL_SLIDE, REL_THEME, toBase64, type Rel } from "./opc";
 import { attr, child, childrenNamed, els, find, findAll, path, textOf, type XDoc, type XEl } from "./xml";
 
 export interface Theme {
@@ -239,11 +239,14 @@ function readRunProps(rPr: XEl | undefined, run: Run, theme: Theme) {
   const i = attr(rPr, "i");
   const u = attr(rPr, "u");
   const sz = attr(rPr, "sz");
+  // Ghi nhận cả giá trị "tắt" tường minh để không kế thừa đậm/nghiêng/gạch chân từ master sau khi sửa.
   if (b === "1" || b === "true") run.b = true;
+  else if (b === "0" || b === "false") run.b = false;
   if (i === "1" || i === "true") run.i = true;
-  if (u && u !== "none") run.u = true;
+  else if (i === "0" || i === "false") run.i = false;
+  if (u) run.u = u !== "none";
   const strike = attr(rPr, "strike");
-  if (strike && strike !== "noStrike") run.strike = true;
+  if (strike) run.strike = strike !== "noStrike";
   const hl = readColor(child(rPr, "a:highlight"), theme);
   if (hl) run.highlight = hl;
   if (sz) run.sz = Number(sz) / 100;
@@ -276,7 +279,7 @@ function styleColor(sp: XEl, ref: string, theme: Theme): string | undefined {
 }
 
 export function snapshotOf(s: Shape): string {
-  return JSON.stringify({ x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, fill: s.fill, line: s.line, anchor: s.anchor ?? null, paragraphs: s.paragraphs ?? null, image: s.image?.dataUri.length ?? null });
+  return JSON.stringify({ name: s.name ?? "", x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, fill: s.fill, line: s.line, anchor: s.anchor ?? null, paragraphs: s.paragraphs ?? null, image: s.image?.dataUri.length ?? null });
 }
 
 interface Ctx {
@@ -316,11 +319,16 @@ function nvOf(node: XEl): { nv: XEl | undefined; target: XEl } | null {
 }
 
 /** Định danh ổn định của shape trong một slide (dùng chung cho load và save). */
-export function shapeIdOf(node: XEl, seq: { n: number }): string | null {
+export function shapeIdOf(node: XEl, seq: { n: number; seen?: Map<string, number> }): string | null {
   const r = nvOf(node);
   if (!r) return null;
   const spId = Number(attr(child(r.nv, "p:cNvPr"), "id") ?? 0) || undefined;
-  return spId ? `sp${spId}` : `anon${seq.n++}`;
+  if (!spId) return `anon${seq.n++}`;
+  // id trùng trong cùng slide (tệp từ công cụ khác): phân biệt theo thứ tự xuất hiện — load và save đi cùng thứ tự.
+  seq.seen ??= new Map();
+  const k = seq.seen.get(`sp${spId}`) ?? 0;
+  seq.seen.set(`sp${spId}`, k + 1);
+  return k ? `sp${spId}~${k}` : `sp${spId}`;
 }
 
 /** Map id → node của spTree. */

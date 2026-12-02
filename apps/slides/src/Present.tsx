@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Deck } from "@taki/pptx-engine";
 import { Icon } from "@taki/ui";
 import { px, SlideView } from "./render";
 
 /** Trình chiếu toàn màn hình (UI-11). Slide ẩn được bỏ qua. */
 export function Present({ deck, startIndex, onExit }: { deck: Deck; startIndex: number; onExit: (lastIndex: number) => void }) {
-  const visible = deck.slides.map((s, i) => ({ s, i })).filter((x) => !x.s.hidden);
+  const visible = useMemo(() => deck.slides.map((s, i) => ({ s, i })).filter((x) => !x.s.hidden), [deck.slides]);
   const startPos = Math.max(0, visible.findIndex((x) => x.i >= startIndex));
   const [pos, setPos] = useState(startPos);
   const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight });
@@ -15,12 +15,16 @@ export function Present({ deck, startIndex, onExit }: { deck: Deck; startIndex: 
   const hideTimer = useRef<ReturnType<typeof setTimeout>>();
   const exitedRef = useRef(false);
 
+  // Giá trị mới nhất qua ref để `exit` ổn định — effect toàn màn hình chỉ chạy một lần khi mở.
+  const latest = useRef({ pos, visible, onExit, startIndex });
+  latest.current = { pos, visible, onExit, startIndex };
   const exit = useCallback(() => {
     if (exitedRef.current) return;
     exitedRef.current = true;
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-    onExit(visible[pos]?.i ?? startIndex);
-  }, [onExit, pos, startIndex, visible]);
+    const l = latest.current;
+    l.onExit(l.visible[l.pos]?.i ?? l.startIndex);
+  }, []);
 
   const go = useCallback((d: number) => setPos((p) => Math.min(visible.length - 1, Math.max(0, p + d))), [visible.length]);
 

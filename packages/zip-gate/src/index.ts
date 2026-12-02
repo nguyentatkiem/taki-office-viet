@@ -50,6 +50,41 @@ export async function openZipSafely(bytes: Uint8Array): Promise<JSZip> {
 }
 
 /**
+ * Giải nén thử từng mục với bộ đếm byte thật (không tin kích thước khai báo trong header).
+ * Dừng ngay khi vượt giới hạn — chống zip bomb khai báo sai kích thước.
+ */
+export async function verifyZipInflation(zip: JSZip, limit = ZIP_LIMITS.maxTotalUncompressed): Promise<void> {
+  let total = 0;
+  for (const f of Object.values(zip.files)) {
+    if (f.dir) continue;
+    await new Promise<void>((resolve, reject) => {
+      let done = false;
+      const stream = (f as unknown as { internalStream(t: string): { on(ev: string, cb: (x?: unknown) => void): unknown; resume(): void; pause(): void } }).internalStream("uint8array");
+      stream.on("data", (chunk) => {
+        if (done) return;
+        total += (chunk as Uint8Array).byteLength;
+        if (total > limit) {
+          done = true;
+          stream.pause();
+          reject(new TakiError("INVALID_FILE", "zipTooLarge"));
+        }
+      });
+      stream.on("error", (e) => {
+        if (done) return;
+        done = true;
+        reject(new TakiError("INVALID_FILE", "zipCorrupt", { cause: e }));
+      });
+      stream.on("end", () => {
+        if (done) return;
+        done = true;
+        resolve();
+      });
+      stream.resume();
+    });
+  }
+}
+
+/**
  * Phân loại bằng extension kết hợp header và cấu trúc (§2).
  * ZIP đổi tên thành DOCX → INVALID_FILE có hướng xử lý.
  */
@@ -74,6 +109,7 @@ export async function sniff(bytes: Uint8Array, fileName: string): Promise<SniffR
     let zip: JSZip;
     try {
       zip = await openZipSafely(bytes);
+      await verifyZipInflation(zip);
     } catch {
       return { format: byExt, status: "unsupported", reasonKey: "sniff.corrupt", warnings };
     }

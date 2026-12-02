@@ -1,5 +1,5 @@
-import { renameSheetInFormula, shiftFormula } from "./formula";
-import { key, parseKey, type CellModel, type Range, type SheetModel, type WorkbookModel } from "./model";
+import { offsetFormula, renameSheetInFormula, shiftFormula, shiftSpan } from "./formula";
+import { key, parseKey, parseRangeA1, rangeA1, type CellModel, type Range, type SheetModel, type WorkbookModel } from "./model";
 
 /** So sánh kiểu Excel: số < chuỗi < logic; ô trống luôn cuối. Chuỗi so theo vi. */
 const collator = new Intl.Collator("vi", { sensitivity: "base", numeric: true });
@@ -22,11 +22,11 @@ export function compareValues(a: CellModel | undefined, b: CellModel | undefined
  */
 export function sortRange(sheet: SheetModel, range: Range, byCol: number, dir: "asc" | "desc", hasHeader: boolean): void {
   const r1 = range.r1 + (hasHeader ? 1 : 0);
-  const rows: { cells: (CellModel | undefined)[]; keyCell: CellModel | undefined }[] = [];
+  const rows: { cells: (CellModel | undefined)[]; keyCell: CellModel | undefined; from: number }[] = [];
   for (let r = r1; r <= range.r2; r++) {
     const cells: (CellModel | undefined)[] = [];
     for (let c = range.c1; c <= range.c2; c++) cells.push(sheet.cells.get(key(r, c)));
-    rows.push({ cells, keyCell: sheet.cells.get(key(r, byCol)) });
+    rows.push({ cells, keyCell: sheet.cells.get(key(r, byCol)), from: r });
   }
   const sorted = rows
     .map((x, i) => ({ x, i }))
@@ -39,9 +39,11 @@ export function sortRange(sheet: SheetModel, range: Range, byCol: number, dir: "
     })
     .map((p) => p.x);
   sorted.forEach((row, i) => {
+    const dr = r1 + i - row.from;
     row.cells.forEach((cell, j) => {
       const k = key(r1 + i, range.c1 + j);
-      if (cell) sheet.cells.set(k, { ...cell, styleChanged: true });
+      // Công thức đi theo hàng: tham chiếu tương đối dời theo số hàng đã di chuyển (như Excel).
+      if (cell) sheet.cells.set(k, { ...cell, f: cell.f && dr ? offsetFormula(cell.f, dr, 0) : cell.f, styleChanged: true });
       else sheet.cells.delete(k);
     });
   });
@@ -53,6 +55,8 @@ function shiftAllFormulas(model: WorkbookModel, target: SheetModel, kind: "rows"
       if (cell.f) cell.f = shiftFormula(cell.f, { formulaSheet: s.name, targetSheet: target.name, kind, at, delta });
     }
   }
+  // Tên định nghĩa luôn có tiền tố sheet → dời như tham chiếu tuyệt đối (ExcelJS cũng dời khi ghi).
+  if (model.names) for (const [n, ref] of Object.entries(model.names)) model.names[n] = shiftFormula(ref, { formulaSheet: "", targetSheet: target.name, kind, at, delta });
 }
 
 function moveCells(sheet: SheetModel, kind: "rows" | "cols", at: number, delta: number) {
@@ -82,6 +86,15 @@ function moveCells(sheet: SheetModel, kind: "rows" | "cols", at: number, delta: 
     sheet.colCount = Math.max(1, sheet.colCount + delta);
     sheet.colWidthsChanged = true;
   }
+  // Dời/co vùng gộp; vùng bị xóa hết hoặc chỉ còn một ô thì bỏ.
+  sheet.merges = sheet.merges.flatMap((m) => {
+    const r = parseRangeA1(m);
+    if (!r) return [];
+    const sp = kind === "rows" ? shiftSpan(r.r1, r.r2, at, delta) : shiftSpan(r.c1, r.c2, at, delta);
+    if (!sp) return [];
+    const nr = kind === "rows" ? { ...r, r1: sp[0], r2: sp[1] } : { ...r, c1: sp[0], c2: sp[1] };
+    return nr.r1 === nr.r2 && nr.c1 === nr.c2 ? [] : [rangeA1(nr)];
+  });
   sheet.ops.push({ kind, at, delta });
 }
 
@@ -105,6 +118,7 @@ export function deleteCols(model: WorkbookModel, sheet: SheetModel, at: number, 
 export function renameSheet(model: WorkbookModel, sheet: SheetModel, newName: string) {
   const old = sheet.name;
   for (const s of model.sheets) for (const cell of s.cells.values()) if (cell.f) cell.f = renameSheetInFormula(cell.f, old, newName);
+  if (model.names) for (const [n, ref] of Object.entries(model.names)) model.names[n] = renameSheetInFormula(ref, old, newName);
   sheet.name = newName;
 }
 
@@ -113,4 +127,9 @@ export function snapshotSheet(sheet: SheetModel): SheetModel {
   const cells = new Map<string, CellModel>();
   for (const [k, v] of sheet.cells) cells.set(k, { ...v, style: v.style ? { ...v.style } : undefined });
   return { ...sheet, cells, colWidths: { ...sheet.colWidths }, rowHeights: { ...sheet.rowHeights }, frozen: { ...sheet.frozen }, merges: [...sheet.merges], ops: [...sheet.ops] };
+}
+
+/** Bản sao sâu workbook để tuần tự hóa mà không làm thay đổi model đang sửa (lịch sử hoàn tác giữ nguyên hiệu lực). */
+export function cloneWorkbook(wb: WorkbookModel): WorkbookModel {
+  return { ...wb, sheets: wb.sheets.map(snapshotSheet), names: wb.names ? { ...wb.names } : undefined };
 }

@@ -23,22 +23,31 @@ export function slugify(text: string): string {
   );
 }
 
+/** Cấp id duy nhất theo thứ tự: "bao-cao", "bao-cao-1"… và không trùng cả với tiêu đề có sẵn hậu tố. */
+export function idAllocator() {
+  const used = new Set<string>();
+  return (text: string) => {
+    const base = slugify(text);
+    let id = base;
+    for (let n = 1; used.has(id); n++) id = `${base}-${n}`;
+    used.add(id);
+    return id;
+  };
+}
+
 function makeMd(allowRawHtml: boolean) {
   const md = new MarkdownIt({ html: allowRawHtml, linkify: true, typographer: false });
   md.use(taskLists, { enabled: false, label: true });
   // Gắn id và data-line cho heading/khối (sync scroll + outline).
   md.core.ruler.push("taki_ids", (state) => {
-    const seen = new Map<string, number>();
+    const nextId = idAllocator();
     const toks = state.tokens;
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i];
       if (t.map && t.nesting === 1) t.attrSet("data-line", String(t.map[0]));
       if (t.type === "heading_open") {
         const inline = toks[i + 1];
-        const base = slugify(inline?.content ?? "");
-        const n = seen.get(base) ?? 0;
-        seen.set(base, n + 1);
-        t.attrSet("id", n ? `${base}-${n}` : base);
+        t.attrSet("id", nextId(inline?.content ?? ""));
       }
     }
   });
@@ -56,16 +65,13 @@ export function renderMarkdown(src: string, opts: { allowRawHtml?: boolean } = {
 
 export function markdownOutline(src: string): OutlineItem[] {
   const toks = mdSafe.parse(src, {});
-  const seen = new Map<string, number>();
+  const nextId = idAllocator();
   const out: OutlineItem[] = [];
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
     if (t.type !== "heading_open") continue;
     const text = toks[i + 1]?.children?.map((c) => (c.type === "text" || c.type === "code_inline" ? c.content : "")).join("") ?? toks[i + 1]?.content ?? "";
-    const base = slugify(toks[i + 1]?.content ?? "");
-    const n = seen.get(base) ?? 0;
-    seen.set(base, n + 1);
-    out.push({ level: Number(t.tag.slice(1)), text, line: t.map?.[0] ?? 0, id: n ? `${base}-${n}` : base });
+    out.push({ level: Number(t.tag.slice(1)), text, line: t.map?.[0] ?? 0, id: nextId(toks[i + 1]?.content ?? "") });
   }
   return out;
 }

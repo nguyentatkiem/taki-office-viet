@@ -52,13 +52,26 @@ export function vnFindAll(text: string, query: string, opts: { matchDiacritics?:
   return out;
 }
 
-/** Tên tệp an toàn cho mọi hệ điều hành, giữ dấu tiếng Việt. */
-export function safeFileName(name: string): string {
-  const cleaned = nfc(name)
+/** Tên tệp an toàn cho mọi hệ điều hành, giữ dấu tiếng Việt. Tối đa ~200 byte UTF-8 (giữ đuôi tệp). */
+export function safeFileName(name: string, maxBytes = 200): string {
+  let cleaned = nfc(name)
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-")
     .replace(/\s+/g, " ")
     .trim()
     .replace(/[. ]+$/, "");
-  const reserved = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
-  return reserved.test(cleaned) || !cleaned ? `_${cleaned || "tai-lieu"}` : cleaned;
+  if (!cleaned) return "_tai-lieu";
+  // Tên dành riêng của Windows áp cho phần trước dấu chấm đầu tiên (con.txt, NUL.docx…).
+  const stem = cleaned.split(".")[0];
+  if (/^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)$/i.test(stem.trim())) cleaned = `_${cleaned}`;
+  const enc = new TextEncoder();
+  if (enc.encode(cleaned).length <= maxBytes) return cleaned;
+  const dot = cleaned.lastIndexOf(".");
+  const ext = dot > 0 && cleaned.length - dot <= 10 ? cleaned.slice(dot) : "";
+  let base = ext ? cleaned.slice(0, dot) : cleaned;
+  const budget = maxBytes - enc.encode(ext).length;
+  // Cắt theo ký tự (không cắt đôi ký tự nhiều byte).
+  const chars = [...base];
+  while (chars.length && enc.encode(chars.join("")).length > budget) chars.pop();
+  base = chars.join("").replace(/[. ]+$/, "");
+  return (base || "_") + ext;
 }

@@ -82,7 +82,7 @@ export async function inspectDocx(bytes: Uint8Array): Promise<{ warnings: Import
 /** DOCX → HTML (ảnh nội tuyến dạng data URI) kèm cảnh báo năng lực. */
 export async function importDocx(bytes: Uint8Array): Promise<ImportResult> {
   const info = await inspectDocx(bytes);
-  const res = await mammoth.convertToHtml(mammothInput(bytes), { styleMap: STYLE_MAP, includeDefaultStyleMap: true });
+  const res = await mammoth.convertToHtml(mammothInput(bytes), { styleMap: STYLE_MAP, includeDefaultStyleMap: true, ignoreEmptyParagraphs: false });
   return { html: res.value, warnings: info.warnings, page: info.page };
 }
 

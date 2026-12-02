@@ -258,10 +258,30 @@ export function Grid(p: GridProps) {
         );
       }
     }
+    // Vùng gộp có ô chính đã cuộn ra ngoài khung nhìn nhưng phần còn lại vẫn hiện: vẫn vẽ cả khối
+    // (ô chính nằm ngoài vùng → toạ độ âm, phần thừa bị khung cắt).
+    for (const [k, m] of merges.masters) {
+      const vS = L.rowVis[m.r1];
+      if (vS === undefined || vS < 0) continue;
+      const vE = L.rowVis[m.r2] >= 0 ? L.rowVis[m.r2] : vS;
+      const masterDrawn = vS >= q.v0 && vS <= q.v1 && m.c1 >= q.c0 && m.c1 <= q.c1;
+      if (masterDrawn || vE < q.v0 || vS > q.v1 || m.c2 < q.c0 || m.c1 > q.c1) continue;
+      const cell = sheet.cells.get(k);
+      if (!cell || (cell.v === null && !cell.style?.fill)) continue;
+      const left = L.colLefts[m.c1] - q.effX - q.x;
+      const top = L.rowTops[vS] - q.effY - q.y;
+      const w = L.colLefts[Math.min(m.c2 + 1, L.colLefts.length - 1)] - L.colLefts[m.c1];
+      const hh = L.rowTops[vE + 1] - L.rowTops[vS];
+      out.push(
+        <div key={`${qi}:m:${k}`} className={`xs-cell is-merged${cell.t === "e" ? " is-error" : ""}`} style={{ left, top, width: w, height: hh, ...cellStyle(cell, L.zoom) }}>
+          <span className="xs-cell-text">{cell.v === null ? "" : formatValue(cell)}</span>
+        </div>,
+      );
+    }
     return out;
   };
 
-  const gridBg = (q: Quad): CSSProperties =>
+  const gridBg = (_q: Quad): CSSProperties =>
     p.showGrid
       ? {}
       : { backgroundImage: "none" };

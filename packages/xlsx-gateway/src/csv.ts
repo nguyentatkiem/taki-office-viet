@@ -1,4 +1,4 @@
-import { applySchema, decodeText, detectDelimiter, looksLikeFormula, parseCsv, suggestSchema, toCsv, type ColumnSpec, type CsvEncoding, type Delimiter, type ImportResult } from "@taki/vn-tools";
+import { applySchema, decodeText, detectDelimiter, looksLikeFormula, parseCsvRecords, suggestSchema, toCsv, type ColumnSpec, type CsvEncoding, type Delimiter, type ImportResult } from "@taki/vn-tools";
 import { formatCellValue, isDateFormat } from "./format";
 import { a1, key, newSheet, usedExtent, type SheetModel, type WorkbookModel } from "./model";
 
@@ -26,8 +26,9 @@ export interface CsvImportOutcome {
 export function previewCsv(bytes: Uint8Array, opts: { delimiter?: Delimiter; encoding?: CsvEncoding } = {}) {
   const dec = decodeText(bytes, opts.encoding);
   const delimiter = opts.delimiter ?? detectDelimiter(dec.text);
-  const table = parseCsv(dec.text, delimiter);
-  return { table, delimiter, encoding: dec.encoding, bom: dec.bom };
+  const records = parseCsvRecords(dec.text, delimiter);
+  // lines[i] = dòng nguồn của table[i] (đúng cả khi ô có xuống dòng trong ngoặc kép).
+  return { table: records.map((r) => r.fields), lines: records.map((r) => r.line), delimiter, encoding: dec.encoding, bom: dec.bom };
 }
 
 export function sheetFromImport(result: ImportResult, schema: ColumnSpec[], name: string): SheetModel {
@@ -51,7 +52,7 @@ export function sheetFromImport(result: ImportResult, schema: ColumnSpec[], name
 }
 
 export function csvToModel(bytes: Uint8Array, opts: CsvImportOptions = {}): CsvImportOutcome {
-  const { table, delimiter, encoding, bom } = previewCsv(bytes, opts);
+  const { table, lines, delimiter, encoding, bom } = previewCsv(bytes, opts);
   const hasHeader = opts.hasHeader ?? true;
   const header = hasHeader ? table[0] ?? [] : (table[0] ?? []).map((_, i) => `Cột ${i + 1}`);
   const width = Math.max(header.length, ...table.map((r) => r.length));
@@ -59,7 +60,7 @@ export function csvToModel(bytes: Uint8Array, opts: CsvImportOptions = {}): CsvI
   const body = hasHeader ? table.slice(1) : table;
   const schema: ColumnSpec[] =
     opts.schema === "raw" ? fullHeader.map((name) => ({ name, type: "text" as const })) : opts.schema ?? suggestSchema(fullHeader, body).map(({ name, type, numberPolicy, datePolicy }) => ({ name, type, numberPolicy, datePolicy }));
-  const result = applySchema(hasHeader ? table : [fullHeader, ...table], { hasHeader: true, schema });
+  const result = applySchema(hasHeader ? table : [fullHeader, ...table], { hasHeader: true, schema, lines: hasHeader ? lines.slice(1) : lines });
   const sheets = [sheetFromImport(result, schema, opts.sheetName ?? "Trang tính 1")];
   if (opts.rejectedSheet && result.rejectedRows.length) {
     const s = newSheet("Dòng lỗi");

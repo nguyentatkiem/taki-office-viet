@@ -19,6 +19,8 @@ export interface Tab {
   external?: { deleted: boolean };
   /** Snapshot cũ đã được khôi phục vào tab này — xóa khi lưu/bỏ. */
   recoveredFrom?: string;
+  /** Tệp nguồn đã đổi so với lúc lưu nháp: lần Lưu đầu tiên phải qua hộp thoại xung đột. */
+  staleSource?: boolean;
   warningsAcked?: boolean;
 }
 

@@ -60,9 +60,13 @@ export function parseArgs(argv: string[]) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--")) {
-      const [k, v] = a.slice(2).split("=", 2);
+      const eq = a.indexOf("=");
+      const k = eq < 0 ? a.slice(2) : a.slice(2, eq);
+      const v = eq < 0 ? undefined : a.slice(eq + 1);
       const next = argv[i + 1];
-      const val = v ?? (next !== undefined && !next.startsWith("--") && ["pages", "degrees", "sheet", "delimiter", "max-chars", "root", "templates-dir"].includes(k) ? (i++, next) : true);
+      const takesValue = ["pages", "degrees", "sheet", "delimiter", "max-chars", "root", "templates-dir"].includes(k);
+      if (takesValue && v === undefined && (next === undefined || next.startsWith("--"))) throw Object.assign(new Error("usage"), { usage: true, flag: k });
+      const val = v ?? (takesValue ? (i++, next) : true);
       if (k === "root") flags.root = [...((flags.root as string[]) ?? []), String(val)];
       else flags[k] = val;
     } else pos.push(a);
@@ -88,7 +92,14 @@ const out = (v: unknown) => process.stdout.write(JSON.stringify(v, null, 2) + "\
 const progress = (m: string) => process.stderr.write(m + "\n");
 
 export async function main(argv: string[]): Promise<number> {
-  const { pos, flags } = parseArgs(argv);
+  let parsed: ReturnType<typeof parseArgs>;
+  try {
+    parsed = parseArgs(argv);
+  } catch (e) {
+    process.stderr.write(`Thiếu giá trị cho --${(e as { flag?: string }).flag}.\n`);
+    return EXIT.usage;
+  }
+  const { pos, flags } = parsed;
   const [cmd, ...args] = pos;
   if (!cmd || flags.help || cmd === "help") {
     process.stdout.write(HELP + "\n");
@@ -166,7 +177,8 @@ const isEntry = (() => {
 if (isEntry) {
   main(process.argv.slice(2)).then(
     (code) => {
-      if (process.argv[2] !== "mcp") process.exit(code);
+      // Máy chủ MCP phải sống tiếp sau khi main() trả về (dù cờ đặt trước hay sau "mcp").
+      if (!process.argv.slice(2).filter((a) => !a.startsWith("-")).includes("mcp")) process.exit(code);
     },
     (e) => {
       process.stderr.write(String(e?.stack ?? e) + "\n");

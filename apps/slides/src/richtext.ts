@@ -9,12 +9,18 @@ export function paragraphsToHtml(shape: Shape): string {
       const { runs, ...pp } = p;
       const inner = !runs.some((r) => r.text) ? "" : runs
         .map((r) => {
-          if (r.text === "\n") return "<br>";
+          if (r.text === "\n") {
+            const { text: _n, ...bp } = r;
+            return `<br data-run="${escapeHtml(JSON.stringify(bp))}">`;
+          }
           const { text, ...props } = r;
-          return `<span data-run="${escapeHtml(JSON.stringify(props))}" style="${runCss(r, shape)}">${escapeHtml(text)}</span>`;
+          const css = runCss(r, shape);
+          return `<span data-run="${escapeHtml(JSON.stringify(props))}" data-css="${escapeHtml(css)}" style="${css}">${escapeHtml(text)}</span>`;
         })
         .join("");
-      return `<div data-para="${escapeHtml(JSON.stringify(pp))}" style="text-align:${alignCss(p.align)};${runCss(runs[0] ?? shape.paragraphs?.[0]?.runs[0] ?? { text: "" }, shape)}">${inner || "<br>"}</div>`;
+      // Đoạn trống: giữ nguyên runs gốc (thuộc tính cỡ/màu của ô trống) để mở/đóng không làm đổi dữ liệu.
+      const emptyRuns = inner ? "" : ` data-runs="${escapeHtml(JSON.stringify(runs))}"`;
+      return `<div data-para="${escapeHtml(JSON.stringify(pp))}"${emptyRuns} style="text-align:${alignCss(p.align)};${runCss(runs[0] ?? shape.paragraphs?.[0]?.runs[0] ?? { text: "" }, shape)}">${inner || "<br>"}</div>`;
     })
     .join("");
 }
@@ -72,7 +78,7 @@ export function domToParagraphs(root: HTMLElement, fallbackRun: Omit<Run, "text"
         /* bỏ qua */
       }
       const ta = el.style.textAlign;
-      if (ta) para = { ...para, align: ta === "center" ? "ctr" : ta === "right" ? "r" : ta === "justify" ? "just" : "l" };
+      if (ta && ta !== alignCss(para.align)) para = { ...para, align: ta === "center" ? "ctr" : ta === "right" ? "r" : ta === "justify" ? "just" : "l" };
       blocks.push({ el, para });
     } else loose.push(n);
   });
@@ -90,16 +96,26 @@ export function domToParagraphs(root: HTMLElement, fallbackRun: Omit<Run, "text"
       const el = node as HTMLElement;
       if (el.tagName === "BR") {
         const isLast = !el.nextSibling && el.parentElement === b.el;
-        if (!isLast) runs.push({ ...props, text: "\n" });
-        return;
-      }
-      let p: Omit<Run, "text"> = { ...props };
-      if (el.dataset?.run) {
+        let bp: Omit<Run, "text"> = props;
         try {
-          p = { ...p, ...JSON.parse(el.dataset.run) };
+          if (el.dataset?.run) bp = JSON.parse(el.dataset.run);
         } catch {
           /* */
         }
+        if (!isLast) runs.push({ text: "\n", ...bp });
+        return;
+      }
+      // data-run là thuộc tính đầy đủ của run gốc — không trộn với run bao ngoài.
+      let p: Omit<Run, "text"> = { ...props };
+      let styleTouched = true;
+      if (el.dataset?.run) {
+        try {
+          p = JSON.parse(el.dataset.run);
+        } catch {
+          p = { ...props };
+        }
+        // Style vẫn đúng như lúc phát ra → người dùng chưa đổi định dạng của span này.
+        styleTouched = el.dataset.css !== undefined && normCss(el.getAttribute("style") ?? "") !== normCss(el.dataset.css);
       }
       const tag = el.tagName;
       if (tag === "B" || tag === "STRONG") p.b = true;
@@ -111,18 +127,19 @@ export function domToParagraphs(root: HTMLElement, fallbackRun: Omit<Run, "text"
         if (c) p.color = rgbToHex(c) ?? c.replace("#", "").toUpperCase();
       }
       const st = el.style;
-      if (st) {
-        if (st.fontWeight) p.b = st.fontWeight === "bold" || Number(st.fontWeight) >= 600;
-        if (st.fontStyle) p.i = st.fontStyle === "italic";
-        if (st.textDecorationLine || st.textDecoration) {
-          const d = st.textDecorationLine || st.textDecoration;
+      if (st && styleTouched) {
+        const was = el.dataset?.css ? parseCssDecl(el.dataset.css) : {};
+        if (st.fontWeight && st.fontWeight !== (was["font-weight"] ?? "")) p.b = st.fontWeight === "bold" || Number(st.fontWeight) >= 600;
+        if (st.fontStyle && st.fontStyle !== (was["font-style"] ?? "")) p.i = st.fontStyle === "italic";
+        const d = st.textDecorationLine || st.textDecoration;
+        if (d && d !== (was["text-decoration"] ?? "")) {
           p.u = d.includes("underline");
           p.strike = d.includes("line-through");
         }
-        if (st.color && !el.dataset?.run) p.color = rgbToHex(st.color) ?? p.color;
-        else if (st.color && el.dataset?.run) {
+        if (st.color) {
           const hex = rgbToHex(st.color);
-          if (hex) p.color = hex;
+          const prev = was.color ? rgbToHex(was.color) : undefined;
+          if (hex && hex !== prev) p.color = hex;
         }
       }
       el.childNodes.forEach((c) => walk(c, p));
@@ -135,7 +152,17 @@ export function domToParagraphs(root: HTMLElement, fallbackRun: Omit<Run, "text"
       if (last && r.text !== "\n" && last.text !== "\n" && sameProps(last, r)) last.text += r.text;
       else merged.push({ ...r });
     }
-    if (!merged.length) merged.push({ ...fallbackRun, text: "" });
+    if (!merged.length) {
+      const orig = (b.el as HTMLElement).dataset?.runs;
+      let kept: Run[] | null = null;
+      try {
+        if (orig) kept = JSON.parse(orig);
+      } catch {
+        kept = null;
+      }
+      paras.push({ ...b.para, runs: kept ?? [{ ...fallbackRun, text: "" }] });
+      continue;
+    }
     paras.push({ ...b.para, runs: merged });
   }
   return paras.length ? paras : [{ runs: [{ ...fallbackRun, text: "" }] }];
@@ -147,4 +174,35 @@ function sameProps(a: Run, b: Run) {
   const keys = new Set([...Object.keys(pa), ...Object.keys(pb)]) as Set<keyof typeof pa>;
   for (const k of keys) if ((pa[k] ?? undefined) !== (pb[k] ?? undefined) && !(pa[k] === false && pb[k] === undefined) && !(pa[k] === undefined && pb[k] === false)) return false;
   return true;
+}
+
+function normCss(css: string): string {
+  return css.replace(/\s+/g, "").replace(/;$/, "").toLowerCase();
+}
+
+function parseCssDecl(css: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of css.split(";")) {
+    const i = part.indexOf(":");
+    if (i > 0) out[part.slice(0, i).trim().toLowerCase()] = part.slice(i + 1).trim();
+  }
+  return out;
+}
+
+/** So sánh đoạn không phụ thuộc thứ tự khóa và bỏ qua thuộc tính undefined. */
+export function sameParagraphs(a: Para[] | undefined, b: Para[] | undefined): boolean {
+  return canon(a ?? []) === canon(b ?? []);
+}
+
+function canon(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canon).join(",")}]`;
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .filter((k) => o[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canon(o[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v);
 }

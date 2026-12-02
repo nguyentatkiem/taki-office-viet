@@ -40,3 +40,16 @@ describe("sniff", () => {
     expect((await sniff(new TextEncoder().encode("# Tiêu đề"), "a.md")).status).toBe("editable");
   });
 });
+
+describe("zip bomb khai báo sai kích thước", () => {
+  it("bị chặn theo số byte giải nén thật", async () => {
+    const { openZipSafely, verifyZipInflation } = await import("../src/index");
+    const z = new JSZip();
+    z.file("[Content_Types].xml", "<x/>");
+    z.file("word/document.xml", new Uint8Array(3 * 1024 * 1024));
+    const bytes = await z.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    const zip = await openZipSafely(bytes);
+    await expect(verifyZipInflation(zip, 1024 * 1024)).rejects.toMatchObject({ code: "INVALID_FILE" });
+    await expect(verifyZipInflation(zip, 10 * 1024 * 1024)).resolves.toBeUndefined();
+  });
+});

@@ -28,6 +28,7 @@ const WARN_TEXT: Record<PdfWarning, string> = {
   signatureInvalidated: "chữ ký số sẽ mất hiệu lực",
   formMayBeLost: "biểu mẫu có thể bị mất",
   outlineMayBeLost: "dấu trang (mục lục) có thể bị mất",
+  linksRemoved: "liên kết tới trang không còn trong tệp đã được gỡ",
 };
 
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
@@ -55,7 +56,16 @@ function LTool({ icon, label, active, onClick, disabled, title }: { icon: string
 }
 
 export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEditor({ doc, host, active }, ref) {
-  const [bytes, setBytes] = useState<Uint8Array | null>(null);
+  const [, setBytes] = useState<Uint8Array | null>(null);
+  /** Bytes hiện hành (luôn mới nhất, không phụ thuộc lần render). */
+  const bytesRef = useRef<Uint8Array | null>(null);
+  /** Hàng đợi tuần tự: thao tác thứ hai bắt đầu từ kết quả của thao tác thứ nhất (không mất chỉnh sửa khi bấm nhanh). */
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const enqueue = useCallback(<T,>(job: () => Promise<T>): Promise<T> => {
+    const run = queue.current.then(job, job);
+    queue.current = run.catch(() => undefined);
+    return run;
+  }, []);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [sizes, setSizes] = useState<PageSize[]>([]);
   const [version, setVersion] = useState(0);
@@ -105,6 +115,7 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
     setInfo(inf);
     setAnnots(list.filter((a) => LISTED_SUBTYPES.has(a.subtype)));
     setVersion((v) => v + 1);
+    bytesRef.current = b;
     setBytes(b);
     proxy.getOutline().then((o) => setOutline((o as OutlineNode[] | null) ?? []), () => setOutline([]));
   }, []);
@@ -132,7 +143,7 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
   /** Áp một thao tác thật lên bytes (không lớp phủ giả), lưu lịch sử hoàn tác. */
   const mutate = useCallback(
     async (fn: (b: Uint8Array) => Promise<PdfOpResult>, okMsg?: string) => {
-      if (!bytes || ro) return false;
+      if (!bytesRef.current || ro) return false;
       const risky = info?.hasSignature || info?.hasForm || doc.warnings.includes("signature") || doc.warnings.includes("form");
       if (risky && !confirmedRisk.current) {
         const parts = [info?.hasSignature || doc.warnings.includes("signature") ? "Tệp có chữ ký số: mọi thay đổi sẽ làm chữ ký mất hiệu lực." : "", info?.hasForm || doc.warnings.includes("form") ? "Tệp có biểu mẫu: một số thao tác trang có thể làm mất biểu mẫu." : ""].filter(Boolean);
@@ -140,10 +151,13 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
         if (!ok) return false;
         confirmedRisk.current = true;
       }
+      return enqueue(async () => {
+      const base = bytesRef.current;
+      if (!base) return false;
       setBusy(true);
       try {
-        const r = await fn(bytes);
-        history.current.past.push(bytes);
+        const r = await fn(base);
+        history.current.past.push(base);
         if (history.current.past.length > 40) history.current.past.shift();
         history.current.future = [];
         setHistTick((t) => t + 1);
@@ -159,28 +173,39 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
       } finally {
         setBusy(false);
       }
+      });
     },
-    [bytes, ro, info, doc.warnings, host, applyBytes],
+    [ro, info, doc.warnings, host, applyBytes, enqueue],
   );
 
-  const undo = useCallback(async () => {
-    const h = history.current;
-    if (!h.past.length || !bytes) return;
-    h.future.push(bytes);
-    const prev = h.past.pop()!;
-    setHistTick((t) => t + 1);
-    await applyBytes(prev);
-    host.changed();
-  }, [bytes, applyBytes, host]);
-  const redo = useCallback(async () => {
-    const h = history.current;
-    if (!h.future.length || !bytes) return;
-    h.past.push(bytes);
-    const next = h.future.pop()!;
-    setHistTick((t) => t + 1);
-    await applyBytes(next);
-    host.changed();
-  }, [bytes, applyBytes, host]);
+  const undo = useCallback(
+    () =>
+      enqueue(async () => {
+        const h = history.current;
+        const cur = bytesRef.current;
+        if (!h.past.length || !cur) return;
+        h.future.push(cur);
+        const prev = h.past.pop()!;
+        setHistTick((t) => t + 1);
+        await applyBytes(prev);
+        host.changed();
+      }),
+    [applyBytes, host, enqueue],
+  );
+  const redo = useCallback(
+    () =>
+      enqueue(async () => {
+        const h = history.current;
+        const cur = bytesRef.current;
+        if (!h.future.length || !cur) return;
+        h.past.push(cur);
+        const next = h.future.pop()!;
+        setHistTick((t) => t + 1);
+        await applyBytes(next);
+        host.changed();
+      }),
+    [applyBytes, host, enqueue],
+  );
 
   const addAnnots = useCallback((a: Annotation[]) => void mutate((b) => addAnnotations(b, a)), [mutate]);
   const erase = useCallback((a: ExistingAnnotation) => void mutate((b) => removeAnnotations(b, [{ page: a.page, index: a.index }])), [mutate]);
@@ -307,9 +332,11 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
   const saveCopy = () => host.command("save-copy");
 
   const extract = async (pages: number[]) => {
-    if (!bytes) return;
+    await queue.current;
+    const cur = bytesRef.current;
+    if (!cur) return;
     try {
-      const r = await extractPages(bytes, pages);
+      const r = await extractPages(cur, pages);
       const label = pages.length === 1 ? `trang-${pages[0] + 1}` : `trang-${pages.map((p) => p + 1).join("-")}`.slice(0, 60);
       const ok = await host.saveOutput("pdf", r.bytes, `${stripExt(doc.displayName)}-${label}.pdf`);
       if (ok) host.notify(`Đã trích ${pages.length} trang thành tệp mới. Tệp hiện tại không đổi.`, "success");
@@ -318,10 +345,12 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
     }
   };
   const split = async (at: number) => {
-    if (!bytes) return;
+    await queue.current;
+    const cur = bytesRef.current;
+    if (!cur) return;
     try {
-      const a = await extractPages(bytes, Array.from({ length: at }, (_, k) => k));
-      const b = await extractPages(bytes, Array.from({ length: n - at }, (_, k) => at + k));
+      const a = await extractPages(cur, Array.from({ length: at }, (_, k) => k));
+      const b = await extractPages(cur, Array.from({ length: n - at }, (_, k) => at + k));
       const base = stripExt(doc.displayName);
       const ok1 = await host.saveOutput("pdf", a.bytes, `${base}-phan-1.pdf`);
       if (!ok1) return;
@@ -334,8 +363,9 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
 
   useImperativeHandle(ref, () => ({
     serialize: async () => {
-      if (!bytes) throw new Error("PDF chưa sẵn sàng");
-      return bytes;
+      await queue.current; // chờ các thao tác đang chạy để không lưu bản cũ
+      if (!bytesRef.current) throw new Error("PDF chưa sẵn sàng");
+      return bytesRef.current;
     },
     exportAs: async () => ({}),
     undo: () => void undo(),

@@ -1,11 +1,11 @@
 import JSZip from "jszip";
 import { indexNodes, snapshotOf, type PptxHandle } from "./load";
 import type { Deck, Para, Run, Shape, Slide } from "./model";
-import { CT_SLIDE, fromBase64, IMAGE_MIME, readRels, readXml, REL_IMAGE, REL_LAYOUT, REL_NOTES, REL_SLIDE, relativePath, relsPathOf, type Rel } from "./opc";
+import { CT_SLIDE, fromBase64, IMAGE_MIME, readRels, readXml, REL_IMAGE, REL_LAYOUT, REL_NOTES, REL_SLIDE, relativePath, relsPathOf, resolvePath, type Rel } from "./opc";
 import { attr, child, childrenNamed, clone, el, els, parseXml, path, removeChild, serializeXml, setAttr, text, type XDoc, type XEl, type XNode } from "./xml";
 
 const NS_REL = "http://schemas.openxmlformats.org/package/2006/relationships";
-const SHAPE_NODES = new Set(["p:sp", "p:pic", "p:cxnSp", "p:grpSp", "p:graphicFrame", "mc:AlternateContent", "p:contentPart"]);
+export const SHAPE_NODES = new Set(["p:sp", "p:pic", "p:cxnSp", "p:grpSp", "p:graphicFrame", "mc:AlternateContent", "p:contentPart"]);
 const FILL_NAMES = new Set(["a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill"]);
 
 const BLANK_SLIDE = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -64,6 +64,92 @@ class ContentTypes {
     this.doc.root.children.unshift(el("Default", { Extension: ext, ContentType: type }));
     this.dirty = true;
   }
+  typeOf(partName: string): string | undefined {
+    const pn = "/" + partName;
+    const o = childrenNamed(this.doc.root, "Override").find((x) => attr(x, "PartName") === pn);
+    return o ? attr(o, "ContentType") : undefined;
+  }
+}
+
+/** Tên part chưa dùng theo mẫu `dir/prefixN.ext`. */
+function freePartName(zip: JSZip, dir: string, prefix: string, ext: string): string {
+  let n = 1;
+  for (const f of Object.keys(zip.files)) {
+    const m = new RegExp(`^${dir}/${prefix}(\\d+)\\.${ext}$`).exec(f);
+    if (m) n = Math.max(n, Number(m[1]) + 1);
+  }
+  return `${dir}/${prefix}${n}.${ext}`;
+}
+
+/**
+ * Sao chép một part (và rels của nó) sang tên mới khi nhân bản slide, để slide mới không dùng chung
+ * ghi chú/biểu đồ với slide nguồn. `backRef` đổi quan hệ trỏ về slide nguồn sang slide mới.
+ */
+async function clonePart(zip: JSZip, ct: ContentTypes, src: string, backRef?: { from: string; to: string }): Promise<string | null> {
+  const file = zip.file(src);
+  if (!file) return null;
+  const m = /^(.*)\/([A-Za-z]+?)(\d*)\.(\w+)$/.exec(src);
+  if (!m) return null;
+  const dst = freePartName(zip, m[1], m[2], m[4]);
+  zip.file(dst, await file.async("uint8array"));
+  const type = ct.typeOf(src);
+  if (type) ct.addOverride(dst, type);
+  const relsSrc = zip.file(relsPathOf(src));
+  if (relsSrc) {
+    const doc = parseXml(await relsSrc.async("string"));
+    for (const r of childrenNamed(doc.root, "Relationship")) {
+      if (attr(r, "TargetMode") === "External") continue;
+      const target = resolvePath(src, attr(r, "Target") ?? "");
+      if (backRef && target === backRef.from) setAttr(r, "Target", relativePath(dst, backRef.to));
+      else setAttr(r, "Target", relativePath(dst, target));
+    }
+    zip.file(relsPathOf(dst), new TextEncoder().encode(serializeXml(doc)));
+  }
+  return dst;
+}
+
+/** Cập nhật danh sách section (p14:sectionLst): bỏ id đã xóa, đặt id mới cạnh slide đứng trước nó. */
+function syncSections(pres: XDoc, finalIds: string[]): boolean {
+  const lists: XEl[] = [];
+  const walk = (n: XEl) => {
+    for (const c of els(n)) {
+      if (/(^|:)sectionLst$/.test(c.name)) lists.push(c);
+      else walk(c);
+    }
+  };
+  walk(pres.root);
+  if (!lists.length) return false;
+  let changed = false;
+  const keep = new Set(finalIds);
+  for (const lst of lists) {
+    const sections = els(lst).filter((c) => /(^|:)section$/.test(c.name));
+    const idLists = sections.map((sec) => els(sec).find((c) => /(^|:)sldIdLst$/.test(c.name))).filter((x): x is XEl => !!x);
+    if (!idLists.length) continue;
+    const placed = new Map<string, XEl>();
+    for (const il of idLists) {
+      for (const sid of els(il)) {
+        const id = attr(sid, "id") ?? "";
+        if (!keep.has(id) || placed.has(id)) {
+          removeChild(il, sid);
+          changed = true;
+        } else placed.set(id, il);
+      }
+    }
+    const tag = (idLists[0].name.includes(":") ? idLists[0].name.split(":")[0] + ":" : "") + "sldId";
+    finalIds.forEach((id, i) => {
+      if (placed.has(id)) return;
+      const prev = finalIds.slice(0, i).reverse().find((x) => placed.has(x));
+      const il = prev ? placed.get(prev)! : idLists[0];
+      const node = el(tag, { id });
+      if (prev) {
+        const idx = il.children.findIndex((c) => c.type === "el" && attr(c, "id") === prev);
+        il.children.splice(idx + 1, 0, node);
+      } else il.children.unshift(node);
+      placed.set(id, il);
+      changed = true;
+    });
+  }
+  return changed;
 }
 
 // ---------- XML builders ----------
@@ -216,7 +302,16 @@ function buildParagraphs(paras: Para[], origPs: XEl[], origParas: Para[] | null)
     const pNode = el("a:p");
     const pPr = buildPPr(para, child(op, "a:pPr"), origParas ? origBullet : undefined);
     if (pPr) pNode.children.push(pPr);
+    // \v (Shift+Enter của Word) và \f thành ngắt dòng thật thay vì ký tự XML không hợp lệ.
+    const runs: { run: Run; ri: number }[] = [];
     para.runs.forEach((run, ri) => {
+      if (run.text === "\n" || !/[\u000B\u000C]/.test(run.text)) return void runs.push({ run, ri });
+      run.text.split(/[\u000B\u000C]/).forEach((part, k) => {
+        if (k > 0) runs.push({ run: { ...run, text: "\n" }, ri });
+        if (part) runs.push({ run: { ...run, text: part }, ri });
+      });
+    });
+    runs.forEach(({ run, ri }) => {
       const baseRPr = child(origRunNodes[ri] ?? origRunNodes[origRunNodes.length - 1], "a:rPr");
       if (run.text === "\n") {
         pNode.children.push(el("a:br", {}, [buildRPr(run, baseRPr)]));
@@ -263,6 +358,11 @@ function patchShape(node: XEl, s: Shape, origJson: string | undefined): boolean 
   if (!target) return false;
   const spPr = child(target, "p:spPr");
   if (!spPr) return false;
+  if ((orig.name ?? "") !== (s.name ?? "")) {
+    const nv = target.children.find((c): c is XEl => c.type === "el" && /^p:nv\w+Pr$/.test(c.name));
+    const cNvPr = child(nv, "p:cNvPr");
+    if (cNvPr) setAttr(cNvPr, "name", s.name ?? "");
+  }
   if (orig.x !== s.x || orig.y !== s.y || orig.w !== s.w || orig.h !== s.h || orig.rot !== s.rot) {
     let xfrm = child(spPr, "a:xfrm");
     if (!xfrm) {
@@ -384,15 +484,17 @@ function patchSlide(doc: XDoc, slide: Slide, original: Map<string, string>, ctx:
     }
     ordered.push(node);
   }
-  const current = els(tree).filter((c) => SHAPE_NODES.has(c.name));
+  // Chỉ sắp lại các node đã được đánh chỉ mục; node không có trong model (p:contentPart…) giữ nguyên chỗ.
+  const indexed = new Set<XEl>([...nodes.values(), ...ordered]);
+  const current = els(tree).filter((c) => indexed.has(c));
   const sameOrder = current.length === ordered.length && current.every((n, i) => n === ordered[i]);
   if (!sameOrder) {
-    const firstShape = tree.children.findIndex((c) => c.type === "el" && SHAPE_NODES.has(c.name));
+    const firstIdx = tree.children.findIndex((c) => c.type === "el" && indexed.has(c));
     const grp = tree.children.findIndex((c) => c.type === "el" && c.name === "p:grpSpPr");
-    const insertAt = firstShape >= 0 ? firstShape : grp + 1;
-    const prefix = tree.children.slice(0, insertAt).filter((c) => !(c.type === "el" && SHAPE_NODES.has(c.name)));
-    const suffix = tree.children.slice(insertAt).filter((c) => c.type === "el" && !SHAPE_NODES.has(c.name));
-    tree.children = [...prefix, ...ordered, ...suffix];
+    const rest = tree.children.filter((c) => !(c.type === "el" && indexed.has(c)));
+    // vị trí chèn trong mảng đã lọc: số phần tử không-chỉ-mục đứng trước node chỉ mục đầu tiên
+    const at = firstIdx >= 0 ? tree.children.slice(0, firstIdx).filter((c) => !(c.type === "el" && indexed.has(c))).length : rest.indexOf(tree.children[grp]) + 1;
+    tree.children = [...rest.slice(0, at), ...ordered, ...rest.slice(at)];
     changed = true;
   }
   return changed;
@@ -468,9 +570,21 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
       const srcRels = await readRels(zip, srcPath);
       rels = await loadRelsDoc(zip, newPath);
       rels.doc = srcRels.doc ? { ...srcRels.doc, root: clone(srcRels.doc.root) } : rels.doc;
-      // notes thuộc riêng slide nguồn
-      for (const r of childrenNamed(rels.doc.root, "Relationship")) if (attr(r, "Type") === REL_NOTES) removeChild(rels.doc.root, r);
-      // đường dẫn tương đối giữ nguyên vì cùng thư mục ppt/slides
+      // Ghi chú và biểu đồ: sao chép part riêng cho slide mới (không dùng chung với slide nguồn).
+      for (const r of childrenNamed(rels.doc.root, "Relationship")) {
+        const type = attr(r, "Type") ?? "";
+        if (attr(r, "TargetMode") === "External") continue;
+        const target = resolvePath(srcPath, attr(r, "Target") ?? "");
+        if (type === REL_NOTES) {
+          const copy = await clonePart(zip, ct, target, { from: srcPath, to: newPath });
+          if (copy) setAttr(r, "Target", relativePath(newPath, copy));
+          else removeChild(rels.doc.root, r);
+        } else if (/\/chart$/.test(type)) {
+          const copy = await clonePart(zip, ct, target);
+          if (copy) setAttr(r, "Target", relativePath(newPath, copy));
+        }
+      }
+      // các quan hệ khác: đường dẫn tương đối giữ nguyên vì cùng thư mục ppt/slides
       rels.dirty = true;
       original = handle.slides.get(srcPath)!.original;
     } else {
@@ -513,9 +627,15 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
   const oldList = childrenNamed(sldIdLst, "p:sldId");
   if (presDirty || oldList.length !== newList.length || oldList.some((n, i) => n !== newList[i])) {
     sldIdLst.children = newList;
+    syncSections(pres, newList.map((n) => attr(n, "id") ?? ""));
     zip.file("ppt/presentation.xml", enc(serializeXml(pres)));
   }
   if (presRels.dirty) zip.file(presRels.path, enc(serializeXml(presRels.doc)));
+  // Override trỏ tới part không tồn tại (pptxgenjs sinh slideMaster2..n) khiến PowerPoint đòi sửa tệp.
+  for (const o of childrenNamed(ct.doc.root, "Override")) {
+    const pn = (attr(o, "PartName") ?? "").replace(/^\//, "");
+    if (pn && !zip.file(pn)) ct.removeOverride(pn);
+  }
   if (ct.dirty) zip.file("[Content_Types].xml", enc(serializeXml(ct.doc)));
   return zip.generateAsync({ type: "uint8array", compression: "DEFLATE", compressionOptions: { level: 6 }, mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation" });
 }

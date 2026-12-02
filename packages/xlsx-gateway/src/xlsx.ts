@@ -121,7 +121,9 @@ function sheetFromWorksheet(ws: ExcelJS.Worksheet): SheetModel {
       const style = readStyle(cell);
       const numFmt = cell.numFmt && cell.numFmt !== "General" ? cell.numFmt : undefined;
       if (!val && !style) return;
-      s.cells.set(key(rn - 1, cn - 1), { ...(val ?? { v: null, t: "s" }), numFmt, style });
+      const cm: CellModel = { ...(val ?? { v: null, t: "s" }), numFmt, style };
+      if (val && !val.f) cm.src = valueSig(cm);
+      s.cells.set(key(rn - 1, cn - 1), cm);
     });
   });
   (ws.columns ?? []).forEach((col, i) => {
@@ -138,13 +140,25 @@ function sheetFromWorksheet(ws: ExcelJS.Worksheet): SheetModel {
   return s;
 }
 
+/** Tên được định nghĩa (workbook-level) → tham chiếu "Sheet!$A$1:$B$2". */
+function readDefinedNames(wb: ExcelJS.Workbook): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    const list = (wb.definedNames as unknown as { model?: { name: string; ranges: string[] }[] }).model ?? [];
+    for (const d of list) if (d?.name && d.ranges?.length === 1) out[d.name.toLowerCase()] = d.ranges[0];
+  } catch {
+    /* không có tên */
+  }
+  return out;
+}
+
 export async function loadXlsx(bytes: Uint8Array): Promise<LoadResult> {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
   const warnings = await inspectParts(bytes);
   const sheets = wb.worksheets.map(sheetFromWorksheet);
   if (!sheets.length) sheets.push(newSheet("Trang tính 1"));
-  const model: WorkbookModel = { sheets, activeSheet: Math.max(0, sheets.findIndex((s) => s.state === "visible")) };
+  const model: WorkbookModel = { sheets, activeSheet: Math.max(0, sheets.findIndex((s) => s.state === "visible")), names: readDefinedNames(wb) };
   const view = (wb.views?.[0] as { activeTab?: number } | undefined)?.activeTab;
   if (typeof view === "number" && sheets[view]?.state === "visible") model.activeSheet = view;
   const rc = recalc(model);
@@ -180,6 +194,16 @@ function writeStyle(cell: ExcelCell, st: CellStyle | undefined) {
   if (s.fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: hexToArgb(s.fill) } };
   else if ((cell.fill as ExcelJS.FillPattern | undefined)?.pattern === "solid") cell.fill = { type: "pattern", pattern: "none" };
   cell.alignment = { ...(cell.alignment ?? {}), horizontal: s.align, vertical: s.valign, wrapText: !!s.wrap };
+}
+
+/** Chữ ký giá trị để nhận ra ô chưa sửa. */
+export function valueSig(m: Pick<CellModel, "v" | "t">): string {
+  const v = m.v instanceof Date ? `D${m.v.getTime()}` : String(m.v);
+  return `${m.t}:${v}`;
+}
+function sigOfExcel(cell: ExcelCell): string | null {
+  const v = readValue(cell);
+  return v && !v.f ? valueSig(v) : null;
 }
 
 function isMergeSlave(cell: ExcelCell): boolean {
@@ -218,6 +242,11 @@ export async function saveXlsx(model: WorkbookModel, handle?: XlsxHandle): Promi
     ws.name = sheet.name;
     ws.state = sheet.state;
     (ws as unknown as { orderNo: number }).orderNo = order;
+    // ExcelJS không dời vùng gộp khi splice → tách hết vùng gộp gốc trước, gộp lại theo model sau.
+    if (sheet.ops.length > 0) {
+      for (const m of sheet.sourceMerges ?? []) { try { ws.unMergeCells(m); } catch { /* đã tách */ } }
+      sheet.sourceMerges = [];
+    }
     // Phát lại chèn/xóa hàng cột để style ô chưa sửa đi theo dữ liệu.
     for (const op of sheet.ops) {
       if (op.kind === "rows") {
@@ -245,7 +274,8 @@ export async function saveXlsx(model: WorkbookModel, handle?: XlsxHandle): Promi
       const [r, c] = parseKey(k);
       const cell = ws.getCell(r + 1, c + 1);
       if (isMergeSlave(cell)) continue;
-      writeValue(cell, m);
+      // Ô không đổi so với tệp gốc: giữ nguyên giá trị gốc (siêu liên kết, rich text…).
+      if (!(m.src !== undefined && !m.f && m.src === valueSig(m) && sigOfExcel(cell) === m.src)) writeValue(cell, m);
       const fmt = m.numFmt ?? (m.v instanceof Date ? "dd/mm/yyyy" : undefined);
       if (fmt && cell.numFmt !== fmt) cell.numFmt = fmt;
       else if (!fmt && cell.numFmt && cell.numFmt !== "General" && m.t !== "d") cell.numFmt = "General";

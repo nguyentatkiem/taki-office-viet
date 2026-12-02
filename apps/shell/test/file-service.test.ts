@@ -169,3 +169,41 @@ describe("stores", () => {
     expect((await s.get()).theme).toBe("light");
   });
 });
+
+describe("hồi quy sau rà soát", () => {
+  it("mở nhiều tệp cùng lúc không làm mất mục gần đây", async () => {
+    const st = new RecentStore(dir);
+    await Promise.all([1, 2, 3, 4, 5].map((i) => st.add(path.join(dir, `${i}.docx`))));
+    expect((await st.list()).map((e) => e.name).sort()).toEqual(["1.docx", "2.docx", "3.docx", "4.docx", "5.docx"]);
+  });
+
+  it("bỏ bản nháp trong lúc đang ghi không làm bản nháp hồi sinh", async () => {
+    const r = new RecoveryStore(path.join(dir, "rec2"));
+    const big = new Uint8Array(5 * 1024 * 1024).fill(65);
+    const w = r.write({ docId: "d1", revision: 1, format: "md", displayName: "x", sourcePath: null, sourceFingerprint: null }, big);
+    await new Promise((res) => setTimeout(res, 1));
+    await Promise.all([w, r.discard("d1")]);
+    expect(await r.list()).toEqual([]);
+  });
+
+  it("Lưu bản sao đè lên chính tệp nguồn vẫn kiểm xung đột", async () => {
+    const p = path.join(dir, "n.md");
+    writeFileSync(p, "a");
+    const s = svc();
+    const d = await s.open(p);
+    await new Promise((res) => setTimeout(res, 20));
+    writeFileSync(p, "sửa ngoài dài hơn");
+    nextSavePath = p;
+    await expect(s.save({ docId: d.ref.id, mode: "saveCopy", bytes: new TextEncoder().encode("b"), format: "md", suggestedName: "n.md" })).rejects.toMatchObject({ code: "FILE_CHANGED" });
+    expect(readFileSync(p, "utf8")).toBe("sửa ngoài dài hơn");
+  });
+});
+
+describe("trích dẫn tham số cmd.exe", async () => {
+  const { quoteCmdArg } = await import("../src/main/integrations");
+  it("đường dẫn có khoảng trắng và ký tự đặc biệt", () => {
+    expect(quoteCmdArg("C:\\Users\\Nguyen Van A\\Documents")).toBe('"C:\\Users\\Nguyen Van A\\Documents"');
+    expect(quoteCmdArg("a&b")).toBe('"a^&b"');
+    expect(quoteCmdArg("plain")).toBe("plain");
+  });
+});

@@ -8,8 +8,17 @@ export const MAX_RECENT = 50;
 
 export class RecentStore {
   private store: JsonStore<{ v: 1; items: RecentEntry[] }>;
+  private file: string;
   constructor(dir: string) {
-    this.store = new JsonStore(path.join(dir, "recent.json"), () => ({ v: 1, items: [] }));
+    this.file = path.join(dir, "recent.json");
+    this.store = new JsonStore(this.file, () => ({ v: 1, items: [] }));
+  }
+  /** Đọc-sửa-ghi tuần tự để mở nhiều tệp cùng lúc không làm mất mục. */
+  private mutate(fn: (items: RecentEntry[]) => RecentEntry[]): Promise<void> {
+    return withFileLock(this.file + "#rmw", async () => {
+      const data = await this.store.read();
+      await this.store.write({ v: 1, items: fn(data.items) });
+    });
   }
   async list(): Promise<RecentEntry[]> {
     const { items } = await this.store.read();
@@ -24,31 +33,24 @@ export class RecentStore {
   async add(p: string): Promise<void> {
     const fmt = formatFromName(p);
     if (!fmt) return;
-    const data = await this.store.read();
-    const prev = data.items.find((e) => e.path === p);
-    const items = data.items.filter((e) => e.path !== p);
-    items.unshift({ path: p, name: baseName(p), format: fmt, openedAt: Date.now(), pinned: prev?.pinned ?? false });
-    const pinned = items.filter((e) => e.pinned);
-    const rest = items.filter((e) => !e.pinned).slice(0, MAX_RECENT);
-    await this.store.write({ v: 1, items: [...pinned, ...rest] });
+    await this.mutate((all) => {
+      const prev = all.find((e) => e.path === p);
+      const items = all.filter((e) => e.path !== p);
+      items.unshift({ path: p, name: baseName(p), format: fmt, openedAt: Date.now(), pinned: prev?.pinned ?? false });
+      return [...items.filter((e) => e.pinned), ...items.filter((e) => !e.pinned).slice(0, MAX_RECENT)];
+    });
   }
   async pin(p: string, pinned: boolean) {
-    const data = await this.store.read();
-    data.items = data.items.map((e) => (e.path === p ? { ...e, pinned } : e));
-    await this.store.write(data);
+    await this.mutate((all) => all.map((e) => (e.path === p ? { ...e, pinned } : e)));
     return this.list();
   }
   /** Bỏ khỏi danh sách — không xóa tệp. */
   async remove(p: string) {
-    const data = await this.store.read();
-    data.items = data.items.filter((e) => e.path !== p);
-    await this.store.write(data);
+    await this.mutate((all) => all.filter((e) => e.path !== p));
     return this.list();
   }
   async replacePath(oldPath: string, newPath: string) {
-    const data = await this.store.read();
-    data.items = data.items.filter((e) => e.path !== newPath).map((e) => (e.path === oldPath ? { ...e, path: newPath, name: baseName(newPath) } : e));
-    await this.store.write(data);
+    await this.mutate((all) => all.filter((e) => e.path !== newPath).map((e) => (e.path === oldPath ? { ...e, path: newPath, name: baseName(newPath) } : e)));
   }
   async has(p: string): Promise<boolean> {
     return (await this.store.read()).items.some((e) => e.path === p);
@@ -144,8 +146,11 @@ export class RecoveryStore {
   }
   async discard(docId: string) {
     const f = this.files(docId);
-    await fsp.rm(f.meta, { force: true });
-    await fsp.rm(f.bin, { force: true });
+    // Cùng khóa với write: bản ghi đang dở không thể "hồi sinh" sau khi đã bỏ.
+    await withFileLock(f.bin, async () => {
+      await fsp.rm(f.meta, { force: true });
+      await fsp.rm(f.bin, { force: true });
+    });
   }
 }
 

@@ -27,7 +27,7 @@ export class PathScope {
     const norm = (s: string) => (ci ? s.toLowerCase() : s);
     return this.roots.some((r) => {
       const rel = path.relative(norm(r), norm(real));
-      return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+      return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
     });
   }
   async forRead(p: string): Promise<string> {

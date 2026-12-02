@@ -2,13 +2,20 @@ import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent as RP
 import type { Deck, Para, Shape } from "@taki/pptx-engine";
 import { isComposing } from "@taki/ui";
 import { snapBox, type Guide } from "./ops";
-import { domToParagraphs, paragraphsToHtml } from "./richtext";
+import { domToParagraphs, paragraphsToHtml, sameParagraphs } from "./richtext";
 import { px, ShapeView, SlideView } from "./render";
 
 type Geo = { x: number; y: number; w: number; h: number; rot: number };
 type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 const PLACEHOLDER = "Nhấp đúp để nhập chữ";
+/** Lời nhắc theo vai trò ô (tiêu đề/phụ đề) giống quy ước PowerPoint. */
+function hintFor(s: Shape): string {
+  const type = s.placeholder?.type ?? "";
+  if (type === "title" || type === "ctrTitle" || /^Tiêu đề/.test(s.name ?? "")) return "Nhấp đúp để thêm tiêu đề";
+  if (type === "subTitle" || /^Phụ đề/.test(s.name ?? "")) return "Nhấp đúp để thêm phụ đề";
+  return PLACEHOLDER;
+}
 
 interface Drag {
   mode: "move" | "resize" | "rotate";
@@ -266,7 +273,7 @@ export function Canvas(p: CanvasProps) {
                       <InlineText shape={s} onCommit={(paras) => p.onText(s.id, paras)} editorRef={p.editorRef} onExit={() => p.setEditingId(null)} />
                     </ShapeView>
                   ) : (
-                    <ShapeView shape={shown} placeholder={s.paragraphs && s.kind === "text" ? PLACEHOLDER : undefined} />
+                    <ShapeView shape={shown} placeholder={s.paragraphs && s.kind === "text" ? hintFor(s) : undefined} />
                   )}
                 </div>
               );
@@ -331,7 +338,7 @@ function InlineText({ shape, onCommit, onExit, editorRef }: { shape: Shape; onCo
     const r = s.paragraphs?.[0]?.runs[0];
     const { text: _t, ...props } = r ?? { text: "" };
     const paras = domToParagraphs(el, props);
-    if (JSON.stringify(paras) !== JSON.stringify(s.paragraphs ?? [])) cb(paras);
+    if (!sameParagraphs(paras, s.paragraphs)) cb(paras);
   }, []);
 
   useLayoutEffect(() => {

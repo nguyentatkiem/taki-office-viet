@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { Banner, Button, Field, FindBar, Icon, Modal, ToolButton, escapeHtml, isComposing, mod, printDocument, type EditorHandle, type EditorProps } from "@taki/ui";
+import { Banner, Button, Field, FindBar, Modal, ToolButton, escapeHtml, isComposing, mod, printDocument, type EditorHandle, type EditorProps } from "@taki/ui";
 import { parseNumber, vnFindAll, vnIncludes } from "@taki/vn-tools";
 import {
   a1,
@@ -11,7 +11,6 @@ import {
   deleteCols,
   deleteRows,
   editText,
-  formatCellValue,
   formatValue,
   insertCols,
   insertRows,
@@ -22,7 +21,6 @@ import {
   newWorkbook,
   normRange,
   offsetFormula,
-  parseA1,
   parseInput,
   parseKey,
   parseRangeA1,
@@ -39,7 +37,7 @@ import {
   type Range,
   type SheetModel,
   type WorkbookModel,
-  type XlsxHandle,
+  cloneWorkbook,
 } from "@taki/xlsx-gateway";
 import { CsvImportDialog, ImportSummary, type CsvImportDone } from "./CsvImport";
 import { FilterMenu } from "./FilterMenu";
@@ -48,7 +46,6 @@ import { FORMAT_OPTIONS, Ribbon, type Act, type RibbonTab } from "./Ribbon";
 import {
   applyChanges,
   computeLayout,
-  isFilterActive,
   parseMerges,
   restoreWorkbook,
   single,
@@ -112,7 +109,8 @@ const tsvCell = (s: string) => (/[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}
 
 export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetEditor({ doc, host, active }, ref) {
   const modelRef = useRef<WorkbookModel>(newWorkbook());
-  const handleRef = useRef<XlsxHandle | undefined>(undefined);
+  /** Bytes XLSX gốc: mỗi lần lưu dựng lại từ đây + toàn bộ thay đổi trong model (lưu không làm đổi model/hoàn tác). */
+  const origBytesRef = useRef<Uint8Array | null>(null);
   const [ver, setVer] = useState(0);
   const bump = useCallback(() => setVer((v) => v + 1), []);
   const [loading, setLoading] = useState(true);
@@ -163,7 +161,7 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
           const r = await loadXlsx(doc.bytes);
           if (!alive) return;
           modelRef.current = r.model;
-          handleRef.current = r.handle;
+          origBytesRef.current = doc.bytes.slice();
           setWarnings(r.warnings);
         }
       } catch (e) {
@@ -464,11 +462,16 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
           put(r, c, cell ? { ...cell, f: cell.f ? (internal.cut ? cell.f : offsetFormula(cell.f, dr + rr * h, dc + cc * w)) : undefined, styleChanged: true } : undefined);
         }));
       rows = h * repR; cols = w * repC;
-      if (internal.cut && internal.sheet === si) {
-        internal.cells.forEach((row, i) => row.forEach((_, j) => {
-          const k = key(internal.origin.r + i, internal.origin.c + j);
-          if (!touched.has(k)) ch.push({ sheet: si, k, before: sheet.cells.get(k), after: undefined });
-        }));
+      if (internal.cut) {
+        // Cắt rồi dán (cùng hoặc khác sheet): xóa ô nguồn trên đúng sheet nguồn, một lần duy nhất.
+        const srcSheet = modelRef.current.sheets[internal.sheet];
+        if (srcSheet) {
+          internal.cells.forEach((row, i) => row.forEach((_, j) => {
+            const k = key(internal.origin.r + i, internal.origin.c + j);
+            if (internal.sheet === si && touched.has(k)) return;
+            ch.push({ sheet: internal.sheet, k, before: srcSheet.cells.get(k), after: undefined });
+          }));
+        }
         clip.current = null;
       }
     } else {
@@ -809,19 +812,10 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
   useImperativeHandle(ref, (): EditorHandle => ({
     async serialize() {
       if (editing) commitEdit();
-      const bytes = await saveXlsx(modelRef.current, handleRef.current);
-      if (!handleRef.current) {
-        // Lần lưu sau ghi vào workbook đã ghi để giữ id sheet ổn định.
-        const r = await loadXlsx(bytes);
-        handleRef.current = r.handle;
-        r.model.sheets.forEach((s, i) => {
-          const cur = modelRef.current.sheets[i];
-          if (cur) cur.sourceId = s.sourceId;
-        });
-      }
-      // Ảnh chụp cấu trúc trước khi lưu không còn khớp với tệp đã ghi.
-      undo.current = undo.current.filter((e) => e.kind === "cells");
-      redo.current = redo.current.filter((e) => e.kind === "cells");
+      // Không đụng model đang sửa: lưu bản sao lên workbook nạp mới từ bytes gốc. Snapshot phục hồi định kỳ
+      // cũng gọi serialize nên tuyệt đối không được xóa lịch sử hoàn tác ở đây.
+      const base = origBytesRef.current ? (await loadXlsx(origBytesRef.current)).handle : undefined;
+      const bytes = await saveXlsx(cloneWorkbook(modelRef.current), base);
       bump();
       return bytes;
     },

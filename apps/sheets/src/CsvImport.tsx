@@ -70,7 +70,8 @@ export function CsvImportDialog(props: {
 
   const result: ImportResult | null = useMemo(() => {
     if (!table.length) return null;
-    return applySchema([header, ...body], { hasHeader: true, schema });
+    const lines = parsed?.lines ?? [];
+    return applySchema([header, ...body], { hasHeader: true, schema, lines: hasHeader ? lines.slice(1) : lines });
   }, [table, hasHeader, JSON.stringify(schema)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const warnings = useMemo(() => {

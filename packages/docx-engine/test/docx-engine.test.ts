@@ -112,3 +112,46 @@ describe("htmlToMarkdown", () => {
     expect(htmlToMarkdown('<ul data-type="taskList"><li data-checked="true"><label><input type="checkbox"></label><div><p>Xong</p></div></li></ul>')).toBe("- [x] Xong\n");
   });
 });
+
+describe("hồi quy sau rà soát", () => {
+  const PNG_1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+  it("ký tự điều khiển không làm hỏng document.xml (item 7)", async () => {
+    const bytes = await exportDocx("<p>Dán\u0007 từ Word\u0001 và PDF\u0008</p><p>Dòng 1\u000bDòng 2\u000cTrang mới</p>");
+    const zip = await JSZip.loadAsync(bytes);
+    const xml = await zip.file("word/document.xml")!.async("string");
+    expect(/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(xml)).toBe(false);
+    expect(xml).toContain('w:br w:type="page"');
+    const { html } = await importDocx(bytes);
+    expect(html).toContain("Dán từ Word và PDF");
+    expect(html).toContain("Dòng 1");
+    expect(html).toContain("Trang mới");
+  });
+
+  it("đoạn trống được giữ khi mở lại (item 8)", async () => {
+    const bytes = await exportDocx("<p>Một</p><p></p><p></p><p>Hai</p>");
+    const { html } = await importDocx(bytes);
+    expect((html.match(/<p><\/p>/g) ?? []).length).toBe(2);
+  });
+
+  it("ảnh trong liên kết không bị mất (item 9)", async () => {
+    const bytes = await exportDocx(`<p><a href="https://example.com"><img src="${PNG_1x1}" alt="logo"> Trang chủ</a></p>`);
+    const xml = await (await JSZip.loadAsync(bytes)).file("word/document.xml")!.async("string");
+    expect(xml).toContain("<w:hyperlink");
+    expect(xml).toMatch(/<w:hyperlink[^]*<w:drawing>[^]*<\/w:hyperlink>/);
+  });
+
+  it("<ol start> được giữ (item 11)", async () => {
+    const bytes = await exportDocx('<ol start="5"><li>Năm</li><li>Sáu</li></ol><ol><li>Một</li></ol>');
+    const numbering = await (await JSZip.loadAsync(bytes)).file("word/numbering.xml")!.async("string");
+    expect(numbering).toContain('w:start w:val="5"');
+  });
+
+  it("khối lồng trong phần tử nội dòng không bị mất", async () => {
+    const bytes = await exportDocx('<span style="color:#ff0000"><p>Đoạn A</p><p>Đoạn B</p></span><a href="https://x.vn"><div>Khối trong liên kết</div></a>');
+    const { html } = await importDocx(bytes);
+    expect(html).toContain("Đoạn A");
+    expect(html).toContain("Đoạn B");
+    expect(html).toContain("Khối trong liên kết");
+  });
+});

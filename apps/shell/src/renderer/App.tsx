@@ -167,6 +167,11 @@ export function App() {
         if (ok === "copy") mode = "saveCopy";
         else update(tabId, (x) => ({ ...x, warningsAcked: true }));
       }
+      if (tab.staleSource && mode === "save" && !force) {
+        setConflict({ tabId, mode });
+        update(tabId, (x) => ({ ...x, state: "conflict" }));
+        return false;
+      }
       const revAtStart = tab.revision;
       savingRef.current.add(tabId);
       update(tabId, (x) => ({ ...x, state: "saving" }));
@@ -202,7 +207,9 @@ export function App() {
             ref: { ...saved.ref },
             doc: { ...x.doc, displayName: saved.ref.displayName, format: saved.ref.format, readOnly: false },
             savedRevision: revAtStart,
+            snapshotRevision: Math.min(x.snapshotRevision, revAtStart),
             external: undefined,
+            staleSource: false,
           }));
           if (tab.recoveredFrom) void taki.recovery.discard(tab.recoveredFrom);
           toast(t("toast.saved", { name: saved.ref.displayName }), "success");
@@ -211,7 +218,7 @@ export function App() {
         return mode !== "saveCopy";
       } finally {
         savingRef.current.delete(tabId);
-        update(tabId, (x) => ({ ...x, state: x.ref.access === "read" ? "readOnly" : isDirty(x) ? "dirty" : "clean" }));
+        update(tabId, (x) => (x.state === "conflict" ? x : { ...x, state: x.ref.access === "read" ? "readOnly" : isDirty(x) ? "dirty" : "clean" }));
       }
     },
     [confirm, update],
@@ -446,7 +453,9 @@ export function App() {
             { docId: tab.id, revision: rev, format: NATIVE_SAVE[tab.editor], displayName: tab.ref.displayName, sourcePath: tab.ref.path, sourceFingerprint: tab.ref.fingerprint },
             bytes,
           );
-          update(tab.id, (x) => ({ ...x, snapshotRevision: rev }));
+          const now = tabsRef.current.find((x) => x.id === tab.id);
+          if (!now || !isDirty(now) || now.savedRevision >= rev) await taki.recovery.discard(tab.id);
+          else update(tab.id, (x) => ({ ...x, snapshotRevision: rev }));
         } catch (e) {
           console.warn("snapshot failed", e);
         }
@@ -472,9 +481,22 @@ export function App() {
         if (o?.ok && o.value) ref = o.value.ref;
       }
       if (!ref) ref = await taki.registerUntitled(meta.format, `${meta.displayName} (khôi phục)`);
-      const tab = makeTab(ref, r.value.bytes, [], { revision: 1, savedRevision: 0, recoveredFrom: meta.docId, lastChangeAt: Date.now() });
+      const a = meta.sourceFingerprint;
+      const b = ref.fingerprint;
+      const sourceChanged = !!meta.sourcePath && !!a && (!b || a.size !== b.size || a.mtimeMs !== b.mtimeMs);
+      const existing = tabsRef.current.find((x) => x.id === ref!.id);
+      const tab = makeTab(ref, r.value.bytes, [], {
+        revision: 1,
+        savedRevision: 0,
+        recoveredFrom: meta.docId,
+        lastChangeAt: Date.now(),
+        mountKey: (existing?.mountKey ?? 0) + 1,
+        staleSource: sourceChanged,
+        external: sourceChanged ? { deleted: false } : undefined,
+      });
       tab.state = "dirty";
       setTabs((list) => [...list.filter((x) => x.id !== ref!.id), tab]);
+      if (sourceChanged) toast(t("dialogs.recoverySourceChanged") + " Khi lưu, ứng dụng sẽ hỏi trước khi ghi đè.", "warning");
       setActive(ref.id);
       toast("Đã mở bản khôi phục. Hãy lưu để giữ thay đổi.", "info");
     },
@@ -666,7 +688,11 @@ export function App() {
           names={tabs.filter(isDirty).map((x) => x.ref.displayName)}
           onCancel={() => setQuitting(false)}
           onQuit={async (keepDrafts) => {
-            if (!keepDrafts) for (const x of tabsRef.current) await taki.recovery.discard(x.id).catch(() => undefined);
+            if (!keepDrafts)
+              for (const x of tabsRef.current) {
+                await taki.recovery.discard(x.id).catch(() => undefined);
+                if (x.recoveredFrom) await taki.recovery.discard(x.recoveredFrom).catch(() => undefined);
+              }
             taki.confirmQuit();
           }}
         />

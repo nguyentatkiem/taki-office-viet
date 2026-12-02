@@ -30,6 +30,8 @@ export interface CellModel {
   stale?: boolean;
   /** Style đã đổi trong phiên → ghi lại khi lưu. */
   styleChanged?: boolean;
+  /** Chữ ký giá trị lúc tải (ô không công thức) — ô không đổi thì giữ nguyên giá trị gốc khi lưu. */
+  src?: string;
 }
 
 export type StructuralOp = { kind: "rows" | "cols"; at: number; delta: number };
@@ -61,6 +63,8 @@ export interface SheetModel {
 export interface WorkbookModel {
   sheets: SheetModel[];
   activeSheet: number;
+  /** Tên được định nghĩa: tên viết thường → "Sheet!$A$1:$B$2". */
+  names?: Record<string, string>;
 }
 
 export const DEFAULT_COL_PX = 88;

@@ -215,3 +215,26 @@
 .ps-presenter-hint { font-size: 12px; color: #888; }
 .ps-present.is-presenter { cursor: default; }
 .ps-single { display: contents; }
+
+/* ---- Sửa bảng ---- */
+.ps-tab.is-context { color: #8b5cf6; font-weight: 600; }
+.ps-tab.is-context.is-active { border-bottom-color: #8b5cf6; color: #6d28d9; }
+.ps-sel.is-table { pointer-events: none; }
+.ps-sel.is-table .ps-handle, .ps-sel.is-table .ps-tbl-move { pointer-events: auto; }
+.ps-tbl-move { position: absolute; left: -22px; top: -22px; width: 18px; height: 18px; display: grid; place-items: center; background: #fff; border: 1px solid #1f6feb; border-radius: 3px; font-size: 12px; line-height: 1; color: #1f6feb; cursor: move; user-select: none; }
+.ps-tbl-edit { cursor: cell; }
+.ps-tbl-edit td { position: relative; }
+.ps-tbl-edit td.is-cell-sel::after { content: ""; position: absolute; inset: 0; background: rgba(31, 111, 235, 0.18); outline: 2px solid #1f6feb; outline-offset: -2px; pointer-events: none; }
+.ps-cell-edit { min-height: 1.2em; cursor: text; }
+.ps-tbl-edit td:has(.ps-cell-edit) { outline: 2px solid #1f6feb; outline-offset: -2px; }
+.ps-tbl-colbar { position: absolute; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 2; }
+.ps-tbl-rowbar { position: absolute; left: 0; right: 0; height: 6px; cursor: row-resize; z-index: 2; }
+.ps-tbl-colbar:hover, .ps-tbl-rowbar:hover { background: rgba(31, 111, 235, 0.35); }
+.ps-tblpick { padding: 8px; min-width: 0; }
+.ps-tblpick-grid { display: grid; gap: 2px; }
+.ps-tblpick-row { display: flex; gap: 2px; }
+.ps-tblpick-row button { width: 16px; height: 16px; padding: 0; border: 1px solid var(--border-strong, #c8ccd2); background: var(--surface, #fff); border-radius: 2px; cursor: pointer; }
+.ps-tblpick-row button.is-on { background: #c7dbfb; border-color: #1f6feb; }
+.ps-tblpick-label { margin-top: 6px; font-size: 12px; color: var(--text-2); text-align: center; }
+.ps-hint { max-width: 300px; font-size: 12px; color: var(--text-2); line-height: 1.4; white-space: normal; }
+.ps-small.is-active { background: var(--chrome, #eef1f5); font-weight: 600; }

@@ -7,6 +7,7 @@ export { parseXml, serializeXml } from "./xml";
 export { parseChartXml, buildChartXml, buildChartWorkbook, sampleChart } from "./charts";
 export { THEME_PRESETS, THEME_COLOR_KEYS, themed, themedShape, themedSlide, schemeKey } from "./theme";
 export { parseTransition, buildTransition } from "./transitions";
+export * from "./table";
 
 import type { PptxHandle } from "./load";
 

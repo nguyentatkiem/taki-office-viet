@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NATIVE_SAVE, replaceExt, type DocFormat, type ErrorPayload, type ExportFormat, type RecoverySnapshotMeta, type UserSettings } from "@taki/core";
 import { setLocale, t } from "@taki/i18n";
-import { Icon, isComposing, mod, nextAiRequestId, type AiService, type EditorHandle, type EditorHost, type ToolHost } from "@taki/ui";
+import { Icon, isComposing, mod, nextAiRequestId, type AiService, type EditorHandle, type EditorHost, type ExportPayload, type ToolHost } from "@taki/ui";
 import type { ClassifiedFile, ForeignLock, MenuCommand, OpenedDocument, Result, SaveMode } from "../shared/api";
 import { taki } from "./bridge";
+import { needsPdfPrint, pdfToPrintHtml } from "./printPdf";
 import { CommandBar } from "./CommandBar";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette";
 import { chooseOpenModes, lockText, presenceText } from "./collab";
@@ -314,7 +315,7 @@ export function App() {
     try {
       // Chốt snapshot trước khi hỏi đường dẫn — thay đổi sau đó không lọt vào bản xuất.
       const payload = format === NATIVE_SAVE[tab.editor] ? { bytes: await h.serialize() } : await h.exportAs(format as ExportFormat);
-      if (!payload.bytes && !("printHtml" in payload && payload.printHtml)) {
+      if (!payload.bytes && !("printHtml" in payload && payload.printHtml) && !("pdfOptions" in payload && payload.pdfOptions?.sections?.length)) {
         setJob({ state: "failed", error: t("errors.FEATURE_UNAVAILABLE") });
         toast(t("errors.FEATURE_UNAVAILABLE"), "warning");
         return;
@@ -343,9 +344,28 @@ export function App() {
     const h = handles.current.get(tabId);
     if (!h) return;
     if (tabsRef.current.find((x) => x.id === tabId)?.editor === "pdf") return toast("In PDF trực tiếp chưa hỗ trợ — dùng Lưu bản sao rồi in bằng trình đọc PDF của hệ thống.", "info");
-    const payload = await h.exportAs("pdf").catch(() => ({}) as { printHtml?: string });
-    if (!payload.printHtml) return toast(t("errors.FEATURE_UNAVAILABLE"), "warning");
-    const r = await taki.print(payload.printHtml);
+    const payload = await h.exportAs("pdf").catch(() => ({}) as ExportPayload);
+    const secs = payload.pdfOptions?.sections;
+    if (!payload.printHtml && !secs?.length) return toast(t("errors.FEATURE_UNAVAILABLE"), "warning");
+    let html = payload.printHtml ?? "";
+    if (secs?.length && !needsPdfPrint(payload.pdfOptions!) && !html) html = secs[0].html;
+    // DOC-05: Word nhiều section / có đầu-chân trang → in đúng bản PDF đã dựng (khổ, đầu/chân trang từng trang).
+    else if (secs?.length && needsPdfPrint(payload.pdfOptions!)) {
+      const job = { canceled: false };
+      toast("Đang chuẩn bị bản in…", "info", [{ label: "Hủy", run: () => void (job.canceled = true) }]);
+      const pdf = await taki.renderPdf({ pdfOptions: payload.pdfOptions });
+      if (!pdf.ok) return toast(errorText(pdf.error), "error");
+      if (job.canceled) return;
+      try {
+        const out = await pdfToPrintHtml(pdf.value, { isCanceled: () => job.canceled });
+        if (!out) return toast("Đã hủy in.", "info");
+        html = out;
+      } catch (e) {
+        console.error(e);
+        return toast(t("errors.PROCESS_FAILED"), "error");
+      }
+    }
+    const r = await taki.print(html);
     if (!r.ok) toast(errorText(r.error), "error");
   }, []);
 
@@ -901,7 +921,7 @@ export function App() {
           onPreview={async () => {
             const h = handles.current.get(exportFor);
             const p = await h?.exportAs("pdf").catch(() => null);
-            setExportPreview(p?.printHtml ?? "<p style='font-family:sans-serif;padding:16px'>Không dựng được bản xem trước.</p>");
+            setExportPreview(p?.printHtml ?? p?.pdfOptions?.sections?.[0]?.html ?? "<p style='font-family:sans-serif;padding:16px'>Không dựng được bản xem trước.</p>");
           }}
           onExport={(f, name, openAfter) => void exportTab(exportFor, f, name, openAfter)}
           onShow={(p) => void taki.shell.showInFolder(p)}

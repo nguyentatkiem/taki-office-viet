@@ -11,13 +11,18 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { _electron: electron } = require("playwright");
 const JSZip = require("jszip");
-const { AlignmentType, Document, Footer, Header, Packer, PageNumber, Paragraph, TextRun } = require("docx");
+const { AlignmentType, Document, Footer, Header, ImageRun, Packer, PageNumber, PageOrientation, Paragraph, TextRun } = require("docx");
+const zlib = require("node:zlib");
+const { randomBytes } = require("node:crypto");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const shots = path.join(root, "tests/e2e/.tmp/docx-hf");
 mkdirSync(shots, { recursive: true });
-const work = mkdtempSync(path.join(os.tmpdir(), "taki-dhf-"));
+// DOCS_WORK: thư mục làm việc có tên tự nhiên khi chụp ảnh cho hướng dẫn (đường dẫn hiện trên thanh trạng thái).
+const work = process.env.DOCS_WORK ? (mkdirSync(process.env.DOCS_WORK, { recursive: true }), process.env.DOCS_WORK) : mkdtempSync(path.join(os.tmpdir(), "taki-dhf-"));
 const saveDir = path.join(work, "out");
 mkdirSync(saveDir);
+const printDir = path.join(work, "in");
+mkdirSync(printDir);
 let failed = 0;
 const check = (name, cond, extra = "") => {
   console.log(`${cond ? "PASS" : "FAIL"}  ${name}${extra ? " — " + extra : ""}`);
@@ -31,6 +36,32 @@ const hasSoffice = (() => {
     return false;
   }
 })();
+function pdfPageSizes(file) {
+  const out = execFileSync("pdfinfo", ["-f", "1", "-l", "999", file]).toString();
+  return [...out.matchAll(/Page\s+\d+ size:\s+([\d.]+) x ([\d.]+)/g)].map((m) => [Math.round(Number(m[1])), Math.round(Number(m[2]))]);
+}
+function pageText(file, n) {
+  return execFileSync("pdftotext", ["-f", String(n), "-l", String(n), "-layout", file, "-"]).toString();
+}
+/** PNG nhiễu (khó nén) cỡ ~bytes — để HTML in vượt xa giới hạn ~2 MB của URL data:. */
+function noisePng(w, h) {
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) randomBytes(w * 3).copy(raw, y * (w * 3 + 1) + 1);
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(td) >>> 0);
+    return Buffer.concat([len, td, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
 function pdfText(file) {
   return execFileSync("pdftotext", ["-layout", file, "-"]).toString();
 }
@@ -74,7 +105,7 @@ writeFileSync(
 );
 const origDoc = await part(fixture, "word/document.xml");
 
-const env = { ...process.env, TAKI_USER_DATA: path.join(work, "ud"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir };
+const env = { ...process.env, TAKI_USER_DATA: path.join(work, "ud"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir, TAKI_E2E_PRINT_DIR: printDir };
 const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
 const page = await app.firstWindow();
 const errors = [];
@@ -222,6 +253,131 @@ try {
     const p2 = execFileSync("pdftotext", ["-f", "2", "-l", "2", "-layout", f, "-"]).toString();
     check("PDF xuất: trang 1 dùng chân trang riêng, trang 2 'Trang 2/N'", p1.includes("Trang bìa") && !/Trang 1\//.test(p1) && /Trang 2\/\d/.test(p2), `${p1.slice(-80)} | ${p2.slice(-60)}`);
   } else check("PDF tài liệu mới xuất được", false);
+
+  // ---- 7) Hai section: A dọc (trang đầu riêng "Bìa A", đầu trang "Phần A"), B ngang ("Phần B"); chân trang "Trang x/N" ----
+  {
+    const lines = (tag, n) => Array.from({ length: n }, (_, i) => new Paragraph({ children: [run(`${tag} dòng ${i + 1}.`)] }));
+    const two = path.join(work, "Hai section.docx");
+    writeFileSync(
+      two,
+      await Packer.toBuffer(
+        new Document({
+          sections: [
+            {
+              properties: { titlePage: true },
+              headers: { default: new Header({ children: [new Paragraph({ children: [run("Phần A", { size: 20 })] })] }), first: new Header({ children: [new Paragraph({ children: [run("Bìa A", { size: 20 })] })] }) },
+              footers: { default: new Footer({ children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [run("Trang ", { size: 20 }), new TextRun({ children: [PageNumber.CURRENT] }), run("/", { size: 20 }), new TextRun({ children: [PageNumber.TOTAL_PAGES] })] })] }) },
+              children: lines("Mục A", 60),
+            },
+            {
+              properties: { page: { size: { orientation: PageOrientation.LANDSCAPE } } },
+              headers: { default: new Header({ children: [new Paragraph({ children: [run("Phần B", { size: 20 })] })] }) },
+              children: lines("Mục B", 30),
+            },
+          ],
+        }),
+      ),
+    );
+    if (hasSoffice) {
+      const lo = librePdf(two);
+      check("LibreOffice (đối chiếu): tệp mẫu có 'Bìa A', 'Phần A', 'Phần B'; trang 1 không có chân trang", lo.includes("Bìa A") && lo.includes("Phần A") && lo.includes("Phần B") && !/Trang 1\//.test(lo.split("\f")[0]));
+    }
+    await openPaths([two]);
+    await view().locator(".ProseMirror", { hasText: "Mục B dòng 30" }).waitFor({ timeout: 20000 });
+    const beforePdf = new Set(readdirSync(saveDir));
+    await menu("export-pdf");
+    let f = null;
+    for (let i = 0; i < 40 && !f; i++) {
+      await page.waitForTimeout(500);
+      const n = readdirSync(saveDir).find((x) => x.endsWith(".pdf") && !beforePdf.has(x));
+      if (n) f = path.join(saveDir, n);
+    }
+    if (!f) check("PDF hai section xuất được", false);
+    else {
+      await page.waitForTimeout(500);
+      const sizes = pdfPageSizes(f);
+      const N = sizes.length;
+      const texts = sizes.map((_, i) => pageText(f, i + 1));
+      const firstB = texts.findIndex((t) => t.includes("Mục B dòng 1."));
+      check("PDF: section A khổ dọc, section B khổ ngang", firstB > 0 && sizes.slice(0, firstB).every(([w, h]) => w < h) && sizes.slice(firstB).every(([w, h]) => w > h), JSON.stringify(sizes));
+      check("PDF: trang 1 dùng đầu trang 'Bìa A' (không 'Phần A')", texts[0].includes("Bìa A") && !texts[0].includes("Phần A"));
+      check("PDF: các trang còn lại của A có 'Phần A'", texts.slice(1, firstB).every((t) => t.includes("Phần A") && !t.includes("Phần B")));
+      check("PDF: mọi trang của B có 'Phần B' (không 'Phần A')", texts.slice(firstB).every((t) => t.includes("Phần B") && !t.includes("Phần A")));
+      // Trang đầu riêng mà không có chân trang trang đầu → chân trang trống (như Word/LibreOffice).
+      check("PDF: trang 1 không có chân trang; trang 2..N 'Trang k/N' (B kế thừa chân trang của A)", !/Trang \d/.test(texts[0]) && texts.slice(1).every((t, i) => t.includes(`Trang ${i + 2}/${N}`)), texts.map((t) => (/Trang \d+\/\d+/.exec(t) ?? ["-"])[0]).join(","));
+      check("Không còn cảnh báo 'dùng đầu/chân trang của section 1'", !(await page.locator(".sh-toasts", { hasText: "section 1" }).count()));
+
+      // ---- 8) In trực tiếp: cùng số trang, cùng khổ từng trang với bản PDF ----
+      const beforePrint = new Set(readdirSync(printDir));
+      await menu("print");
+      let pf = null;
+      for (let i = 0; i < 60 && !pf; i++) {
+        await page.waitForTimeout(500);
+        const n = readdirSync(printDir).find((x) => x.endsWith(".pdf") && !beforePrint.has(x));
+        if (n) pf = path.join(printDir, n);
+      }
+      if (!pf) check("In trực tiếp tạo bản in", false);
+      else {
+        await page.waitForTimeout(500);
+        const ps = pdfPageSizes(pf);
+        check("In: cùng số trang và khổ dọc/ngang từng trang như bản PDF", ps.length === N && ps.every(([w, h], i) => Math.abs(w - sizes[i][0]) <= 1 && Math.abs(h - sizes[i][1]) <= 1), `${JSON.stringify(ps)} vs ${JSON.stringify(sizes)}`);
+      }
+    }
+  }
+
+  // ---- 9) Tài liệu dài (≥ 15 trang, có đầu trang) + ảnh lớn (HTML in > 2 MB): xuất PDF và In đều được ----
+  {
+    const longFile = path.join(work, "Tài liệu dài.docx");
+    const png = noisePng(900, 900);
+    writeFileSync(
+      longFile,
+      await Packer.toBuffer(
+        new Document({
+          sections: [
+            {
+              headers: { default: new Header({ children: [new Paragraph({ children: [run("ĐẦU TRANG DÀI", { size: 20 })] })] }) },
+              footers: { default: new Footer({ children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [run("Trang ", { size: 20 }), new TextRun({ children: [PageNumber.CURRENT] })] })] }) },
+              children: [
+                new Paragraph({ children: [new ImageRun({ type: "png", data: png, transformation: { width: 300, height: 300 } })] }),
+                ...Array.from({ length: 420 }, (_, i) => new Paragraph({ children: [run(`Đoạn dài ${i + 1}.`)] })),
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+    await openPaths([longFile]);
+    await view().locator(".ProseMirror", { hasText: "Đoạn dài 420." }).waitFor({ timeout: 30000 });
+    const beforePdf = new Set(readdirSync(saveDir));
+    await menu("export-pdf");
+    let f = null;
+    for (let i = 0; i < 120 && !f; i++) {
+      await page.waitForTimeout(500);
+      const n = readdirSync(saveDir).find((x) => x.endsWith(".pdf") && !beforePdf.has(x));
+      if (n) f = path.join(saveDir, n);
+    }
+    if (!f) check("Xuất PDF tài liệu dài có ảnh lớn", false, await page.locator(".sh-toasts").innerText().catch(() => ""));
+    else {
+      await page.waitForTimeout(800);
+      const sizes = pdfPageSizes(f);
+      const texts = sizes.map((_, i) => pageText(f, i + 1));
+      const imgs = execFileSync("pdfimages", ["-list", f]).toString().split("\n").filter((l) => /^\s+\d+\s+\d+\s+image/.test(l)).length;
+      check("Xuất PDF tài liệu dài (≥ 15 trang) có ảnh lớn; mọi trang có đầu trang", sizes.length >= 15 && imgs >= 1 && texts.every((t) => t.includes("ĐẦU TRANG DÀI")), `${sizes.length} trang, ${imgs} ảnh`);
+      const beforePrint = new Set(readdirSync(printDir));
+      await menu("print");
+      let pf = null;
+      for (let i = 0; i < 240 && !pf; i++) {
+        await page.waitForTimeout(500);
+        const n = readdirSync(printDir).find((x) => x.endsWith(".pdf") && !beforePrint.has(x));
+        if (n) pf = path.join(printDir, n);
+      }
+      if (!pf) check("In tài liệu dài (≥ 15 trang)", false, await page.locator(".sh-toasts").innerText().catch(() => ""));
+      else {
+        await page.waitForTimeout(800);
+        check("In tài liệu dài: đủ số trang như bản PDF", pdfPageSizes(pf).length === sizes.length, `${pdfPageSizes(pf).length} vs ${sizes.length}`);
+      }
+    }
+  }
 } catch (e) {
   check("Không lỗi kịch bản", false, String(e.message).split("\n")[0]);
   await page.screenshot({ path: path.join(shots, "loi.png") }).catch(() => undefined);

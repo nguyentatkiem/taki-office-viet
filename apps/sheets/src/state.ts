@@ -5,7 +5,9 @@ import {
   key,
   parseRangeA1,
   snapshotSheet,
+  clonePivot,
   type CellModel,
+  type PivotModel,
   type Range,
   type SheetModel,
   type WorkbookModel,
@@ -37,8 +39,14 @@ export interface WbSnap {
   names?: Record<string, string>;
   nameDisplay?: Record<string, string>;
 }
+/** Trạng thái PivotTable của một sheet trước/sau (tự làm mới đi kèm một bước sửa ô). */
+export interface PivotMeta {
+  sheet: number;
+  before?: PivotModel[];
+  after?: PivotModel[];
+}
 export type HistoryEntry =
-  | { kind: "cells"; label: string; changes: CellChange[] }
+  | { kind: "cells"; label: string; changes: CellChange[]; pivots?: PivotMeta[] }
   | { kind: "wb"; label: string; before: WbSnap; after: WbSnap };
 
 export function snapWorkbook(m: WorkbookModel): WbSnap {
@@ -51,6 +59,16 @@ export function restoreWorkbook(m: WorkbookModel, s: WbSnap) {
     m.names = s.names ? { ...s.names } : undefined;
     m.nameDisplay = s.nameDisplay ? { ...s.nameDisplay } : undefined;
     m.namesChanged = true;
+  }
+}
+
+/** Áp trạng thái PivotTable đã ghi trong một bước hoàn tác. */
+export function applyPivotMeta(m: WorkbookModel, metas: PivotMeta[] | undefined, dir: "forward" | "back") {
+  for (const x of metas ?? []) {
+    const sheet = m.sheets[x.sheet];
+    if (!sheet) continue;
+    const v = dir === "forward" ? x.after : x.before;
+    sheet.pivots = v?.length ? v.map(clonePivot) : undefined;
   }
 }
 
@@ -251,7 +269,8 @@ export function parseMerges(sheet: SheetModel) {
 export const WARNING_TEXT: Record<string, string> = {
   chartsMayBeLost: "Tệp có biểu đồ không đọc được. Biểu đồ đó có thể không được giữ khi lưu đè — nên dùng Lưu bản sao.",
   chartsReadOnly: "Một số biểu đồ dùng nguồn dữ liệu phức tạp: được hiển thị và giữ nguyên khi lưu nhưng chỉ di chuyển/đổi kích thước được, chưa sửa được dữ liệu.",
-  pivotsMayBeLost: "Tệp có PivotTable. PivotTable chưa được hỗ trợ và có thể mất khi lưu — nên dùng Lưu bản sao.",
+  pivotsMayBeLost: "Tệp có PivotTable không đọc được. PivotTable đó có thể mất khi lưu — nên dùng Lưu bản sao.",
+  pivotsReadOnly: "Tệp có PivotTable dùng tính năng chưa hỗ trợ (trường tính toán, nguồn ngoài…): được giữ nguyên khi lưu, ô kết quả chỉ xem, Excel làm mới khi mở.",
   externalLinks: "Tệp có liên kết tới workbook khác. Liên kết ngoài không tự cập nhật; công thức hiển thị giá trị đã lưu.",
   macrosDropped: "Tệp có macro VBA. Macro không được chạy và sẽ không được giữ khi lưu.",
   drawingsMayBeLost: "Tệp có hình vẽ/ảnh. Một số đối tượng đồ họa có thể không được giữ khi lưu.",

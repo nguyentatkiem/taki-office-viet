@@ -245,3 +245,39 @@
 @media print { .xs-panel, .xs-dvbtn { display: none; } }
 .xs-tstyle > span { display: block; height: 8px; border: 1px solid var(--border); border-radius: 1px; }
 .xs-tstyle > em { font-style: normal; text-align: center; margin-top: 2px; }
+
+/* ---------- PivotTable (XLS-10) ---------- */
+.xs-pv { display: flex; flex-direction: column; gap: 12px; min-width: min(940px, 92vw); }
+.xs-pv-top { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: end; }
+.xs-pv-place { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; margin: 0; }
+.xs-pv-place legend { font-size: 12px; color: var(--text-2); padding: 0 4px; }
+.xs-pv-place .tk-input { width: 150px; }
+.xs-pv-body { display: grid; grid-template-columns: 220px 1fr; gap: 12px; min-height: 260px; }
+.xs-pv-fields { border: 1px solid var(--border); border-radius: 6px; padding: 6px; overflow: auto; max-height: 320px; }
+.xs-pv-h { font-weight: 600; font-size: 12px; color: var(--text-2); margin: 2px 2px 6px; }
+.xs-pv-field { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 3px 4px; border-radius: 4px; cursor: grab; }
+.xs-pv-field:hover { background: var(--chrome); }
+.xs-pv-field.is-used label { font-weight: 600; }
+.xs-pv-zones { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-width: 0; }
+.xs-pv-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
+.xs-pv-zone { border: 1px dashed var(--border-strong); border-radius: 6px; padding: 6px; min-height: 110px; max-height: 200px; overflow: auto; }
+.xs-pv-zone.is-over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.xs-pv-item { border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px; margin-bottom: 4px; background: var(--surface); cursor: grab; }
+.xs-pv-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.xs-pv-row .tk-select { height: 26px; font-size: 12px; }
+.xs-pv-move { max-width: 78px; }
+.xs-pv-row .tk-select:not(.xs-pv-move) { max-width: 120px; }
+.xs-pv-mini { border: 1px solid var(--border); background: var(--surface); border-radius: 4px; height: 24px; min-width: 24px; padding: 0 5px; cursor: pointer; font-size: 12px; color: var(--text); }
+.xs-pv-mini:hover { background: var(--chrome); }
+.xs-pv-filter { display: flex; flex-direction: column; gap: 2px; max-height: 140px; overflow: auto; margin-top: 4px; padding: 4px; border-top: 1px solid var(--border); }
+.xs-pv-empty { padding: 10px 4px; font-size: 12px; }
+.xs-pv-opts { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+.xs-pv-prev { border-top: 1px solid var(--border); padding-top: 8px; }
+.xs-pv-prevwrap { overflow: auto; max-height: 260px; }
+.xs-pv-table { border-collapse: collapse; font-size: 12px; }
+.xs-pv-table td { border: 1px solid var(--border); padding: 2px 8px; white-space: nowrap; }
+.xs-pv-table td.is-b { font-weight: 600; background: var(--chrome); }
+@media (max-width: 900px) {
+  .xs-pv-body { grid-template-columns: 1fr; }
+  .xs-pv-top { grid-template-columns: 1fr; }
+}

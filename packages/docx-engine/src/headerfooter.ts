@@ -7,6 +7,7 @@
  */
 import JSZip from "jszip";
 import { attr, children, innerOf, kids, PPR_ORDER, RPR_ORDER, SECTPR_ORDER, setChild, startTag, unescapeXml } from "./xmlscan";
+import { sectionEndBlocks, sectionPage, type SectionPage } from "./sections";
 
 export type HFKind = "header" | "footer";
 export type HFType = "default" | "first" | "even";
@@ -43,6 +44,8 @@ export interface HFSection {
   titlePg: boolean;
   landscape: boolean;
   parts: HFPart[];
+  /** Thiết lập trang, đánh số và đoạn kết thúc của section (đọc từ tệp; tài liệu mới không có). */
+  page?: SectionPage;
 }
 
 export interface HeaderFooterModel {
@@ -215,7 +218,9 @@ export async function readHeaderFooter(bytes: Uint8Array): Promise<HeaderFooterM
   const settings = (await zip.file("word/settings.xml")?.async("string")) ?? "";
   const rels = await relTargets(zip);
   const sections: HFSection[] = [];
-  for (const s of sectionList(doc)) {
+  const ends = sectionEndBlocks(doc);
+  const list = sectionList(doc);
+  for (const [si, s] of list.entries()) {
     const sk = kids(s.xml);
     const parts: HFPart[] = [];
     for (const ref of sk.filter((k) => k.name === "w:headerReference" || k.name === "w:footerReference")) {
@@ -229,7 +234,10 @@ export async function readHeaderFooter(bytes: Uint8Array): Promise<HeaderFooterM
     const pg = sk.find((k) => k.name === "w:pgSz")?.xml ?? "";
     const w = Number(attr(pg, "w:w") ?? 0);
     const h = Number(attr(pg, "w:h") ?? 0);
-    sections.push({ titlePg: on(sk.find((k) => k.name === "w:titlePg")?.xml), landscape: attr(pg, "w:orient") === "landscape" || (w > 0 && h > 0 && w > h), parts });
+    const page = sectionPage(s.xml);
+    // Section không phải section cuối kết thúc tại đoạn mang sectPr thứ si (cùng thứ tự với sectionList).
+    if (si < list.length - 1 && ends[si]) page.endBlock = ends[si];
+    sections.push({ titlePg: on(sk.find((k) => k.name === "w:titlePg")?.xml), landscape: attr(pg, "w:orient") === "landscape" || (w > 0 && h > 0 && w > h), parts, page });
   }
   if (!sections.length) sections.push({ titlePg: false, landscape: false, parts: [] });
   return { sections, evenAndOdd: on(/<w:evenAndOddHeaders\b[^>]*\/?>/.exec(settings)?.[0]) };

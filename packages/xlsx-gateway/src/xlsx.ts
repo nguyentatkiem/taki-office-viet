@@ -6,6 +6,7 @@ import { injectCharts, readCharts, sheetPathsOf } from "./charts";
 import { readCondFormats, writeCondFormats } from "./condfmt";
 import { DEFAULT_COL_PX, key, newSheet, parseKey, parseRangeA1, typeOf, usedExtent, type BorderLine, type CellBorder, type CellModel, type CellStyle, type CellValue, type FilterColumnModel, type SheetModel, type WorkbookModel } from "./model";
 import { readValidations, writeValidations } from "./validation";
+import { injectPivots, readPivots } from "./pivot";
 
 /** Handle giữ workbook gốc để ghi ngược, bảo toàn phần chưa sửa mà thư viện giữ được. */
 export interface XlsxHandle {
@@ -284,6 +285,25 @@ export async function loadXlsx(bytes: Uint8Array): Promise<LoadResult> {
   } catch {
     /* gói lạ: vẫn mở được dữ liệu */
   }
+  // PivotTable: ExcelJS bỏ qua → đọc thẳng từ gói; giữ nguyên văn khi ghi (sửa được nếu thuộc phạm vi hỗ trợ).
+  try {
+    const pv = await readPivots(bytes);
+    let all = 0;
+    for (const s of sheets) {
+      const list = pv.get(s.name);
+      if (list?.length) {
+        s.pivots = list;
+        all += list.length;
+      }
+    }
+    if (all) {
+      const wi = warnings.indexOf("pivotsMayBeLost");
+      if (wi >= 0) warnings.splice(wi, 1);
+      if (sheets.some((s) => s.pivots?.some((p) => p.readOnly))) warnings.push("pivotsReadOnly");
+    }
+  } catch {
+    /* giữ cảnh báo pivotsMayBeLost */
+  }
   const view = (wb.views?.[0] as { activeTab?: number } | undefined)?.activeTab;
   if (typeof view === "number" && sheets[view]?.state === "visible") model.activeSheet = view;
   const rc = recalc(model);
@@ -456,6 +476,7 @@ export async function saveXlsx(model: WorkbookModel, handle?: XlsxHandle): Promi
   let out = new Uint8Array(buf as ArrayBuffer);
   out = await writeFilterColumns(out, model);
   out = await injectCharts(out, model);
+  out = await injectPivots(out, model);
   return out;
 }
 

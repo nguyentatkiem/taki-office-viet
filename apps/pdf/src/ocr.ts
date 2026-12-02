@@ -5,7 +5,7 @@ import vieUrl from "@tesseract.js-data/vie/4.0.0_best_int/vie.traineddata.gz?url
 import engUrl from "@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url";
 import ocrFontUrl from "../../../packages/pdf-ops/assets/JetBrainsMono-Regular.ttf?url";
 import { TakiError } from "@taki/core";
-import { normalizeOcr, type OcrPage } from "@taki/pdf-ops";
+import { normalizeOcr, orientationScore, pickOrientation, type OcrPage, type Orientation } from "@taki/pdf-ops";
 
 /**
  * OCR offline (PDF-05) bằng tesseract.js: worker, lõi wasm và dữ liệu ngôn ngữ đều là tài sản đóng gói cục bộ — không CDN.
@@ -130,4 +130,39 @@ export function ocrLayerFont(): Promise<Uint8Array> {
       throw e;
     });
   return fontCache;
+}
+
+/** Xoay ảnh theo chiều kim đồng hồ `deg` (và thu nhỏ `scale`) — dùng để dò hướng chữ và nhận dạng trang scan nằm ngang/ngược. */
+export function rotateCanvas(src: HTMLCanvasElement, deg: Orientation, scale = 1): HTMLCanvasElement {
+  const w = src.width * scale;
+  const h = src.height * scale;
+  const swap = deg === 90 || deg === 270;
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(swap ? h : w));
+  c.height = Math.max(1, Math.round(swap ? w : h));
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#fff";
+  g.fillRect(0, 0, c.width, c.height);
+  g.translate(c.width / 2, c.height / 2);
+  g.rotate((deg * Math.PI) / 180);
+  g.drawImage(src, -w / 2, -h / 2, w, h);
+  return c;
+}
+
+/** Tỉ lệ ảnh thu nhỏ khi dò hướng (200 dpi × 0,6 ≈ 120 dpi — đủ đọc chữ thường, nhanh gấp ~3 lần). */
+export const ORIENT_PROBE_SCALE = 0.6;
+
+/**
+ * Dò hướng chữ của trang (không có dữ liệu OSD trong bản build): điểm 0° lấy từ kết quả nhận dạng đầy đủ đã có
+ * (không nhận dạng lại), rồi thử ảnh thu nhỏ ở 90/270/180°. Dừng sớm khi một hướng đã rõ ràng vượt trội.
+ */
+export async function detectOrientation(session: OcrSession, page: number, canvas: HTMLCanvasElement, upright: OcrPage): Promise<{ deg: Orientation; scores: Partial<Record<Orientation, number>> }> {
+  const scores: Partial<Record<Orientation, number>> = { 0: orientationScore(upright) };
+  for (const d of [90, 270, 180] as const) {
+    const r = await session.recognize(page, rotateCanvas(canvas, d, ORIENT_PROBE_SCALE));
+    scores[d] = orientationScore(r);
+    const others = Object.entries(scores).filter(([k]) => Number(k) !== d).map(([, v]) => v ?? 0);
+    if (scores[d]! >= 80 && scores[d]! >= 4 * Math.max(...others, 1)) break;
+  }
+  return { deg: pickOrientation(scores), scores };
 }

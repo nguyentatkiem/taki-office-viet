@@ -1,4 +1,4 @@
-import { newId, schemeKey, type Deck, type Para, type Run, type Shape, type Slide, type ThemeModel } from "@taki/pptx-engine";
+import { newId, schemeKey, type Deck, type Para, type Run, type Shape, type Slide, type ThemeModel, scaleTable } from "@taki/pptx-engine";
 
 /** Thao tác thuần trên deck (bất biến): mỗi hàm trả về deck mới. */
 
@@ -220,7 +220,12 @@ export function resizeDeck(deck: Deck, size: { cx: number; cy: number }, mode: "
   const fx = size.cx / deck.size.cx;
   const fy = size.cy / deck.size.cy;
   // Con của nhóm dùng tọa độ slide tuyệt đối → co giãn cùng tỉ lệ để hiển thị khớp với tệp đã lưu.
-  const scale = (sh: Shape): Shape => ({ ...sh, x: Math.round(sh.x * fx), y: Math.round(sh.y * fy), w: Math.round(sh.w * fx), h: Math.round(sh.h * fy), children: sh.children?.map(scale) });
+  const scale = (sh: Shape): Shape => {
+    const n: Shape = { ...sh, x: Math.round(sh.x * fx), y: Math.round(sh.y * fy), w: Math.round(sh.w * fx), h: Math.round(sh.h * fy), children: sh.children?.map(scale) };
+    // Bảng: độ rộng cột/chiều cao hàng thật nằm trong a:tbl → co giãn cùng khung.
+    if (sh.table && sh.editable) n.table = scaleTable(sh.table, fx, fy);
+    return n;
+  };
   const slides =
     mode === "keep"
       ? deck.slides

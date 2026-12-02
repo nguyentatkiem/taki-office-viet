@@ -1,7 +1,8 @@
 import JSZip from "jszip";
 import { buildChartWorkbook, buildChartXml, CHART_URI, CT_CHART, CT_XLSX, REL_CHART, REL_PACKAGE } from "./charts";
 import { indexNodes, slideSnapshot, snapshotOf, type PptxHandle } from "./load";
-import type { ChartModel, Deck, Para, Run, Shape, Slide } from "./model";
+import type { CellBorder, ChartModel, Deck, Para, Run, Shape, Slide, TableCell, TableModel } from "./model";
+import { coverage } from "./table";
 import { CT_SLIDE, fromBase64, IMAGE_MIME, readRels, readXml, REL_IMAGE, REL_LAYOUT, REL_NOTES, REL_SLIDE, REL_THEME, relativePath, relsPathOf, resolvePath, type Rel } from "./opc";
 import { patchThemeXml } from "./theme";
 import { writeTransition } from "./transitions";
@@ -360,6 +361,187 @@ function patchTxBody(node: XEl, s: Shape, origParas: Para[] | null, anchorChange
   }
 }
 
+// ---------- Bảng (a:tbl) ----------
+export const TABLE_URI = "http://schemas.openxmlformats.org/drawingml/2006/table";
+const TCPR_ORDER = ["a:lnL", "a:lnR", "a:lnT", "a:lnB", "a:lnTlToBr", "a:lnBlToTr", "a:cell3D", "FILL", "a:headers", "a:extLst"];
+const tcPrRank = (n: string) => TCPR_ORDER.indexOf(FILL_NAMES.has(n) ? "FILL" : n);
+
+function insertTcPr(tcPr: XEl, node: XEl) {
+  const rank = tcPrRank(node.name);
+  const idx = tcPr.children.findIndex((c) => c.type === "el" && tcPrRank(c.name) > rank);
+  if (idx >= 0) tcPr.children.splice(idx, 0, node);
+  else tcPr.children.push(node);
+}
+
+function patchBorder(tcPr: XEl, name: string, b: CellBorder | null) {
+  const old = child(tcPr, name);
+  const fillNodeB = b ? solidFill(b.color) : el("a:noFill");
+  if (old) {
+    if (b) setAttr(old, "w", String(Math.round(b.width)));
+    for (const c of els(old)) if (FILL_NAMES.has(c.name)) removeChild(old, c);
+    old.children.unshift(fillNodeB);
+    return;
+  }
+  insertTcPr(tcPr, el(name, b ? { w: String(Math.round(b.width)) } : {}, [fillNodeB]));
+}
+
+/** Ghi thuộc tính ô (neo dọc, nền, viền) chỉ cho phần khác với bản gốc. */
+function patchTcPr(tc: XEl, cell: TableCell, orig: TableCell | null) {
+  const needs =
+    (orig?.anchor ?? null) !== (cell.anchor ?? null) ||
+    JSON.stringify(orig?.fill) !== JSON.stringify(cell.fill) ||
+    JSON.stringify(orig?.borders ?? null) !== JSON.stringify(cell.borders ?? null);
+  if (!needs) return;
+  let tcPr = child(tc, "a:tcPr");
+  if (!tcPr) {
+    tcPr = el("a:tcPr");
+    const ext = child(tc, "a:extLst");
+    if (ext) tc.children.splice(tc.children.indexOf(ext), 0, tcPr);
+    else tc.children.push(tcPr);
+  }
+  if ((orig?.anchor ?? null) !== (cell.anchor ?? null)) setAttr(tcPr, "anchor", cell.anchor);
+  if (JSON.stringify(orig?.fill) !== JSON.stringify(cell.fill)) {
+    for (const c of els(tcPr)) if (FILL_NAMES.has(c.name)) removeChild(tcPr, c);
+    if (cell.fill === null) insertTcPr(tcPr, el("a:noFill"));
+    else if (cell.fill) insertTcPr(tcPr, solidFill(cell.fill));
+  }
+  for (const [k, n] of [["l", "a:lnL"], ["r", "a:lnR"], ["t", "a:lnT"], ["b", "a:lnB"]] as const) {
+    const a = orig?.borders?.[k];
+    const b = cell.borders?.[k];
+    if (JSON.stringify(a) === JSON.stringify(b)) continue;
+    if (b === undefined) {
+      const old = child(tcPr, n);
+      if (old) removeChild(tcPr, old);
+    } else patchBorder(tcPr, n, b);
+  }
+}
+
+function patchCellText(tc: XEl, cell: TableCell, orig: TableCell | null) {
+  let tx = child(tc, "a:txBody");
+  if (!tx) {
+    tx = el("a:txBody", {}, [el("a:bodyPr"), el("a:lstStyle")]);
+    tc.children.unshift(tx);
+  }
+  if (orig && JSON.stringify(orig.paras) === JSON.stringify(cell.paras)) return;
+  const origPs = childrenNamed(tx, "a:p");
+  const keep = tx.children.filter((c) => c.type === "el" && c.name !== "a:p");
+  const paras = cell.paras.length ? cell.paras : [{ runs: [] }];
+  tx.children = [...keep, ...buildParagraphs(paras, origPs, orig?.paras ?? null)];
+}
+
+/** Dữ liệu ô sẽ ghi (bỏ màu/chữ hiển thị do kiểu bảng và khóa) — để so sánh "ô có đổi không". */
+function cellData(c: TableCell | null | undefined): string {
+  if (!c) return "null";
+  const { styleFill: _f, styleColor: _c, styleBold: _b, key: _k, ...rest } = c;
+  return JSON.stringify(rest);
+}
+
+/** Thuộc tính gộp của ô tại (r,c) theo vùng che hiện tại. */
+function mergeAttrs(t: TableModel, grid: { r: number; c: number }[][], r: number, c: number): Record<string, string | undefined> {
+  const a = grid[r][c];
+  if (a.r === r && a.c === c) {
+    const cell = t.rows[r].cells[c];
+    return { rowSpan: (cell.rowSpan ?? 1) > 1 ? String(cell.rowSpan) : undefined, gridSpan: (cell.span ?? 1) > 1 ? String(cell.span) : undefined, hMerge: undefined, vMerge: undefined };
+  }
+  return { rowSpan: undefined, gridSpan: undefined, hMerge: c > a.c ? "1" : undefined, vMerge: r > a.r ? "1" : undefined };
+}
+
+/** Thuộc tính gộp đang có trên node (chuẩn hóa: span "1" và cờ "0"/"false" coi như không có). */
+function mergeAttrsOf(node: XEl): Record<string, string | undefined> {
+  const span = (a: string) => {
+    const v = attr(node, a);
+    return v && Number(v) > 1 ? String(Number(v)) : undefined;
+  };
+  const flag = (a: string) => (attr(node, a) === "1" || attr(node, a) === "true" ? "1" : undefined);
+  return { rowSpan: span("rowSpan"), gridSpan: span("gridSpan"), hMerge: flag("hMerge"), vMerge: flag("vMerge") };
+}
+
+function sameMergeAttrs(node: XEl, want: Record<string, string | undefined>): boolean {
+  const have = mergeAttrsOf(node);
+  return ["rowSpan", "gridSpan", "hMerge", "vMerge"].every((k) => have[k] === want[k]);
+}
+
+/**
+ * Áp mô hình bảng lên a:tbl. Ô/hàng/cột gốc (có key) dùng lại node XML gốc; ô không đổi giữ nguyên từng byte
+ * (cả thuộc tính lạ, extLst). Chỉ ô đã sửa/thêm mới được ghi lại. tblPr (kiểu bảng) không bị đụng tới.
+ */
+export function patchTable(tbl: XEl, table: TableModel, orig: TableModel | null): void {
+  if (orig && tableData(orig) === tableData(table)) return;
+  const origTrs = childrenNamed(tbl, "a:tr");
+  const origCols = childrenNamed(child(tbl, "a:tblGrid"), "a:gridCol");
+  const origCells = new Map<string, TableCell>();
+  const origRowH = new Map<string, number>();
+  orig?.rows.forEach((row) => {
+    if (row.key) origRowH.set(row.key, row.h);
+    for (const c of row.cells) if (c.key) origCells.set(c.key, c);
+  });
+  const nodeOfCell = (key: string | undefined): XEl | undefined => {
+    const m = key ? /^r(\d+)c(\d+)$/.exec(key) : null;
+    return m ? childrenNamed(origTrs[Number(m[1])], "a:tc")[Number(m[2])] : undefined;
+  };
+  const nodeOfRow = (key: string | undefined): XEl | undefined => {
+    const m = key ? /^r(\d+)$/.exec(key) : null;
+    return m ? origTrs[Number(m[1])] : undefined;
+  };
+  // lưới cột
+  let grid = child(tbl, "a:tblGrid");
+  if (!grid) {
+    grid = el("a:tblGrid");
+    const pr = child(tbl, "a:tblPr");
+    tbl.children.splice(pr ? tbl.children.indexOf(pr) + 1 : 0, 0, grid);
+  }
+  const cols = table.cols.map((w, i) => {
+    const k = table.colKeys?.[i];
+    const m = k ? /^c(\d+)$/.exec(k) : null;
+    const node = m ? origCols[Number(m[1])] : undefined;
+    if (node) {
+      if (attr(node, "w") !== String(Math.round(w))) setAttr(node, "w", String(Math.round(w)));
+      return node;
+    }
+    return el("a:gridCol", { w: String(Math.round(w)) });
+  });
+  grid.children = [...grid.children.filter((c) => !(c.type === "el" && c.name === "a:gridCol")), ...cols];
+  // hàng/ô
+  const cov = coverage(table);
+  const rows = table.rows.map((row, r) => {
+    const trOrig = nodeOfRow(row.key);
+    const tr = trOrig ?? el("a:tr", { h: String(Math.round(row.h)) });
+    if (!trOrig || origRowH.get(row.key!) !== row.h) setAttr(tr, "h", String(Math.round(row.h)));
+    const tail = trOrig ? tr.children.filter((c) => c.type === "el" && c.name !== "a:tc") : [];
+    const tcs = row.cells.map((cell, c) => {
+      const attrs = mergeAttrs(table, cov, r, c);
+      const node = nodeOfCell(cell.key);
+      const o = cell.key ? origCells.get(cell.key) ?? null : null;
+      const sameMerge = !!node && sameMergeAttrs(node, attrs);
+      if (node && o && sameMerge && cellData(o) === cellData(cell)) return node;
+      const tc = node ?? el("a:tc");
+      if (!sameMergeAttrs(tc, attrs)) for (const a of ["rowSpan", "gridSpan", "hMerge", "vMerge"]) setAttr(tc, a, attrs[a]);
+      patchCellText(tc, cell, node ? o : null);
+      patchTcPr(tc, cell, node ? o : null);
+      return tc;
+    });
+    tr.children = [...tcs, ...tail];
+    return tr;
+  });
+  tbl.children = [...tbl.children.filter((c) => !(c.type === "el" && c.name === "a:tr")), ...rows];
+}
+
+export function tableData(t: TableModel): string {
+  return JSON.stringify({ cols: t.cols, colKeys: t.colKeys ?? null, rows: t.rows.map((r) => ({ h: r.h, key: r.key ?? null, cells: r.cells.map((c) => cellData(c)) })) });
+}
+
+function buildTableFrame(s: Shape, id: number): XEl {
+  const pxf = el("p:xfrm");
+  setXfrm(pxf, { ...s, rot: 0 });
+  const tbl = el("a:tbl", {}, [el("a:tblPr", { firstRow: "1", bandRow: "1" }), el("a:tblGrid")]);
+  patchTable(tbl, s.table!, null);
+  return el("p:graphicFrame", {}, [
+    el("p:nvGraphicFramePr", {}, [el("p:cNvPr", { id, name: s.name || `Bảng ${id}` }), el("p:cNvGraphicFramePr", {}, [el("a:graphicFrameLocks", { noGrp: "1" })]), el("p:nvPr")]),
+    pxf,
+    el("a:graphic", {}, [el("a:graphicData", { uri: TABLE_URI }, [tbl])]),
+  ]);
+}
+
 /** Áp thay đổi của một shape vào node gốc. Trả về true nếu có thay đổi. */
 /** xfrm cấp ngoài cùng của một đối tượng trên slide (nhóm, hình, ảnh, khung đồ họa, mc:AlternateContent). */
 function outerXfrms(node: XEl): XEl[] {
@@ -410,6 +592,10 @@ function patchShape(node: XEl, s: Shape, origJson: string | undefined): boolean 
     if ((orig.name ?? "") !== (s.name ?? "")) {
       const cNvPr = path(target, "p:nvGraphicFramePr", "p:cNvPr");
       if (cNvPr) setAttr(cNvPr, "name", s.name ?? "");
+    }
+    if (s.kind === "table" && s.table && (!orig.table || tableData(orig.table) !== tableData(s.table))) {
+      const tbl = findAll(target, "a:tbl")[0];
+      if (tbl) patchTable(tbl, s.table, orig.table ?? null);
     }
     return true;
   }
@@ -534,6 +720,7 @@ function buildShape(s: Shape, id: number, ctx: SlideCtx): XEl | null {
       el("a:graphic", {}, [el("a:graphicData", { uri: CHART_URI }, [el("c:chart", { "xmlns:c": CHART_URI, "r:id": rid })])]),
     ]);
   }
+  if (s.kind === "table" && s.table) return buildTableFrame(s, id);
   if (!s.editable || !["text", "rect", "ellipse", "line"].includes(s.kind)) return null;
   const prst = s.kind === "ellipse" ? "ellipse" : s.kind === "line" ? "line" : "rect";
   const spPrKids: XNode[] = [xfrm, el("a:prstGeom", { prst }, [el("a:avLst")])];

@@ -65,7 +65,18 @@ import {
   type ChartModel,
   type ChartType,
   type ErrorRow,
+  PIVOT_ERROR_TEXT,
+  clonePivot,
+  computePivot,
+  finishPivot,
+  newPivotId,
+  pivotAt,
+  quoteSheet,
+  renderPivot,
+  uniquePivotName,
+  type PivotModel,
 } from "@taki/xlsx-gateway";
+import { PivotDialog, type PivotPlace } from "./PivotDialog";
 import { AnalysisPanel, type AnalysisTab } from "./AnalysisPanel";
 import { CondFormatDialog, ErrorRowsDialog, JoinColumnsDialog, NamesDialog, RemoveDupsDialog, TableStyleDialog, TextToColumnsDialog, TraceDialog, ValidationDialog } from "./P1Dialogs";
 import { CsvImportDialog, ImportSummary, type CsvImportDone } from "./CsvImport";
@@ -74,6 +85,7 @@ import { Grid } from "./Grid";
 import { FORMAT_OPTIONS, Ribbon, type Act, type RibbonTab } from "./Ribbon";
 import {
   applyChanges,
+  applyPivotMeta,
   computeLayout,
   filterFromSheet,
   syncFilterToSheet,
@@ -87,6 +99,7 @@ import {
   type Editing,
   type FilterState,
   type HistoryEntry,
+  type PivotMeta,
   type Selection,
 } from "./state";
 
@@ -105,7 +118,8 @@ type Dialog =
   | { kind: "cf" | "dv" | "names" | "trace" }
   | { kind: "t2c"; col: number; rows: [number, number] }
   | { kind: "dups" | "join" | "table"; range: Range }
-  | { kind: "errors"; rows: ErrorRow[]; range: Range; header: boolean };
+  | { kind: "errors"; rows: ErrorRow[]; range: Range; header: boolean }
+  | { kind: "pivot"; draft: PivotModel; edit?: { sheet: number; id: string }; placeRef: string };
 
 interface Clip {
   text: string;
@@ -267,11 +281,54 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
     }
     return true;
   };
-  const commitCells = (label: string, changes: CellChange[]) => {
-    const real = changes.filter((c) => JSON.stringify(c.before ?? null) !== JSON.stringify(c.after ?? null) || c.before?.v instanceof Date || c.after?.v instanceof Date);
+  const commitCells = (label: string, changes: CellChange[], internal = false) => {
+    let list = changes;
+    if (!internal) {
+      // Ô trong PivotTable chỉ đổi qua Sửa/Làm mới PivotTable (như Excel).
+      const m0 = modelRef.current;
+      const kept = list.filter((c) => {
+        const [r, cc] = parseKey(c.k);
+        return !pivotAt(m0.sheets[c.sheet], r, cc);
+      });
+      if (kept.length !== list.length) host.notify("Không sửa trực tiếp được ô trong PivotTable — dùng Sửa PivotTable hoặc Làm mới.", "warning");
+      list = kept;
+    }
+    const real = list.filter((c) => JSON.stringify(c.before ?? null) !== JSON.stringify(c.after ?? null) || c.before?.v instanceof Date || c.after?.v instanceof Date);
     if (!real.length) return;
-    applyChanges(modelRef.current, real, "forward");
-    push({ kind: "cells", label, changes: real });
+    const m = modelRef.current;
+    applyChanges(m, real, "forward");
+    // Tự làm mới PivotTable có nguồn chứa ô vừa sửa.
+    const metas: PivotMeta[] = [];
+    if (!internal) {
+      recalc(m);
+      const touched = new Map<string, [number, number][]>();
+      for (const c of real) {
+        const nm = m.sheets[c.sheet]?.name.toLowerCase();
+        if (nm) (touched.get(nm) ?? touched.set(nm, []).get(nm)!).push(parseKey(c.k));
+      }
+      m.sheets.forEach((hs, hi) => {
+        const auto = (hs.pivots ?? []).filter((pv) => pv.autoRefresh && !pv.readOnly && !pv.foreign);
+        if (!auto.length) return;
+        const before = hs.pivots!.map(clonePivot);
+        let any = false;
+        for (const pv of auto) {
+          const ref = parseSourceRef(pv.source, hs.name);
+          const cells = ref && touched.get(ref.sheet.toLowerCase());
+          if (!ref || !cells?.some(([r, c]) => r >= ref.range.r1 && r <= ref.range.r2 && c >= ref.range.c1 && c <= ref.range.c2)) continue;
+          const res = computePivot(m, pv, hs.name);
+          if (!res.ok) continue;
+          const rr = renderPivot(hs, pv, res.layout);
+          if (rr.overlap.length) continue;
+          const extra = rr.changes.map((x) => ({ sheet: hi, ...x }));
+          applyChanges(m, extra, "forward");
+          real.push(...extra);
+          finishPivot(pv, res.layout, res.src);
+          any = true;
+        }
+        if (any) metas.push({ sheet: hi, before, after: hs.pivots!.map(clonePivot) });
+      });
+    }
+    push({ kind: "cells", label, changes: real, pivots: metas.length ? metas : undefined });
     afterMutation();
   };
   const structural = (label: string, fn: () => void | false) => {
@@ -286,8 +343,10 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
   const doUndo = () => {
     const e = undo.current.pop();
     if (!e) return;
-    if (e.kind === "cells") applyChanges(modelRef.current, e.changes, "back");
-    else {
+    if (e.kind === "cells") {
+      applyChanges(modelRef.current, e.changes, "back");
+      applyPivotMeta(modelRef.current, e.pivots, "back");
+    } else {
       restoreWorkbook(modelRef.current, e.before);
       loadFilters(modelRef.current);
     }
@@ -297,8 +356,10 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
   const doRedo = () => {
     const e = redo.current.pop();
     if (!e) return;
-    if (e.kind === "cells") applyChanges(modelRef.current, e.changes, "forward");
-    else {
+    if (e.kind === "cells") {
+      applyChanges(modelRef.current, e.changes, "forward");
+      applyPivotMeta(modelRef.current, e.pivots, "forward");
+    } else {
       restoreWorkbook(modelRef.current, e.after);
       loadFilters(modelRef.current);
     }
@@ -365,6 +426,10 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
   /* ---------- Sửa ô ---------- */
   const startEdit = (mode: Editing["mode"], text?: string, source: Editing["source"] = "cell") => {
     if (!guard()) return;
+    if (pivotAt(sheet, sel.r, sel.c)) {
+      host.notify("Ô thuộc PivotTable — dùng Chèn → PivotTable để sửa, hoặc Dữ liệu → Làm mới PivotTable.", "info");
+      return;
+    }
     const m = parseMerges(sheet).slaves.get(key(sel.r, sel.c));
     const [r, c] = m ? parseKey(m) : [sel.r, sel.c];
     setEditing({ r, c, text: text ?? editText(sheet.cells.get(key(r, c))), mode, source });
@@ -614,6 +679,20 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
       host.notify("Vùng chọn quá lớn để xóa một lần.", "warning");
       return;
     }
+    // Như Excel: không chèn/xóa hàng cột cắt ngang PivotTable (chỉ trước/sau nó).
+    const rows = what.includes("Row");
+    const at = what === "insRowBelow" ? rg.r2 + 1 : what === "insColRight" ? rg.c2 + 1 : rows ? rg.r1 : rg.c1;
+    const span = what.startsWith("del") ? (rows ? nRows : nCols) : 0;
+    const cuts = (sh.pivots ?? []).find((pv) => {
+      const e = pv.extent;
+      if (!e) return false;
+      const [a, b] = rows ? [e.r1, e.r2] : [e.c1, e.c2];
+      return span ? at <= b && at + span - 1 >= a && !(at <= a && at + span - 1 >= b) : at > a && at <= b;
+    });
+    if (cuts) {
+      host.notify(`Không ${span ? "xóa" : "chèn"} ${rows ? "hàng" : "cột"} cắt ngang PivotTable “${cuts.name}” — hãy di chuyển hoặc xóa PivotTable trước.`, "warning");
+      return;
+    }
     structural(
       { insRowAbove: "Chèn hàng", insRowBelow: "Chèn hàng", insColLeft: "Chèn cột", insColRight: "Chèn cột", delRow: "Xóa hàng", delCol: "Xóa cột" }[what],
       () => {
@@ -625,6 +704,12 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
         if (what === "delCol") deleteCols(m, sh, rg.c1, nCols);
       },
     );
+    for (const s2 of modelRef.current.sheets)
+      for (const pv of s2.pivots ?? [])
+        if (pv.notice) {
+          host.notify(pv.notice, "warning");
+          pv.notice = undefined;
+        }
     const nf = filterFromSheet(modelRef.current.sheets[si]);
     setFilters((f) => {
       const n = { ...f };
@@ -977,6 +1062,8 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
       if (nums) parts.push(`Tổng: ${nfStatus.format(sum)}`);
     }
     if (layout.filtered) parts.push(`Đã lọc: ${layout.filtered.shown} / ${layout.filtered.total} dòng`);
+    const pvHere = pivotAt(sheet, sel.r, sel.c);
+    if (pvHere) parts.push(`PivotTable “${pvHere.name}”${pvHere.readOnly ? " (chỉ xem)" : ""}`);
     if (readOnly) parts.push(sheet.protected ? "Trang tính được bảo vệ — chỉ xem" : "Chỉ xem");
     host.setStatus(parts.join(" · "));
   }, [sel, ver, active, layout]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1282,6 +1369,8 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
       case "insertChart":
       case "analysis":
         return setAnalysis((a) => (a.open && (x.a === "analysis" || a.tab === "chart") ? { ...a, open: false } : { open: true, tab: x.a === "insertChart" ? "chart" : a.tab }));
+      case "pivot": return openPivot();
+      case "pivotRefresh": return refreshPivots();
       case "names": return setDialog({ kind: "names" });
       case "trace": return setDialog({ kind: "trace" });
       case "textToCols": {
@@ -1325,6 +1414,185 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
     return total > 0 && text === total && rg.r2 > rg.r1;
   };
   const commitEdits = (label: string, edits: CellEdit[]) => commitCells(label, edits.map((e) => ({ sheet: si, ...e })));
+
+  /* ---------- PivotTable (XLS-10) ---------- */
+  const openPivot = () => {
+    if (!guard()) return;
+    const cur = pivotAt(sheet, sel.r, sel.c);
+    if (cur) {
+      if (cur.readOnly) return host.notify(`PivotTable này dùng tính năng chưa hỗ trợ (${cur.readOnly}) — chỉ xem; được giữ nguyên khi lưu và Excel làm mới khi mở.`, "info");
+      return setDialog({ kind: "pivot", draft: clonePivot(cur), edit: { sheet: si, id: cur.id }, placeRef: `${quoteSheet(sheet.name)}!${a1(cur.anchor.r, cur.anchor.c)}` });
+    }
+    const rg = sel.range.r1 === sel.range.r2 && sel.range.c1 === sel.range.c2 ? currentRegion(sel.range) : sel.range;
+    const draft: PivotModel = {
+      id: newPivotId(),
+      name: uniquePivotName(modelRef.current),
+      source: `${quoteSheet(sheet.name)}!${rangeA1(rg).replace(/([A-Z]+)(\d+)/g, "$$$1$$$2")}`,
+      anchor: { r: 2, c: 0 },
+      rows: [],
+      cols: [],
+      values: [],
+      filters: [],
+      subtotals: true,
+      grandRows: true,
+      grandCols: true,
+      sort: { by: "label", dir: "asc" },
+    };
+    setDialog({ kind: "pivot", draft, placeRef: `${quoteSheet(sheet.name)}!${a1(rg.r1, rg.c2 + 2)}` });
+  };
+
+  /** Ô đặt "Sheet!B3" / "B3" → sheet + ô. */
+  const parsePlace = (ref: string): { sheet: number; r: number; c: number } | null => {
+    const m = /^(?:(?:'((?:[^']|'')+)'|([^!]+))!)?\$?([A-Za-z]{1,3})\$?(\d+)$/.exec(ref.trim());
+    if (!m) return null;
+    const name = (m[1]?.replace(/''/g, "'") ?? m[2] ?? sheet.name).trim();
+    const i = modelRef.current.sheets.findIndex((x) => x.name.toLowerCase() === name.toLowerCase());
+    const cell = parseRangeA1(`${m[3]}${m[4]}`);
+    return i < 0 || !cell ? null : { sheet: i, r: cell.r1, c: cell.c1 };
+  };
+
+  const applyPivot = async (draft: PivotModel, place: PivotPlace, edit?: { sheet: number; id: string }) => {
+    const m = modelRef.current;
+    let hostIdx: number;
+    let anchor: { r: number; c: number };
+    const newSheetName = place.kind === "new" ? uniqueSheetName("Bảng tổng hợp", m.sheets.map((x) => x.name)) : "";
+    if (place.kind === "new") {
+      hostIdx = -1;
+      anchor = { r: 2, c: 0 };
+    } else {
+      const pl = parsePlace(place.ref);
+      if (!pl) return host.notify("Ô đặt PivotTable không hợp lệ (ví dụ: 'Báo cáo'!A3).", "error");
+      hostIdx = pl.sheet;
+      anchor = { r: pl.r, c: pl.c };
+    }
+    const defaultSheet = edit ? m.sheets[edit.sheet].name : sheet.name;
+    const pv: PivotModel = { ...clonePivot(draft), anchor, dirty: true, src: undefined, readOnly: undefined };
+    if (edit && hostIdx !== edit.sheet) pv.extent = undefined;
+    // Kiểm tra trước (không đổi model) để hỏi khi đè dữ liệu.
+    const probe = computePivot(m, pv, defaultSheet);
+    if (!probe.ok) return host.notify(PIVOT_ERROR_TEXT[probe.error], "error");
+    if (hostIdx >= 0 && m.sheets[hostIdx] === probe.src.sheet) {
+      const sr = probe.src.range;
+      const er = { r1: anchor.r, c1: anchor.c, r2: anchor.r + probe.layout.height - 1, c2: anchor.c + probe.layout.width - 1 };
+      if (er.r1 <= sr.r2 && er.r2 >= sr.r1 && er.c1 <= sr.c2 && er.c2 >= sr.c1) return host.notify(PIVOT_ERROR_TEXT.overSource, "error");
+    }
+    if (hostIdx >= 0) {
+      const hs = m.sheets[hostIdx];
+      const ov = renderPivot(hs, edit && hostIdx === edit.sheet ? { ...pv, extent: hs.pivots?.find((x) => x.id === edit.id)?.extent } : pv, probe.layout).overlap;
+      if (ov.length && !(await host.confirm(`PivotTable sẽ ghi đè ${ov.length} ô đang có dữ liệu (${ov.slice(0, 4).join(", ")}${ov.length > 4 ? "…" : ""}). Tiếp tục?`, { okLabel: "Ghi đè", danger: true }))) return;
+    }
+    setDialog(null);
+    structural(edit ? "Sửa PivotTable" : "Tạo PivotTable", () => {
+      const mm = modelRef.current;
+      if (edit) {
+        const old = mm.sheets[edit.sheet];
+        const idx = (old.pivots ?? []).findIndex((x) => x.id === edit.id);
+        if (idx >= 0) {
+          const prev = old.pivots![idx];
+          if (hostIdx !== edit.sheet || place.kind === "new") {
+            // Chuyển chỗ: xóa kết quả cũ.
+            const e = prev.extent;
+            if (e) for (let r = e.r1; r <= e.r2; r++) for (let c = e.c1; c <= e.c2; c++) old.cells.delete(key(r, c));
+            old.pivots!.splice(idx, 1);
+          } else pv.extent = prev.extent;
+        }
+      }
+      let hi = hostIdx;
+      if (place.kind === "new") {
+        const ns = newSheet(newSheetName);
+        mm.sheets.splice(si + 1, 0, ns);
+        hi = si + 1;
+      }
+      const hs = mm.sheets[hi];
+      const res = computePivot(mm, pv, defaultSheet);
+      if (!res.ok) {
+        host.notify(PIVOT_ERROR_TEXT[res.error], "error");
+        return false;
+      }
+      const rr = renderPivot(hs, pv, res.layout);
+      for (const ch of rr.changes) if (ch.after) hs.cells.set(ch.k, ch.after);
+      else hs.cells.delete(ch.k);
+      finishPivot(pv, res.layout, res.src);
+      if (place.kind === "new") {
+        // Trang tính mới: giãn cột theo nhãn dài nhất (tối đa 260 px) để nhãn PivotTable không bị cắt.
+        for (let c = rr.extent.c1; c <= rr.extent.c2; c++) {
+          let w = 0;
+          for (let r = rr.extent.r1; r <= rr.extent.r2; r++) w = Math.max(w, formatValue(hs.cells.get(key(r, c))).length);
+          const px = Math.min(260, Math.max(DEFAULT_COL_PX, Math.round(w * 7.2 + 16)));
+          if (px !== DEFAULT_COL_PX) hs.colWidths[c] = px;
+        }
+        hs.colWidthsChanged = true;
+      }
+      if (rr.extent.r2 >= hs.rowCount - 5) hs.rowCount = rr.extent.r2 + 50;
+      if (rr.extent.c2 >= hs.colCount - 2) hs.colCount = rr.extent.c2 + 10;
+      const list = (hs.pivots ?? []).filter((x) => x.id !== pv.id);
+      hs.pivots = [...list, pv];
+      mm.activeSheet = hi;
+      if (res.layout.textNumbers) host.notify(`${res.layout.textNumbers} ô giá trị là chữ trông như số nên không được cộng — chuyển sang số bằng Dữ liệu → “→ Số”.`, "warning");
+    });
+    const hs = modelRef.current.sheets[modelRef.current.activeSheet];
+    const made = hs.pivots?.find((x) => x.id === pv.id);
+    if (made?.extent) select({ r: made.anchor.r, c: made.anchor.c, range: { r1: made.anchor.r, c1: made.anchor.c, r2: made.anchor.r, c2: made.anchor.c } });
+  };
+
+  /** Làm mới mọi PivotTable sửa được (một bước hoàn tác). */
+  const refreshPivots = () => {
+    if (!guard()) return;
+    const m = modelRef.current;
+    const all = m.sheets.flatMap((s) => s.pivots ?? []);
+    if (!all.length) return host.notify("Workbook chưa có PivotTable.", "info");
+    const errors: string[] = [];
+    const kept: string[] = [];
+    let done = 0;
+    let changed = 0;
+    structural("Làm mới PivotTable", () => {
+      const mm = modelRef.current;
+      for (const hs of mm.sheets)
+        for (const pv of hs.pivots ?? []) {
+          if (pv.readOnly || pv.foreign) {
+            // PivotTable từ tệp chưa sửa: giữ nguyên văn (Excel/LibreOffice làm mới khi mở).
+            kept.push(pv.name);
+            continue;
+          }
+          const res = computePivot(mm, pv, hs.name);
+          if (!res.ok) {
+            errors.push(`${pv.name}: ${PIVOT_ERROR_TEXT[res.error]}`);
+            continue;
+          }
+          const rr = renderPivot(hs, pv, res.layout);
+          if (rr.overlap.length) {
+            errors.push(`${pv.name}: kết quả mới sẽ đè lên dữ liệu tại ${rr.overlap.slice(0, 3).join(", ")}`);
+            continue;
+          }
+          const oldCache = pv.src?.cacheXml;
+          const oldRecords = pv.src?.recordsXml;
+          for (const ch of rr.changes) if (ch.after) hs.cells.set(ch.k, ch.after);
+          else hs.cells.delete(ch.k);
+          finishPivot(pv, res.layout, res.src);
+          done++;
+          if (rr.changes.length || pv.src!.cacheXml !== oldCache || pv.src!.recordsXml !== oldRecords) changed++;
+        }
+      // Không có gì đổi: không tạo bước hoàn tác, không đánh dấu tài liệu đã sửa.
+      if (!changed) return false;
+    });
+    const tail = kept.length ? ` ${kept.length} PivotTable từ tệp (${kept.slice(0, 3).join(", ")}) được giữ nguyên — Excel/LibreOffice làm mới khi mở; dùng Sửa PivotTable để tính lại trong ứng dụng.` : "";
+    if (errors.length) host.notify(`Chưa làm mới được: ${errors.join("; ")}.${tail}`, "warning");
+    else if (!done) host.notify(`Không có PivotTable nào làm mới được trong ứng dụng.${tail}`, "info");
+    else host.notify(`${changed ? `Đã làm mới ${done} PivotTable.` : "PivotTable đã cập nhật — không có thay đổi."}${tail}`, changed ? "success" : "info");
+  };
+
+  const deletePivot = (sheetIdx: number, id: string) => {
+    setDialog(null);
+    structural("Xóa PivotTable", () => {
+      const hs = modelRef.current.sheets[sheetIdx];
+      const pv = hs?.pivots?.find((x) => x.id === id);
+      if (!pv) return false;
+      const e = pv.extent;
+      if (e) for (let r = e.r1; r <= e.r2; r++) for (let c = e.c1; c <= e.c2; c++) hs.cells.delete(key(r, c));
+      hs.pivots = hs.pivots!.filter((x) => x.id !== id);
+      if (!hs.pivots.length) hs.pivots = undefined;
+    });
+  };
   const doBorders = (mode: BorderMode) => {
     if (!guard()) return;
     const rg = sel.range;
@@ -1824,6 +2092,18 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
           }}
         />
       )}
+      {dialog?.kind === "pivot" && (
+        <PivotDialog
+          model={modelRef.current}
+          sheetName={dialog.edit ? modelRef.current.sheets[dialog.edit.sheet]?.name ?? sheet.name : sheet.name}
+          initial={dialog.draft}
+          editing={!!dialog.edit}
+          defaultPlaceRef={dialog.placeRef}
+          onClose={() => setDialog(null)}
+          onApply={(pv, place) => void applyPivot(pv, place, dialog.edit)}
+          onDelete={dialog.edit ? () => deletePivot(dialog.edit!.sheet, dialog.edit!.id) : undefined}
+        />
+      )}
       {dialog?.kind === "dups" && (
         <RemoveDupsDialog
           sheet={sheet}
@@ -1967,6 +2247,14 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
             ["Sắp xếp A → Z…", () => openSort("asc"), readOnly],
             ["Sắp xếp Z → A…", () => openSort("desc"), readOnly],
             [filter ? "Tắt bộ lọc" : "Bật bộ lọc", toggleFilter, false],
+            ...(pivotAt(sheet, sel.r, sel.c)
+              ? ([
+                  null,
+                  ["Sửa PivotTable…", openPivot, readOnly],
+                  ["Làm mới PivotTable", refreshPivots, readOnly],
+                  ["Xóa PivotTable", () => deletePivot(si, pivotAt(sheet, sel.r, sel.c)!.id), readOnly],
+                ] as MenuItem[])
+              : []),
           ]}
         />
       )}

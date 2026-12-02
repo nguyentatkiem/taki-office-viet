@@ -36,6 +36,23 @@ async function launch(name) {
   return { app, page, errors, send };
 }
 
+/**
+ * Chờ tới khi `pred(kv profiles)` đúng, thăm dò từ Node.
+ * KHÔNG truyền hàm điều kiện async cho page.waitForFunction: Playwright không chờ Promise của hàm điều kiện —
+ * Promise luôn "truthy" nên nó trả về ngay (lỗi chập chờn trước đây của bài này).
+ */
+async function waitProfiles(page, pred, timeout = 20000) {
+  const end = Date.now() + timeout;
+  let last = null;
+  while (Date.now() < end) {
+    last = await page.evaluate(() => window.taki.kv.get("profiles"));
+    if (pred(last)) return last;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  console.log("Hết giờ chờ hồ sơ, trạng thái cuối:", JSON.stringify(last));
+  return last;
+}
+
 async function openSyncSettings(m) {
   await m.send({ type: "menu", command: "settings" });
   await m.page.getByRole("button", { name: "Đồng bộ", exact: true }).click();
@@ -69,14 +86,8 @@ const b = await launch("b");
 await openSyncSettings(b);
 await b.page.getByRole("button", { name: "Chọn thư mục…" }).click();
 // Hồ sơ và "hồ sơ mặc định" là hai mục đồng bộ riêng: đợi cả hai về (có thể khác lượt).
-await b.page
-  .waitForFunction(async () => {
-    const s = await window.taki.kv.get("profiles");
-    return (s?.profiles ?? []).length === 1 && s?.defaultId === "p-e2e";
-  }, null, { timeout: 20000 })
-  .catch(async () => console.log("Trạng thái B khi hết giờ:", JSON.stringify(await b.page.evaluate(() => window.taki.kv.get("profiles")))));
-const prof = await b.page.evaluate(() => window.taki.kv.get("profiles"));
-{ const ok = prof?.profiles?.[0]?.name === "Công ty TNHH Hư Cấu Đồng Bộ" && prof.defaultId === "p-e2e"; if (!ok) console.log("B nhận được:", JSON.stringify(prof)); check("B: nhận hồ sơ doanh nghiệp từ A", ok); }
+const prof = await waitProfiles(b.page, (s) => s?.profiles?.[0]?.name === "Công ty TNHH Hư Cấu Đồng Bộ" && s?.defaultId === "p-e2e");
+check("B: nhận hồ sơ doanh nghiệp từ A", prof?.profiles?.[0]?.name === "Công ty TNHH Hư Cấu Đồng Bộ" && prof?.defaultId === "p-e2e", JSON.stringify(prof)?.slice(0, 200));
 await b.page.waitForFunction(() => document.documentElement.getAttribute("data-theme") === "dark", null, { timeout: 10000 });
 check("B: chủ đề tối áp dụng ngay sau khi nhận", true);
 const rows = await b.page.getByRole("table", { name: "Các máy đã đồng bộ" }).locator("tr").count();
@@ -98,8 +109,8 @@ await b.app.close();
 
 // ---- Máy A khởi động lại: đồng bộ lúc khởi động nhận bản của B ----
 const a2 = await launch("a");
-await a2.page.waitForFunction(async () => (await window.taki.kv.get("profiles"))?.profiles?.[0]?.name === "Hư Cấu Đồng Bộ (B sửa)", null, { timeout: 15000 });
-check("A: đồng bộ lúc khởi động nhận bản sửa của B", true);
+const a2prof = await waitProfiles(a2.page, (s) => s?.profiles?.[0]?.name === "Hư Cấu Đồng Bộ (B sửa)");
+check("A: đồng bộ lúc khởi động nhận bản sửa của B", a2prof?.profiles?.[0]?.name === "Hư Cấu Đồng Bộ (B sửa)", JSON.stringify(a2prof)?.slice(0, 200));
 await a2.app.close();
 
 console.log(failed ? `\n${failed} kiểm tra THẤT BẠI` : "\nSYNC-01 E2E đạt");

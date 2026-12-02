@@ -1,6 +1,6 @@
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { EMU_PER_INCH, loadPptx, newDeck, newId, readPart, sampleChart, savePptx, themedShape, type ChartModel, type Deck, type Para, type PptxHandle, type PptxWarning, type Run, type Shape, type Slide } from "@taki/pptx-engine";
+import { deleteCols, deleteRows, EMU_PER_INCH, insertCol, insertRow, loadPptx, mapCells, mergeCells, newDeck, newId, newTable, readPart, resizeColumn, resizeRow, sampleChart, savePptx, scaleTable, splitCell, tableSize, themedShape, type CellBorder, type ChartModel, type Deck, type Para, type PptxHandle, type PptxWarning, type Run, type Shape, type Slide, type TableCell, type TableModel } from "@taki/pptx-engine";
 import { TakiError } from "@taki/core";
 import { Banner, Icon, isComposing, printDocument, type EditorHandle, type EditorProps } from "@taki/ui";
 import type { DesignState, FormatState, SlideActions } from "./actions";
@@ -12,6 +12,7 @@ import { Present, transitionStyle } from "./Present";
 import { px, ScaledSlide, SlideView } from "./render";
 import { domToParagraphs, sameParagraphs } from "./richtext";
 import { Ribbon, SIZES } from "./Ribbon";
+import { selRange, type TableSel } from "./TableEdit";
 
 const WARN_TEXT: Record<PptxWarning, string> = {
   masterNotes: "Ghi chú dùng mẫu ghi chú riêng của tệp; vẫn sửa được ở khung ghi chú dưới slide.",
@@ -23,7 +24,8 @@ const WARN_TEXT: Record<PptxWarning, string> = {
   smartArt: "SmartArt hiển thị dạng khung giữ chỗ, được giữ nguyên khi lưu.",
   customGeometry: "Có hình vẽ tùy biến chưa hỗ trợ sửa; được giữ nguyên khi lưu.",
   groups: "Nhóm đối tượng hiển thị đầy đủ nhưng chưa sửa được từng phần; được giữ nguyên khi lưu.",
-  tables: "Bảng hiển thị và di chuyển được; nội dung ô chưa sửa được trong bản này.",
+  tablesReadOnly: "Có bảng nằm trong khối tương thích nhiều phiên bản (mc:AlternateContent): chỉ xem và di chuyển được, nội dung giữ nguyên khi lưu.",
+  tables: "Bảng sửa được: nhấp đúp vào ô để gõ, tab Bảng để thêm/xóa hàng cột, gộp/tách ô, tô nền, viền. Kiểu bảng gốc được giữ nguyên.",
 };
 
 const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.25, 1.5, 2, 3];
@@ -40,6 +42,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   const [slideSel, setSlideSel] = useState<Set<string>>(new Set());
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [tableSel, setTableSel] = useState<TableSel | null>(null);
   const [zoom, setZoom] = useState<number | "fit">("fit");
   const [fitZoom, setFitZoom] = useState(0.6);
   const [panel, setPanel] = useState(true);
@@ -82,11 +85,16 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     };
   }, [doc.bytes]);
 
+  /** Gộp các lần ghi liên tiếp cùng khóa (kéo bảng màu) thành một bước hoàn tác. */
+  const lastMerge = useRef<{ key: string; t: number } | null>(null);
   const commit = useCallback(
-    (next: Deck) => {
+    (next: Deck, mergeKey?: string) => {
       const prev = deckRef.current;
       if (!prev || next === prev) return;
-      undoStack.current.push(prev);
+      const now = Date.now();
+      const coalesce = !!mergeKey && lastMerge.current?.key === mergeKey && now - lastMerge.current.t < 1500 && undoStack.current.length > 0;
+      lastMerge.current = mergeKey ? { key: mergeKey, t: now } : null;
+      if (!coalesce) undoStack.current.push(prev);
       if (undoStack.current.length > 200) undoStack.current.shift();
       redoStack.current = [];
       deckRef.current = next;
@@ -104,7 +112,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     host.changed();
   };
   const undo = () => {
-    if (editingId) {
+    if (editingId || tableSel?.editing) {
       document.execCommand("undo");
       return;
     }
@@ -114,7 +122,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     restore(prev);
   };
   const redo = () => {
-    if (editingId) {
+    if (editingId || tableSel?.editing) {
       document.execCommand("redo");
       return;
     }
@@ -148,6 +156,67 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   const slide = deck?.slides[cur];
   const selShapes = useMemo(() => (slide ? slide.shapes.filter((s) => selection.has(s.id)) : []), [slide, selection]);
   const textTargets = selShapes.filter((s) => s.editable && s.paragraphs && s.kind !== "line" && s.kind !== "image");
+  /** Bảng đang chọn (một mình, sửa được). */
+  const tableShape = selShapes.length === 1 && selShapes[0].kind === "table" && selShapes[0].table && selShapes[0].editable ? selShapes[0] : null;
+  const tsel = tableShape && tableSel?.id === tableShape.id && tableSel.ar >= 0 ? tableSel : null;
+  const cellRange = (t: TableModel) => (tsel && tsel.fr < t.rows.length && tsel.fc < t.cols.length && tsel.ar < t.rows.length && tsel.ac < t.cols.length ? selRange(t, tsel) : { r0: 0, c0: 0, r1: t.rows.length - 1, c1: t.cols.length - 1 });
+  /** Ô neo trong vùng chọn dưới dạng "hình chữ" giả — để thanh định dạng hiển thị đúng trạng thái chữ trong ô. */
+  const cellTargets: Shape[] = useMemo(() => {
+    if (!tableShape?.table) return [];
+    const t = tableShape.table;
+    const g = cellRange(t);
+    const out: Shape[] = [];
+    for (let r = g.r0; r <= g.r1; r++) for (let c = g.c0; c <= g.c1; c++) {
+      const cell = t.rows[r]?.cells[c];
+      if (cell && !cell.merged) out.push({ id: `cell-${r}-${c}`, kind: "text", name: "", x: 0, y: 0, w: 0, h: 0, rot: 0, editable: true, paragraphs: cell.paras, anchor: cell.anchor, fill: cell.fill ?? cell.styleFill ?? null, defaultSz: 18, defaultColor: cell.styleColor ?? "000000" });
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tableShape, tsel]);
+
+  // Bỏ chọn ô khi bảng không còn được chọn.
+  useEffect(() => {
+    if (tableSel && !(selection.size === 1 && selection.has(tableSel.id))) setTableSel(null);
+  }, [selection, tableSel]);
+
+  /** Đọc chữ ô đang sửa (không ghi): trả null nếu không đổi. Đánh dấu bỏ qua để ô không tự ghi lần nữa khi gỡ. */
+  const flushCell = (): { r: number; c: number; paras: Para[] } | null => {
+    if (!tableSel?.editing || !editorRef.current || !tableShape?.table) return null;
+    const cell = tableShape.table.rows[tableSel.fr]?.cells[tableSel.fc];
+    const el = editorRef.current;
+    el.dataset.skip = "1";
+    setTableSel({ ...tableSel, editing: false });
+    if (!cell) return null;
+    const { text: _t, ...props } = cell.paras[0]?.runs[0] ?? { text: "" };
+    const paras = domToParagraphs(el, props);
+    return sameParagraphs(paras, cell.paras) ? null : { r: tableSel.fr, c: tableSel.fc, paras };
+  };
+
+  const setCellParas = (t: TableModel, r: number, c: number, paras: Para[]): TableModel => {
+    const n: TableModel = { ...t, rows: t.rows.map((row, ri) => (ri !== r ? row : { ...row, cells: row.cells.map((cell, ci) => (ci === c ? { ...cell, paras } : cell)) })) };
+    return n;
+  };
+
+  /** Ghi một thay đổi bảng (một bước hoàn tác), gồm cả chữ ô đang sửa. Khung bảng co giãn theo tổng cột/hàng. */
+  const commitTable = (id: string, fn: (t: TableModel) => TableModel, flush = true, mergeKey?: string) => {
+    const d = deckRef.current;
+    const s0 = d?.slides[cur]?.shapes.find((x) => x.id === id);
+    if (!d || readOnly || !s0?.table) return;
+    const f = flush && tableShape?.id === id ? flushCell() : null;
+    let t = s0.table;
+    if (f) t = setCellParas(t, f.r, f.c, f.paras);
+    const nt = fn(t);
+    // Không đổi gì (vd. căn trái ô vốn đã căn trái): không tạo bước hoàn tác, không đánh dấu thay đổi.
+    if (nt === s0.table || JSON.stringify(nt) === JSON.stringify(s0.table)) return;
+    const a = tableSize(s0.table);
+    const b = tableSize(nt);
+    commit(updateShapes(d, cur, [id], (s) => ({ ...s, table: nt, w: a.w === b.w ? s.w : Math.round((s.w * b.w) / (a.w || b.w)), h: a.h === b.h ? s.h : Math.max(b.h, Math.round((s.h * b.h) / (a.h || b.h))) })), mergeKey);
+  };
+  const withCells = (fn: (c: TableCell) => TableCell, mergeKey?: string) => {
+    if (!tableShape) return;
+    commitTable(tableShape.id, (t) => mapCells(t, cellRange(t), fn), true, mergeKey);
+  };
+  const cellRuns = (fn: (r: Run, c: TableCell) => Run) => (c: TableCell): TableCell => ({ ...c, paras: c.paras.map((p) => ({ ...p, runs: p.runs.map((r) => fn(r, c)) })) });
 
   /** Đọc đoạn hiện tại từ vùng đang sửa (không thoát chế độ sửa). null nếu không có gì khác so với model. */
   const readEditing = (): { id: string; paras: Para[] } | null => {
@@ -181,7 +250,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   };
 
   const fmt: FormatState = useMemo(() => {
-    const ts = textTargets;
+    const ts = textTargets.length ? textTargets : cellTargets;
     const runs = ts.flatMap(allRuns).filter((r) => r.text !== "\n");
     const every = (k: keyof Run) => runs.length > 0 && runs.every((r) => !!r[k]);
     const paras = ts.flatMap((s) => s.paragraphs ?? []);
@@ -197,7 +266,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       hasText: ts.length > 0,
       hasShape: shapeTargets.length > 0,
       count: selShapes.length,
-      editing: !!editingId,
+      editing: !!editingId || !!tableSel?.editing,
       font: commonRunValue(ts, "font", (s) => s.defaultFont) as string | "mixed" | undefined,
       sz: commonRunValue(ts, "sz", (s) => s.defaultSz) as number | "mixed" | undefined,
       b: every("b"),
@@ -216,8 +285,24 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       line: shapeTargets[0]?.line,
       geo: single ? { x: single.x, y: single.y, w: single.w, h: single.h, rot: single.rot } : undefined,
       canEditGeo: !!single?.editable,
+      table: tableShape?.table
+        ? (() => {
+            const t = tableShape.table!;
+            const g = cellRange(t);
+            const anchor = t.rows[g.r0]?.cells[g.c0];
+            return {
+              rows: t.rows.length,
+              cols: t.cols.length,
+              hasCells: !!tsel,
+              canMerge: !!tsel && (g.r0 !== g.r1 || g.c0 !== g.c1) && !((anchor?.rowSpan ?? 1) - 1 === g.r1 - g.r0 && (anchor?.span ?? 1) - 1 === g.c1 - g.c0),
+              canSplit: !!tsel && !!anchor && ((anchor.span ?? 1) > 1 || (anchor.rowSpan ?? 1) > 1),
+              fill: anchor?.fill === undefined ? anchor?.styleFill : anchor.fill,
+            };
+          })()
+        : undefined,
     };
-  }, [textTargets, selShapes, editingId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [textTargets, cellTargets, selShapes, editingId, tableShape, tsel]);
 
   const select = (ids: string[]) => setSelection(new Set(ids));
 
@@ -291,23 +376,41 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
 
   const geoUpdate = (changes: Map<string, Partial<{ x: number; y: number; w: number; h: number; rot: number }>>) => {
     if (!deckRef.current || readOnly) return;
-    commit(updateShapes(deckRef.current, cur, new Set(changes.keys()), (s) => ({ ...s, ...changes.get(s.id) })));
+    commit(updateShapes(deckRef.current, cur, new Set(changes.keys()), (s) => {
+      const g = changes.get(s.id) ?? {};
+      const n = { ...s, ...g };
+      // Bảng: co giãn cột/hàng theo khung để tệp lưu ra khớp với khung (PowerPoint dùng độ rộng cột thật).
+      if (s.kind === "table" && s.table && ((g.w !== undefined && g.w !== s.w) || (g.h !== undefined && g.h !== s.h))) {
+        n.table = scaleTable(s.table, s.w ? (g.w ?? s.w) / s.w : 1, s.h ? (g.h ?? s.h) / s.h : 1);
+        n.rot = 0;
+      }
+      return n;
+    }));
   };
 
   const actions: SlideActions = {
     runToggle(key) {
-      if (editingId) {
+      if (editingId || tableSel?.editing) {
         document.execCommand({ b: "bold", i: "italic", u: "underline", strike: "strikeThrough" }[key]);
         return;
       }
       const on = !fmt[key];
+      if (tableShape) return withCells(cellRuns((r) => ({ ...r, [key]: on ? true : false })));
       withFlushed((d, ids) => updateShapes(d, cur, ids, (s) => mapRuns(s, (r) => ({ ...r, [key]: on ? true : false }))));
     },
     runSet(patch) {
-      if (editingId && patch.color && Object.keys(patch).length === 1) {
+      if ((editingId || tableSel?.editing) && patch.color && Object.keys(patch).length === 1) {
         document.execCommand("foreColor", false, "#" + patch.color);
         return;
       }
+      if (tableShape)
+        return withCells(cellRuns((r) => {
+          const n = { ...r, ...patch };
+          if ("highlight" in patch && patch.highlight === undefined) delete n.highlight;
+          if (patch.color) delete n.colorRef;
+          if (patch.font) delete n.fontRef;
+          return n;
+        }));
       withFlushed((d, ids) => updateShapes(d, cur, ids, (s) => {
         const n0 = mapRuns(s, (r) => {
           const n = { ...r, ...patch };
@@ -323,6 +426,8 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       }));
     },
     fontStep(dir) {
+      const step = (curSz: number) => (dir > 0 ? SIZES.find((x) => x > curSz) ?? curSz + 8 : [...SIZES].reverse().find((x) => x < curSz) ?? Math.max(1, curSz - 1));
+      if (tableShape) return withCells(cellRuns((r) => ({ ...r, sz: step(r.sz ?? 18) })));
       withFlushed((d, ids) =>
         updateShapes(d, cur, ids, (s) =>
           mapRuns(s, (r) => {
@@ -334,16 +439,29 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       );
     },
     paraSet(patch) {
+      if (tableShape)
+        return withCells((c) => ({
+          ...c,
+          paras: c.paras.map((p) => {
+            const n = { ...p, ...patch };
+            // Căn trái là mặc định: không biến "chưa đặt" thành "l" (tránh thay đổi giả).
+            if (patch.align === "l" && p.align === undefined) delete n.align;
+            return n;
+          }),
+        }));
       withFlushed((d, ids) => updateShapes(d, cur, ids, (s) => mapParas(s, (p) => ({ ...p, ...patch }))));
     },
     indent(dir) {
+      if (tableShape) return withCells((c) => ({ ...c, paras: c.paras.map((p) => ({ ...p, level: Math.max(0, Math.min(8, (p.level ?? 0) + dir)) || undefined })) }));
       withFlushed((d, ids) => updateShapes(d, cur, ids, (s) => mapParas(s, (p) => ({ ...p, level: Math.max(0, Math.min(8, (p.level ?? 0) + dir)) || undefined }))));
     },
     anchor(a) {
+      if (tableShape) return withCells((c) => ({ ...c, anchor: a }));
       withFlushed((d, ids) => updateShapes(d, cur, ids, (s) => ({ ...s, anchor: a })));
     },
     fill(color) {
       if (!deckRef.current) return;
+      if (tableShape) return withCells((c) => ({ ...c, fill: color }), `cellfill:${tableShape.id}`);
       commit(updateShapes(deckRef.current, cur, selShapes.filter((s) => s.kind !== "line" && s.kind !== "image").map((s) => s.id), (s) => {
         const n = { ...s, fill: color };
         delete n.fillRef;
@@ -352,6 +470,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     },
     line(line) {
       if (!deckRef.current) return;
+      if (tableShape) return actions.tableBorders(line ? "all" : "none", line?.color, line?.width);
       commit(updateShapes(deckRef.current, cur, selShapes.filter((s) => s.kind !== "image" || true).map((s) => s.id), (s) => {
         const n = { ...s, line };
         delete n.lineRef;
@@ -428,7 +547,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       commit({ ...d, slides: d.slides.map((s) => (keys.has(s.key) ? { ...s, hidden: hide } : s)) });
     },
     clipboard(cmd) {
-      if (editingId) {
+      if (editingId || tableSel?.editing) {
         document.execCommand(cmd);
         return;
       }
@@ -525,6 +644,70 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     },
     togglePanel() {
       setPanel((p) => !p);
+    },
+    insertTable(rows, cols) {
+      const d = deckRef.current;
+      if (readOnly || !d) return;
+      const w = Math.min(d.size.cx * 0.8, cols * 1.6 * EMU_PER_INCH);
+      const h = rows * 0.4 * EMU_PER_INCH;
+      const accent = d.theme?.colors.accent1 ?? "4472C4";
+      const table = newTable(rows, cols, Math.round(w), Math.round(h), accent);
+      const sz = tableSize(table);
+      const id = newId("sh");
+      addShape({ id, kind: "table", name: "Bảng", ...centerBox(sz.w, sz.h), rot: 0, editable: true, table });
+      setTableSel({ id, ar: 0, ac: 0, fr: 0, fc: 0, editing: true });
+    },
+    tableRow(below) {
+      if (!tableShape) return;
+      commitTable(tableShape.id, (t) => insertRow(t, below ? cellRange(t).r1 : cellRange(t).r0, below));
+    },
+    tableCol(right) {
+      if (!tableShape) return;
+      commitTable(tableShape.id, (t) => insertCol(t, right ? cellRange(t).c1 : cellRange(t).c0, right));
+    },
+    tableDeleteRows() {
+      if (!tableShape) return;
+      const t0 = tableShape.table!;
+      const g = cellRange(t0);
+      if (g.r1 - g.r0 + 1 >= t0.rows.length) return actions.deleteTable();
+      commitTable(tableShape.id, (t) => deleteRows(t, g.r0, g.r1));
+      setTableSel(null);
+    },
+    tableDeleteCols() {
+      if (!tableShape) return;
+      const t0 = tableShape.table!;
+      const g = cellRange(t0);
+      if (g.c1 - g.c0 + 1 >= t0.cols.length) return actions.deleteTable();
+      commitTable(tableShape.id, (t) => deleteCols(t, g.c0, g.c1));
+      setTableSel(null);
+    },
+    deleteTable() {
+      if (!tableShape || !deckRef.current) return;
+      flushCell();
+      deleteShapes();
+    },
+    tableMerge() {
+      if (!tableShape || !tsel) return;
+      commitTable(tableShape.id, (t) => mergeCells(t, cellRange(t)));
+      const g = cellRange(tableShape.table!);
+      setTableSel({ id: tableShape.id, ar: g.r0, ac: g.c0, fr: g.r0, fc: g.c0, editing: false });
+    },
+    tableSplit() {
+      if (!tableShape || !tsel) return;
+      const g = cellRange(tableShape.table!);
+      commitTable(tableShape.id, (t) => splitCell(t, g.r0, g.c0));
+    },
+    tableBorders(mode, color = "000000", width = 12700) {
+      if (!tableShape) return;
+      const b: CellBorder | null = mode === "none" ? null : { color, width };
+      commitTable(tableShape.id, (t) => {
+        const g = cellRange(t);
+        return mapCells(t, g, (c) => {
+          const n = { ...c, borders: { ...(c.borders ?? {}) } };
+          if (mode === "all" || mode === "none") Object.assign(n.borders, { l: b, r: b, t: b, b });
+          return n;
+        });
+      });
     },
     undo,
     redo,
@@ -814,6 +997,22 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
             }}
             editorRef={editorRef}
             readOnly={readOnly}
+            tableSel={tableSel}
+            setTableSel={(n) => {
+              // Rời ô đang sửa bằng thao tác khác (bấm ô khác, phím): ô cũ tự ghi khi gỡ trình sửa.
+              setTableSel(n);
+            }}
+            onCellText={(id, r, c, paras) => commitTable(id, (t) => setCellParas(t, r, c, paras), false)}
+            onTableResize={(id, kind, i, size) => commitTable(id, (t) => (kind === "col" ? resizeColumn(t, i, size) : resizeRow(t, i, size)))}
+            onTableAppendRow={(id) => {
+              const s = deckRef.current?.slides[cur]?.shapes.find((x) => x.id === id);
+              if (!s?.table) return;
+              commitTable(id, (t) => insertRow(t, t.rows.length - 1, true));
+              const r = s.table.rows.length;
+              const c = s.table.rows[r - 1]?.cells.findIndex((x) => !x.merged) ?? 0;
+              setTimeout(() => setTableSel({ id, ar: r, ac: Math.max(0, c), fr: r, fc: Math.max(0, c), editing: true }), 0);
+            }}
+            onTableClear={(id) => commitTable(id, (t) => mapCells(t, cellRange(t), (c) => (c.paras.some((p) => p.runs.some((r) => r.text)) ? { ...c, paras: [{ ...(c.paras[0] ?? {}), runs: [{ ...(c.paras[0]?.runs[0] ?? {}), text: "" }] }] } : c)))}
           />
           <div className="ps-zoombar" role="group" aria-label="Thu phóng">
             <button type="button" className="tk-tool" aria-label="Thu nhỏ" onClick={() => actions.zoom(-1)}><Icon name="minus" size={14} /></button>

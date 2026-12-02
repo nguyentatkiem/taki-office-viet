@@ -1,17 +1,21 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, session as electronSession, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { existsSync, promises as fsp, statSync } from "node:fs";
 import path from "node:path";
-import { EXTENSIONS, formatFromName, fromSystemError, LEGACY_EXTENSIONS, replaceExt, TakiError, type DocFormat, type ExportFormat } from "@taki/core";
+import { randomUUID } from "node:crypto";
+import { EXTENSIONS, formatFromName, fromSystemError, IMAGE_EXTENSIONS, isImageName, LEGACY_EXTENSIONS, replaceExt, TakiError, type DocFormat, type ExportFormat } from "@taki/core";
 import { IPC, type ExportRequest, type MenuCommand, type Result, type SaveRequest, type ShellEvent } from "../shared/api";
-import { AiKeyBaseUrlSchema, AiKeySchema, AiProviderCfgSchema, AiProviderIdSchema, AiRequestSchema, AiRunIdSchema, DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, KvNamespaceSchema, OpenModesSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema } from "../shared/schemas";
+import { AiKeyBaseUrlSchema, AiKeySchema, AiProviderCfgSchema, AiProviderIdSchema, AiRequestSchema, AiRunIdSchema, DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, RenderPdfSchema, KvNamespaceSchema, OpenModesSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema } from "../shared/schemas";
 import { sniff } from "@taki/zip-gate";
 import { copyDisplayName, FileService, MAX_OPEN_BYTES } from "./file-service";
 import { integrationStatus, mcpLaunch, registerIntegration } from "./integrations";
 import { AiManager, applyAiConfigPatch, assertAiConfigAllowed } from "./ai";
 import { applyOrgPolicyAtStartup, assertKvWriteAllowed, assertMcpRegisterAllowed, settingsPolicyHooks } from "./org";
 import { getPolicy, loadPolicy, setPolicy } from "./policy";
+import { renderSectionedPdf } from "./wordpdf";
 import { conversionInfo, findLibreOffice, runBuiltin, runLibreOffice } from "./legacy";
 import { inspectLegacy, legacyKindFromName } from "@taki/legacy-import";
+import { imagesToPdfDocument, readImageHead } from "./images";
+import { assertImageSize, imageInfo, sniffImage } from "@taki/pdf-ops";
 import { collabConfigFrom, effectiveOpenMode, isLockArtifact, LockManager, loadDeviceId, HEARTBEAT_MS } from "./locks";
 import { CatalogService, KV_CATALOGS, KV_TRUST } from "./catalog";
 import { CatalogEntryIdSchema, CatalogKeySchema, CatalogUrlSchema, InstalledTemplateIdSchema } from "../shared/schemas";
@@ -157,8 +161,16 @@ async function openLegacy(p: string) {
   return { ref, bytes: r.bytes, sniff: { format: r.format, status: "editable" as const, warnings: [] }, converted: conversionInfo(r, name, "builtin") };
 }
 
+/** Ảnh (một hoặc nhiều) → một PDF mới chưa đặt tên; tệp ảnh gốc chỉ được đọc (PDF-05). */
+async function openImages(paths: string[]) {
+  const r = await imagesToPdfDocument(paths, (p) => files.checkSource(p));
+  const ref = files.registerUntitled("pdf", r.displayName);
+  return { ref, bytes: r.bytes, sniff: { format: "pdf" as const, status: "editable" as const, warnings: [] }, converted: r.converted };
+}
+
 async function openOne(p: string, requested?: "edit" | "readOnly" | "copy") {
   if (isLockArtifact(p)) throw new TakiError("FORMAT_UNSUPPORTED", "lockFile");
+  if (isImageName(p)) return openImages([p]);
   // Không ghi vào tệp gốc → không cần khóa cộng tác; luôn mở thành bản sao.
   if (legacyKindFromName(p)) return openLegacy(p);
   const cfg = collabConfigFrom(getPolicy().policy);
@@ -177,20 +189,102 @@ async function openOne(p: string, requested?: "edit" | "readOnly" | "copy") {
   return doc;
 }
 
-let printSeq = 0;
-/** Cửa sổ ẩn dựng trang in: phiên riêng (không chia sẻ với cửa sổ chính), không JS, chặn mọi yêu cầu mạng. */
-function printWindow(): BrowserWindow {
-  const ses = electronSession.fromPartition(`taki-print-${++printSeq}`, { cache: false });
-  ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(data|blob|about|devtools|chrome):/i.test(d.url) }));
+/** Phân loại ảnh chỉ bằng phần đầu tệp (không giải mã): kích thước, giới hạn điểm ảnh, TIFF chưa hỗ trợ. */
+async function classifyImage(p: string, name: string) {
+  const unsupported = (size: number, reasonKey: string) => ({ path: p, name, size, sniff: { format: null, status: "unsupported" as const, reasonKey, warnings: [] } });
+  try {
+    const st = await fsp.stat(p);
+    if (!st.isFile()) return unsupported(0, "sniff.imageCorrupt");
+    if (st.size > MAX_OPEN_BYTES) return unsupported(st.size, "sniff.imageTooLarge");
+    // JPEG: đi qua từng đoạn tới SOF (đoạn XMP/ICC lớn không làm phân loại sai).
+    const head = await readImageHead(p, st.size);
+    const kind = sniffImage(head);
+    if (!kind) return unsupported(st.size, "sniff.imageCorrupt");
+    if (kind === "tiff") return unsupported(st.size, "sniff.imageTiff");
+    try {
+      assertImageSize(imageInfo(head));
+    } catch (e) {
+      return unsupported(st.size, (e as TakiError).detail === "image.tooLarge" ? "sniff.imageTooLarge" : "sniff.imageCorrupt");
+    }
+    return { path: p, name, size: st.size, sniff: { format: "pdf" as const, status: "needsConversion" as const, reasonKey: "sniff.image", warnings: [] } };
+  } catch {
+    return unsupported(0, "sniff.imageCorrupt");
+  }
+}
+
+/**
+ * Phiên in dùng chung (một lần, không tạo phiên mới mỗi lần in): không chia sẻ với cửa sổ chính, không JS, chặn
+ * mọi yêu cầu mạng. HTML in được phục vụ từ bộ nhớ qua giao thức riêng `taki-print:` (URL data: bị Chromium giới
+ * hạn ~2 MB nên tài liệu dài/có ảnh không in/xuất được).
+ */
+const PRINT_SCHEME = "taki-print";
+const printDocs = new Map<string, string>();
+let printSes: Electron.Session | null = null;
+function printSession(): Electron.Session {
+  if (printSes) return printSes;
+  const ses = electronSession.fromPartition("taki-print", { cache: false });
+  ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(taki-print|data|blob|about|devtools|chrome):/i.test(d.url) }));
   ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
-  return new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true, session: ses } });
+  ses.protocol.handle(PRINT_SCHEME, (req) => {
+    const id = req.url.slice(`${PRINT_SCHEME}://doc/`.length);
+    const html = printDocs.get(id);
+    return html === undefined ? new Response("", { status: 404 }) : new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+  });
+  printSes = ses;
+  return ses;
+}
+function printWindow(): BrowserWindow {
+  return new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true, session: printSession() } });
+}
+/** Giới hạn thời gian cho một bước dựng (tài liệu hỏng/khổng lồ không treo tiến trình chính). */
+function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let t: NodeJS.Timeout | undefined;
+  return Promise.race([p, new Promise<T>((_r, rej) => (t = setTimeout(() => rej(new TakiError("PROCESS_FAILED", `timeout:${what}`)), ms)))]).finally(() => clearTimeout(t));
+}
+/** Nạp HTML in vào cửa sổ in (qua taki-print:, chỉ tồn tại trong lúc nạp). */
+async function loadPrintHtml(w: BrowserWindow, html: string): Promise<void> {
+  const id = randomUUID();
+  printDocs.set(id, html);
+  try {
+    await withTimeout(w.loadURL(`${PRINT_SCHEME}://doc/${id}`), 60_000, "load");
+  } finally {
+    printDocs.delete(id);
+  }
+}
+const PRINT_PDF_TIMEOUT = 300_000;
+
+/** Một lần dựng HTML → PDF trong cửa sổ in cô lập (khổ theo @page của HTML). */
+async function renderHtml(html: string, size?: { widthPt: number; heightPt: number }): Promise<Uint8Array> {
+  const w = printWindow();
+  try {
+    await loadPrintHtml(w, html);
+    const pdf = await withTimeout(
+      w.webContents.printToPDF({
+        printBackground: true,
+        margins: { marginType: "none" },
+        preferCSSPageSize: true,
+        ...(size ? { pageSize: { width: size.widthPt / 72, height: size.heightPt / 72 } } : {}),
+      }),
+      PRINT_PDF_TIMEOUT,
+      "pdf",
+    );
+    return new Uint8Array(pdf);
+  } finally {
+    w.destroy();
+  }
 }
 
 async function htmlToPdf(html: string, opts: ExportRequest["pdfOptions"] = {}): Promise<Uint8Array> {
+  // DOC-05: tài liệu Word gửi nội dung theo section → khổ trang, đầu/chân trang, đánh số đúng từng section.
+  if (opts?.sections?.length) {
+    const total = opts.sections.reduce((n, x) => n + x.html.length, 0);
+    if (total > 300 * 1024 * 1024) throw new TakiError("PROCESS_FAILED", "pdfTooLarge");
+    return renderSectionedPdf(opts.sections, !!opts.evenAndOdd, renderHtml);
+  }
   const render = async (hf?: { header: string; footer: string }, pageRanges?: string) => {
     const w = printWindow();
     try {
-      await w.loadURL("data:text/html;charset=utf-8;base64," + Buffer.from(html, "utf8").toString("base64"));
+      await loadPrintHtml(w, html);
       const pdf = await w.webContents.printToPDF({
         printBackground: true,
         landscape: opts?.landscape ?? false,
@@ -290,7 +384,8 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(win!, {
       properties: ["openFile", "multiSelections"],
       filters: [
-        { name: "Tài liệu được hỗ trợ", extensions: ["docx", "xlsx", "pptx", "pdf", "html", "htm", "md", "markdown", "csv", "tsv", ...LEGACY_EXTENSIONS.map((e) => e.slice(1))] },
+        { name: "Tài liệu được hỗ trợ", extensions: ["docx", "xlsx", "pptx", "pdf", "html", "htm", "md", "markdown", "csv", "tsv", ...LEGACY_EXTENSIONS.map((e) => e.slice(1)), ...IMAGE_EXTENSIONS.filter((e) => !/tiff?$/.test(e)).map((e) => e.slice(1))] },
+        { name: "Ảnh (mở thành PDF để OCR)", extensions: IMAGE_EXTENSIONS.filter((e) => !/tiff?$/.test(e)).map((e) => e.slice(1)) },
         { name: "Tất cả tệp", extensions: ["*"] },
       ],
     });
@@ -303,6 +398,7 @@ function registerIpc() {
       list.map(async (p) => {
         const name = path.basename(p);
         const lower = p.toLowerCase();
+        if (path.isAbsolute(p) && !isLockArtifact(p) && isImageName(p)) return classifyImage(p, name);
         if (!path.isAbsolute(p) || isLockArtifact(p) || (!formatFromName(p) && !LEGACY_EXTENSIONS.some((e) => lower.endsWith(e))))
           return { path: p, name, size: 0, sniff: { format: null, status: "unsupported" as const, reasonKey: "sniff.unknown", warnings: [] } };
         try {
@@ -348,7 +444,15 @@ function registerIpc() {
     const list = PathsSchema.parse(paths);
     // Mở nhiều tệp: một tệp lỗi không chặn cả batch (CORE-01).
     const modes = OpenModesSchema.parse(rawModes) ?? {};
-    return Promise.all(list.map((p) => wrap(() => openOne(p, modes[p]))));
+    // Nhiều ảnh mở cùng lúc → ghép thành MỘT PDF (theo thứ tự chọn); kết quả gắn vào ảnh đầu tiên.
+    const imgs = list.filter((p) => isImageName(p) && !isLockArtifact(p));
+    const combined = imgs.length > 1 ? wrap(() => openImages(imgs)) : null;
+    return Promise.all(
+      list.map((p) => {
+        if (combined && imgs.includes(p)) return p === imgs[0] ? combined : Promise.resolve({ ok: true as const, value: null });
+        return wrap(() => openOne(p, modes[p]));
+      }),
+    );
   });
 
   handle(IPC.legacyReconvert, (docId: unknown) =>
@@ -389,7 +493,7 @@ function registerIpc() {
       const r = ExportRequestSchema.parse(req) as ExportRequest;
       // Snapshot đã chốt trước khi hỏi đường dẫn — không lấy nhầm trạng thái đổi trong lúc job chạy.
       let data: Uint8Array;
-      if (r.format === "pdf" && r.printHtml) data = await htmlToPdf(r.printHtml, r.pdfOptions);
+      if (r.format === "pdf" && (r.printHtml || r.pdfOptions?.sections?.length)) data = await htmlToPdf(r.printHtml ?? "", r.pdfOptions);
       else if (r.bytes) data = r.bytes;
       else throw new TakiError("FEATURE_UNAVAILABLE", "noPayload");
       const target = await chooseSave(r.suggestedName, r.format);
@@ -400,12 +504,26 @@ function registerIpc() {
     }),
   );
 
+  handle(IPC.renderPdf, (req: unknown) =>
+    wrap(async () => {
+      const r = RenderPdfSchema.parse(req) as { printHtml?: string; pdfOptions?: ExportRequest["pdfOptions"] };
+      if (!r.printHtml && !r.pdfOptions?.sections?.length) throw new TakiError("FEATURE_UNAVAILABLE", "noPayload");
+      return htmlToPdf(r.printHtml ?? "", r.pdfOptions);
+    }),
+  );
+
   handle(IPC.print, (html: unknown) =>
     wrap(async () => {
       if (typeof html !== "string") throw new TakiError("INVALID_FILE");
+      // Móc kiểm thử E2E (chỉ bản chưa đóng gói): thay hộp thoại in bằng PDF của đúng trang in.
+      if (process.env.TAKI_E2E_PRINT_DIR && !app.isPackaged) {
+        const out = path.join(process.env.TAKI_E2E_PRINT_DIR, `in-${Date.now()}.pdf`);
+        await fsp.writeFile(out, await renderHtml(html));
+        return true;
+      }
       const w = printWindow();
       try {
-        await w.loadURL("data:text/html;charset=utf-8;base64," + Buffer.from(html, "utf8").toString("base64"));
+        await loadPrintHtml(w, html);
         return await new Promise<boolean>((resolve) => w.webContents.print({ printBackground: true }, (ok) => resolve(ok)));
       } finally {
         w.destroy();

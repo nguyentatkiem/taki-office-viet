@@ -9,6 +9,7 @@ import {
   PDFRef,
   TextRenderingMode,
   beginText,
+  degrees,
   endText,
   popGraphicsState,
   pushGraphicsState,
@@ -50,6 +51,8 @@ export interface OcrLayerPage {
    * (đã tính CropBox, góc xoay /Rotate và tỉ lệ dựng ảnh) — xem `invertAffine`, `viewportTransform`.
    */
   imageToPdf: Affine;
+  /** “Tự xoay trang theo chữ”: cộng thêm góc này (chiều kim đồng hồ) vào /Rotate của trang trên bản sao. */
+  rotateBy?: 0 | 90 | 180 | 270;
 }
 
 export interface OcrLayerResult extends PdfOpResult {
@@ -61,6 +64,8 @@ export interface OcrLayerResult extends PdfOpResult {
   truncatedPages: number[];
   /** Trang bỏ qua vì đã có lớp OCR của TAKI. */
   alreadyLayered: number[];
+  /** Trang được đặt lại /Rotate theo `rotateBy` ("Tự xoay trang theo chữ"). */
+  rotatedPages: number[];
 }
 
 export function invertAffine([a, b, c, d, e, f]: Affine): Affine {
@@ -216,6 +221,7 @@ export async function addOcrTextLayer(bytes: Uint8Array, pages: OcrLayerPage[], 
   const dropped = new Set<string>();
   const truncatedPages: number[] = [];
   const alreadyLayered: number[] = [];
+  const rotatedPages: number[] = [];
   let pagesWritten = 0;
   let wordsWritten = 0;
   const seen = new Set<number>();
@@ -270,10 +276,14 @@ export async function addOcrTextLayer(bytes: Uint8Array, pages: OcrLayerPage[], 
     // Luồng nội dung riêng dựng từ mảng — không trải (spread) hàng chục nghìn toán tử làm tràn ngăn xếp.
     page.node.addContentStream(doc.context.register(doc.context.contentStream(ops)));
     page.node.set(PDFName.of(MARKER_KEY), doc.context.obj(true));
+    if (p.rotateBy) {
+      page.setRotation(degrees((((page.getRotation().angle + p.rotateBy) % 360) + 360) % 360));
+      rotatedPages.push(p.page);
+    }
     pagesWritten++;
   }
   const out = await doc.save({ useObjectStreams: false });
-  return { bytes: out, warnings, pagesWritten, wordsWritten, droppedChars: [...dropped], truncatedPages, alreadyLayered };
+  return { bytes: out, warnings, pagesWritten, wordsWritten, droppedChars: [...dropped], truncatedPages, alreadyLayered, rotatedPages };
 }
 
 const fontKeys = new WeakMap<object, Map<string, PDFName>>();

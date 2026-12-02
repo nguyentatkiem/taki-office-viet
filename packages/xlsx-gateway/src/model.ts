@@ -168,6 +168,8 @@ export interface SheetModel {
   /** Hàng bị ẩn do lọc (ghi hidden vào tệp). */
   filterHidden?: number[];
   autoFilterChanged?: boolean;
+  /** PivotTable đặt trên sheet này (XLS-10). */
+  pivots?: import("./pivot").PivotModel[];
 }
 
 export interface WorkbookModel {

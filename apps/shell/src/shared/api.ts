@@ -123,6 +123,9 @@ export interface ExportRequest {
     pageSize?: "A4" | "A3" | "Letter" | { width: number; height: number };
     /** Mẫu HTML đầu/chân trang (DOC-05) theo loại trang; span.pageNumber / span.totalPages là số trang. */
     headerFooter?: { default: { header: string; footer: string }; first?: { header: string; footer: string }; even?: { header: string; footer: string } };
+    /** DOC-05: PDF theo từng section (khổ trang, đầu/chân trang, đánh số riêng). */
+    sections?: import("../main/wordpdf").PdfSection[];
+    evenAndOdd?: boolean;
   };
 }
 
@@ -226,6 +229,8 @@ export interface TakiBridge {
   save(req: SaveRequest): Promise<Result<SaveResult | null>>;
   exportDoc(req: ExportRequest): Promise<Result<ExportResult | null>>;
   print(html: string): Promise<Result<boolean>>;
+  /** Dựng PDF từ HTML in (không ghi tệp) — dùng để in tài liệu Word có đầu/chân trang theo section. */
+  renderPdf(req: { printHtml?: string; pdfOptions?: ExportRequest["pdfOptions"] }): Promise<Result<Uint8Array>>;
   closeDoc(docId: string): Promise<void>;
   registerUntitled(format: DocFormat, displayName: string): Promise<DocumentRef>;
   recent: {
@@ -339,6 +344,7 @@ export const IPC = {
   save: "taki:save",
   exportDoc: "taki:export",
   print: "taki:print",
+  renderPdf: "taki:render-pdf",
   closeDoc: "taki:close-doc",
   registerUntitled: "taki:register-untitled",
   recentList: "taki:recent-list",

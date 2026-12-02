@@ -8,3 +8,4 @@ export * from "./charts";
 export * from "./condfmt";
 export * from "./validation";
 export * from "./datatools";
+export * from "./pivot";

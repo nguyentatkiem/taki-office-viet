@@ -1,5 +1,5 @@
 import { useMemo, type CSSProperties, type ReactNode } from "react";
-import { EMU_PER_PX, themedSlide, type Deck, type Para, type Run, type Shape, type Slide, type TableModel } from "@taki/pptx-engine";
+import { EMU_PER_PX, themedSlide, type CellBorder, type Deck, type Para, type Run, type Shape, type Slide, type TableCell, type TableModel } from "@taki/pptx-engine";
 import { ChartView } from "./chart";
 
 export const px = (emu: number) => emu / EMU_PER_PX;
@@ -86,10 +86,34 @@ function shiftShape(s: Shape, dx: number, dy: number): Shape {
   return { ...s, x: s.x + dx, y: s.y + dy, children: s.children?.map((c) => shiftShape(c, dx, dy)) };
 }
 
-export function TableView({ table, width, height }: { table: TableModel; width: number; height: number }) {
+/** Nền hiển thị của ô: nền đặt trực tiếp > nền do kiểu bảng; null = trong suốt. */
+export function cellBackground(c: TableCell): string | undefined {
+  if (c.fill === null) return undefined;
+  return c.fill ? "#" + c.fill : c.styleFill ? "#" + c.styleFill : undefined;
+}
+
+function borderCss(b: CellBorder | null | undefined): string | undefined {
+  if (b === undefined) return undefined;
+  if (b === null) return "none";
+  return `${Math.max(1, px(b.width)).toFixed(2)}px solid #${b.color}`;
+}
+
+/** Hình "giả" để vẽ đoạn trong ô theo mặc định của ô (chữ trắng đậm ở hàng tiêu đề có kiểu bảng). */
+export function cellShape(c: TableCell): Shape {
+  return { id: "tbl", kind: "text", name: "", x: 0, y: 0, w: 0, h: 0, rot: 0, editable: false, defaultSz: 18, defaultColor: c.styleColor ?? "000000", paragraphs: c.styleBold ? c.paras.map((p) => ({ ...p, runs: p.runs.map((r) => (r.b === undefined ? { ...r, b: true } : r)) })) : c.paras };
+}
+
+export function TableView({ table, width, height, selected, renderCell }: {
+  table: TableModel;
+  width: number;
+  height: number;
+  /** Ô đang chọn (r,c đã nằm trong vùng chọn). */
+  selected?: (r: number, c: number) => boolean;
+  /** Thay nội dung ô (ô đang sửa). */
+  renderCell?: (r: number, c: number, cell: TableCell) => ReactNode | null;
+}) {
   const totalW = table.cols.reduce((a, b) => a + b, 0) || 1;
   const totalH = table.rows.reduce((a, r) => a + r.h, 0) || 1;
-  const fakeShape: Shape = { id: "tbl", kind: "text", name: "", x: 0, y: 0, w: 0, h: 0, rot: 0, editable: false, defaultSz: 18, defaultColor: "000000" };
   return (
     <table className="ps-table" style={{ width, height: Math.max(height, px(totalH)) }}>
       <colgroup>
@@ -100,13 +124,30 @@ export function TableView({ table, width, height }: { table: TableModel; width: 
       <tbody>
         {table.rows.map((r, ri) => (
           <tr key={ri} style={{ height: px(r.h) }}>
-            {r.cells.map((c, ci) =>
-              c.merged ? null : (
-                <td key={ci} colSpan={c.span} rowSpan={c.rowSpan} style={{ background: c.fill ? "#" + c.fill : undefined, verticalAlign: c.anchor === "ctr" ? "middle" : c.anchor === "b" ? "bottom" : "top" }}>
-                  <ParagraphsView shape={{ ...fakeShape, paragraphs: c.paras }} />
+            {r.cells.map((c, ci) => {
+              if (c.merged) return null;
+              const custom = renderCell?.(ri, ci, c);
+              return (
+                <td
+                  key={ci}
+                  data-r={ri}
+                  data-c={ci}
+                  className={selected?.(ri, ci) ? "is-cell-sel" : undefined}
+                  colSpan={c.span}
+                  rowSpan={c.rowSpan}
+                  style={{
+                    background: cellBackground(c),
+                    verticalAlign: c.anchor === "ctr" ? "middle" : c.anchor === "b" ? "bottom" : "top",
+                    borderLeft: borderCss(c.borders?.l),
+                    borderRight: borderCss(c.borders?.r),
+                    borderTop: borderCss(c.borders?.t),
+                    borderBottom: borderCss(c.borders?.b),
+                  }}
+                >
+                  {custom ?? <ParagraphsView shape={cellShape(c)} />}
                 </td>
-              ),
-            )}
+              );
+            })}
           </tr>
         ))}
       </tbody>

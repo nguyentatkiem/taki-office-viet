@@ -16,6 +16,7 @@ const bridge: TakiBridge = {
   save: (req) => inv(IPC.save, req),
   exportDoc: (req) => inv(IPC.exportDoc, req),
   print: (html) => inv(IPC.print, html),
+  renderPdf: (req) => inv(IPC.renderPdf, req),
   closeDoc: (docId) => inv(IPC.closeDoc, docId),
   registerUntitled: (format, name) => inv(IPC.registerUntitled, format, name),
   recent: {

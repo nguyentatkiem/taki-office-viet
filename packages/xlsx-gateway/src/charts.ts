@@ -368,7 +368,7 @@ function wrapSvg(W: number, H: number, parts: string[]): string {
 
 /* ---------- Ghi DrawingML ---------- */
 
-function xmlEsc(s: string): string {
+export function xmlEsc(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "");
 }
 
@@ -498,21 +498,21 @@ const REL_CHART = "http://schemas.openxmlformats.org/officeDocument/2006/relatio
 const CT_DRAWING = "application/vnd.openxmlformats-officedocument.drawing+xml";
 const CT_CHART = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
 
-function unesc(s: string): string {
+export function unesc(s: string): string {
   return s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&amp;/g, "&");
 }
-function attrOf(tag: string, name: string): string | undefined {
+export function attrOf(tag: string, name: string): string | undefined {
   const m = new RegExp(`\\s${name}="([^"]*)"`).exec(tag);
   return m ? unesc(m[1]) : undefined;
 }
 
-interface Rel {
+export interface Rel {
   id: string;
   type: string;
   target: string;
   mode?: string;
 }
-function parseRels(xml: string | undefined): Rel[] {
+export function parseRels(xml: string | undefined): Rel[] {
   if (!xml) return [];
   const out: Rel[] = [];
   for (const m of xml.matchAll(/<Relationship\b[^>]*\/?>/g)) {
@@ -521,11 +521,11 @@ function parseRels(xml: string | undefined): Rel[] {
   }
   return out;
 }
-function relsPath(part: string): string {
+export function relsPath(part: string): string {
   const i = part.lastIndexOf("/");
   return `${part.slice(0, i)}/_rels/${part.slice(i + 1)}.rels`;
 }
-function resolvePath(from: string, target: string): string {
+export function resolvePath(from: string, target: string): string {
   if (target.startsWith("/")) return target.slice(1);
   const base = from.slice(0, from.lastIndexOf("/")).split("/");
   for (const seg of target.split("/")) {
@@ -758,17 +758,17 @@ export async function readCharts(bytes: Uint8Array): Promise<{ bySheet: Map<stri
 
 /* ---------- Ghi biểu đồ vào gói do ExcelJS tạo ---------- */
 
-function addOverride(ct: string, part: string, type: string): string {
+export function addOverride(ct: string, part: string, type: string): string {
   if (ct.includes(`PartName="/${part}"`)) return ct;
   return ct.replace("</Types>", `<Override PartName="/${part}" ContentType="${type}"/></Types>`);
 }
-function nextRid(rels: Rel[]): string {
+export function nextRid(rels: Rel[]): string {
   let n = 1;
   const ids = new Set(rels.map((r) => r.id));
   while (ids.has(`rId${n}`)) n++;
   return `rId${n}`;
 }
-function relsXml(rels: Rel[]): string {
+export function relsXml(rels: Rel[]): string {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.map((r) => `<Relationship Id="${xmlEsc(r.id)}" Type="${xmlEsc(r.type)}" Target="${xmlEsc(r.target)}"${r.mode ? ` TargetMode="${xmlEsc(r.mode)}"` : ""}/>`).join("")}</Relationships>`;
 }
 function insertDrawingEl(sheetXml: string, rid: string): string {

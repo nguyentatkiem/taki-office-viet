@@ -31,6 +31,8 @@ if (!only || only === "main") {
     build({ ...common, entryPoints: [path.join(root, "apps/shell/src/main/index.ts")], outfile: path.join(root, "apps/shell/out/main.cjs"), format: "cjs", target: "node20", external: ["electron"] }),
     // Worker chuyển định dạng cũ/ODF (chạy ngoài luồng chính của Main, có giới hạn bộ nhớ/thời gian).
     build({ ...common, entryPoints: [path.join(root, "apps/shell/src/main/legacy-worker.ts")], outfile: path.join(root, "apps/shell/out/legacy-worker.cjs"), format: "cjs", target: "node20", external: ["electron"] }),
+    // Worker ảnh → PDF (đọc/đặt ảnh ngoài luồng chính của Main).
+    build({ ...common, entryPoints: [path.join(root, "apps/shell/src/main/image-worker.ts")], outfile: path.join(root, "apps/shell/out/image-worker.cjs"), format: "cjs", target: "node20", external: ["electron"] }),
     build({ ...common, entryPoints: [path.join(root, "apps/shell/src/preload/index.ts")], outfile: path.join(root, "apps/shell/out/preload.cjs"), format: "cjs", target: "node20", external: ["electron"] }),
   );
 }

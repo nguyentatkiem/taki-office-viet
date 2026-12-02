@@ -20,6 +20,7 @@ export {
   type HFSection,
   type HFType,
 } from "./headerfooter";
+export { formatPageNumber, sectionEndBlocks, sectionPage, splitSections, type PageNumberFormat, type SectionChunk, type SectionPage, type SectionStart } from "./sections";
 export { snapshotBlocks, mergeIntoSource, annotateHtml, markDocumentXml, modelSource, mergeRPr, type DocxSource, type BlockSnapshot } from "./fidelity";
 export { exportDocx, tocXml, stripXmlInvalid, cssColorToHex, cssSizeToHalfPoints, PAGE_SIZES, DEFAULT_MARGINS, DEFAULT_FONT, DEFAULT_FONT_PT, type ExportOptions, type PageSetup, type PageMargins } from "./html-to-docx";
 export { htmlToMarkdown } from "./markdown";

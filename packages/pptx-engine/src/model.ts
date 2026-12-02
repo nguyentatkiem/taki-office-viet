@@ -58,19 +58,46 @@ export interface ChartModel {
   readOnlyReason?: string;
 }
 
+export interface CellBorder {
+  color: string;
+  /** EMU. */
+  width: number;
+}
+
 export interface TableCell {
   paras: Para[];
-  fill?: string;
+  /** Màu nền đặt trực tiếp trên ô (a:tcPr): hex; null = không tô (a:noFill); undefined = theo kiểu bảng. */
+  fill?: string | null;
+  /** Màu nền do kiểu bảng (tableStyleId + firstRow/bandRow) tạo ra — chỉ để hiển thị, không ghi. */
+  styleFill?: string;
+  /** Chữ mặc định do kiểu bảng (hàng tiêu đề): chỉ hiển thị, không ghi vào run. */
+  styleColor?: string;
+  styleBold?: boolean;
   span?: number;
   rowSpan?: number;
   /** Ô bị gộp vào ô khác (không vẽ). */
   merged?: boolean;
   anchor?: "t" | "ctr" | "b";
+  /** Viền đặt trực tiếp: undefined = giữ/không đặt; null = không viền. */
+  borders?: Partial<Record<"l" | "r" | "t" | "b", CellBorder | null>>;
+  /** Khóa ô gốc trong tệp (r{hàng}c{cột}) — giữ nguyên XML ô không sửa khi lưu. */
+  key?: string;
+}
+
+export interface TableRow {
+  h: number;
+  cells: TableCell[];
+  /** Khóa hàng gốc (r{chỉ số}). */
+  key?: string;
 }
 
 export interface TableModel {
   cols: number[];
-  rows: { h: number; cells: TableCell[] }[];
+  rows: TableRow[];
+  /** Khóa cột gốc (c{chỉ số}) song song với cols. */
+  colKeys?: (string | undefined)[];
+  /** Kiểu bảng gốc (tableStyleId + cờ hàng tiêu đề/xen kẽ): chỉ để tính màu hiển thị theo vị trí, không ghi. */
+  styleInfo?: { firstRow: boolean; bandRow: boolean; accent: string };
 }
 
 export interface MediaRef {
@@ -173,7 +200,7 @@ export interface Deck {
   sizeMode?: "scale" | "keep";
 }
 
-export type PptxWarning = "masterNotes" | "media" | "charts" | "transitions" | "hiddenSlides" | "smartArt" | "customGeometry" | "groups" | "tables" | "animations";
+export type PptxWarning = "masterNotes" | "media" | "charts" | "transitions" | "hiddenSlides" | "smartArt" | "customGeometry" | "groups" | "tables" | "tablesReadOnly" | "animations";
 
 let counter = 0;
 export function newId(prefix = "n"): string {

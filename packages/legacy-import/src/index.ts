@@ -1,0 +1,339 @@
+/**
+ * Nhập tệp định dạng cũ (DOC/XLS/PPT 97–2003), OpenDocument (ODT/ODS/ODP) và Office có macro (DOCM/XLSM/PPTM)
+ * thành BẢN SAO OOXML chưa đặt tên. Không bao giờ ghi vào tệp gốc; không thực thi macro.
+ * Chạy ở tiến trình Main/worker hoặc CLI (không chạy trong renderer).
+ */
+import { TakiError } from "@taki/core";
+import { isZip, openZipSafely, sniff, verifyZipInflation } from "@taki/zip-gate";
+import { assertWellFormed } from "./sanitize";
+import { Cfb, CfbError, isCfb } from "./cfb";
+import { DocError, readDoc } from "./doc";
+import type { Para, TextDoc } from "./model";
+import { openOdf, readOdp, readOds, readOdt } from "./odf";
+import { writeDocx, writePptx, writeXlsx } from "./ooxml";
+import { readPpt } from "./ppt";
+import { readXls, XlsError } from "./xls";
+
+export { convertOfFormula } from "./odf";
+export { Cfb, isCfb } from "./cfb";
+
+export type LegacyKind = "doc" | "xls" | "ppt" | "odt" | "ods" | "odp" | "docm" | "xlsm" | "pptm" | "rtf";
+export type TargetFormat = "docx" | "xlsx" | "pptx";
+
+/** Đuôi tệp được nhập (để chọn tệp, Open With, phân loại). */
+export const LEGACY_IMPORT_EXTENSIONS = [".doc", ".dot", ".xls", ".xlt", ".ppt", ".pot", ".pps", ".odt", ".ott", ".ods", ".ots", ".odp", ".otp", ".docm", ".dotm", ".xlsm", ".xltm", ".pptm", ".potm", ".rtf"];
+
+export const TARGET_OF: Record<LegacyKind, TargetFormat> = { doc: "docx", rtf: "docx", odt: "docx", docm: "docx", xls: "xlsx", ods: "xlsx", xlsm: "xlsx", ppt: "pptx", odp: "pptx", pptm: "pptx" };
+
+/** Mức độ chuyển đổi của bộ chuyển có sẵn (hiển thị cho người dùng). */
+export const FIDELITY: Record<LegacyKind, string> = {
+  odt: "Chữ, tiêu đề, định dạng ký tự, căn lề, danh sách, bảng (có ô gộp), ảnh, liên kết.",
+  ods: "Giá trị, công thức, định dạng số/ngày, ô gộp, độ rộng cột, chữ đậm/nghiêng, nhiều sheet.",
+  odp: "Hộp chữ (vị trí, danh sách), ảnh, ghi chú người thuyết trình, cỡ slide.",
+  doc: "Chỉ chữ, đoạn văn và bảng — không giữ định dạng ký tự, ảnh, đầu/chân trang.",
+  xls: "Giá trị, công thức thông dụng, định dạng số/ngày, ô gộp, độ rộng cột, chữ đậm/nghiêng, nhiều sheet.",
+  ppt: "Chỉ chữ theo từng slide — không giữ bố cục, ảnh, hình vẽ.",
+  docm: "Giữ nguyên tài liệu, chỉ gỡ macro.",
+  xlsm: "Giữ nguyên bảng tính, chỉ gỡ macro.",
+  pptm: "Giữ nguyên bản trình chiếu, chỉ gỡ macro.",
+  rtf: "Chưa có bộ chuyển có sẵn — cần LibreOffice.",
+};
+
+export interface Inspection {
+  kind: LegacyKind | null;
+  encrypted: boolean;
+  macros: boolean;
+  /** Khóa lý do (i18n) khi không chuyển được. */
+  problem?: string;
+  /** Tệp thực chất là OOXML hợp lệ bị đổi đuôi (ví dụ DOCX đặt tên .doc) → mở thẳng. */
+  ooxml?: TargetFormat;
+}
+
+export interface ConversionResult {
+  kind: LegacyKind;
+  format: TargetFormat;
+  bytes: Uint8Array;
+  /** Ghi chú cho người dùng: phần không chuyển được, macro đã gỡ… (tiếng Việt). */
+  notes: string[];
+  /** Phông chữ khai báo trong tệp nguồn (để kiểm phông thiếu ở giao diện). */
+  fonts: string[];
+  /** Phông cũ TCVN3/VNI phát hiện được → nên chuyển mã bằng Công cụ tiếng Việt. */
+  legacyVnFonts: string[];
+  engine: "builtin";
+}
+
+const EXT_KIND: [RegExp, LegacyKind][] = [
+  [/\.(doc|dot)$/i, "doc"],
+  [/\.(xls|xlt)$/i, "xls"],
+  [/\.(ppt|pot|pps)$/i, "ppt"],
+  [/\.(odt|ott)$/i, "odt"],
+  [/\.(ods|ots)$/i, "ods"],
+  [/\.(odp|otp)$/i, "odp"],
+  [/\.(docm|dotm)$/i, "docm"],
+  [/\.(xlsm|xltm)$/i, "xlsm"],
+  [/\.(pptm|potm)$/i, "pptm"],
+  [/\.rtf$/i, "rtf"],
+];
+
+export function legacyKindFromName(name: string): LegacyKind | null {
+  for (const [re, k] of EXT_KIND) if (re.test(name)) return k;
+  return null;
+}
+
+const looksHtml = (b: Uint8Array) => /^\s*(<!doctype html|<html|<\?xml[^>]*\?>\s*<html)/i.test(new TextDecoder("latin1").decode(b.subarray(0, 512)).replace(/^\ufeff|^\xef\xbb\xbf/, ""));
+const isRtf = (b: Uint8Array) => b.length > 5 && b[0] === 0x7b && b[1] === 0x5c && b[2] === 0x72 && b[3] === 0x74 && b[4] === 0x66;
+
+/** Phát hiện loại thực theo nội dung (đuôi tệp chỉ là gợi ý); nhanh, không chuyển đổi. */
+export async function inspectLegacy(bytes: Uint8Array, name: string): Promise<Inspection> {
+  const byExt = legacyKindFromName(name);
+  try {
+    if (isRtf(bytes)) return { kind: "rtf", encrypted: false, macros: false, problem: "legacy.rtf" };
+    if (looksHtml(bytes)) return { kind: byExt, encrypted: false, macros: false, problem: "legacy.htmlDoc" };
+    if (isCfb(bytes)) {
+      const cfb = new Cfb(bytes);
+      if (cfb.has("EncryptionInfo") || cfb.has("EncryptedPackage")) return { kind: byExt, encrypted: true, macros: false, problem: "legacy.encrypted" };
+      if (cfb.find("WordDocument")) {
+        const wd = cfb.read("WordDocument")!;
+        const wdv = new DataView(wd.buffer, wd.byteOffset, wd.byteLength);
+        if (wd.length < 0x0c) return { kind: "doc", encrypted: false, macros: false, problem: "legacy.corrupt" };
+        const ident = wdv.getUint16(0, true);
+        if (ident === 0xa5dc || (ident === 0xa5ec && wdv.getUint16(2, true) < 0x00c1)) return { kind: "doc", encrypted: false, macros: false, problem: "legacy.word95" };
+        const enc = (wdv.getUint16(0x0a, true) & 0x0100) !== 0;
+        return { kind: "doc", encrypted: enc, macros: cfb.has("Macros"), problem: enc ? "legacy.encrypted" : undefined };
+      }
+      if (cfb.find("Workbook")) {
+        const ws = cfb.read("Workbook")!;
+        // FILEPASS (0x002F) nằm ngay sau BOF trong luồng toàn cục.
+        let enc = false;
+        const dv = new DataView(ws.buffer, ws.byteOffset, ws.byteLength);
+        for (let p = 0, i = 0; p + 4 <= ws.length && i < 64; i++) {
+          const t = dv.getUint16(p, true);
+          if (t === 0x002f) enc = true;
+          if (t === 0x0085 || t === 0x000a) break;
+          p += 4 + dv.getUint16(p + 2, true);
+        }
+        // FILEPASS: có thể là mật khẩu mở thật hoặc chỉ "bảo vệ chống sửa" (mật khẩu mặc định VelvetSweatshop) — bộ chuyển có sẵn chưa giải mã RC4.
+        return { kind: "xls", encrypted: enc, macros: cfb.has("_VBA_PROJECT_CUR"), problem: enc ? "legacy.xlsEncrypted" : undefined };
+      }
+      if (cfb.find("Book")) return { kind: "xls", encrypted: false, macros: false, problem: "legacy.biff5" };
+      if (cfb.find("PowerPoint Document")) {
+        const enc = cfb.has("EncryptedSummary");
+        return { kind: "ppt", encrypted: enc, macros: false, problem: enc ? "legacy.encrypted" : undefined };
+      }
+      return { kind: byExt, encrypted: false, macros: false, problem: "legacy.unknownOle" };
+    }
+    if (isZip(bytes)) {
+      if (byExt === "docm" || byExt === "xlsm" || byExt === "pptm") return { kind: byExt, encrypted: false, macros: true };
+      // OOXML bị đổi đuôi (ví dụ báo cáo.doc thực ra là DOCX).
+      const z = await openZipSafely(bytes);
+      if (z.file("[Content_Types].xml")) {
+        const fmt: TargetFormat | null = z.file("word/document.xml") ? "docx" : z.file("xl/workbook.xml") ? "xlsx" : z.file("ppt/presentation.xml") ? "pptx" : null;
+        if (fmt && (await sniff(bytes, `x.${fmt}`)).status === "editable") return { kind: byExt, encrypted: false, macros: false, ooxml: fmt };
+      }
+      // Phân loại nhẹ: chỉ đọc mimetype + manifest, không giải nén toàn bộ gói.
+      const pkg = await openOdf(bytes, { light: true });
+      return { kind: pkg.kind, encrypted: pkg.encrypted, macros: pkg.macros, problem: pkg.encrypted ? "legacy.encrypted" : undefined };
+    }
+  } catch {
+    return { kind: byExt, encrypted: false, macros: false, problem: "legacy.corrupt" };
+  }
+  return { kind: byExt, encrypted: false, macros: false, problem: "legacy.corrupt" };
+}
+
+const VN_LEGACY_FONT = /^(\.vn|vn[ -]?|vni[- ]|\.vni)/i;
+const IGNORE_FONT = /^(\+|symbol$|wingdings|webdings|marlett|opensymbol|ms mincho|ms gothic|simsun|wenquanyi|droid sans fallback|noto (sans|serif) cjk)/i;
+
+function cleanFonts(list: string[]): string[] {
+  return [...new Set(list.map((f) => f.trim()).filter((f) => f && f.length < 64 && !IGNORE_FONT.test(f)))];
+}
+
+function docToTextDoc(blocks: ReturnType<typeof readDoc>["blocks"]): TextDoc {
+  const p = (text: string): Para => ({ type: "p", runs: text ? [{ text }] : [] });
+  return {
+    blocks: blocks.map((b) =>
+      b.type === "p" ? p(b.text) : { type: "table" as const, rows: b.rows.map((r) => ({ cells: r.map((c) => ({ blocks: c.split("\n").map(p) })) })) },
+    ),
+  };
+}
+
+/** Kiểu nội dung phần chính sau khi gỡ macro (mẫu .dotm/.xltm/.potm cũng thành tài liệu thường). */
+const MAIN_CT: Record<"docm" | "xlsm" | "pptm", [RegExp, string]> = {
+  docm: [/application\/vnd\.ms-word\.[A-Za-z.]*macroEnabled[A-Za-z.]*\.main\+xml/g, "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"],
+  xlsm: [/application\/vnd\.ms-excel\.[A-Za-z.]*macroEnabled[A-Za-z.]*\.main\+xml/g, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"],
+  pptm: [/application\/vnd\.ms-powerpoint\.[A-Za-z.]*macroEnabled[A-Za-z.]*\.main\+xml/g, "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"],
+};
+/** Phần có thể chạy mã/gọi macro: VBA, chữ ký VBA, ribbon tùy biến (customUI), phím tắt/thanh công cụ gắn macro. */
+const ACTIVE_PART = /(^|\/)(vbaProject\.bin|vbaData\.xml|vbaProjectSignature[^/]*\.bin|customizations\.xml|attachedToolbars\.bin)$|^customUI\//i;
+const ACTIVE_REL = /\/(vbaProject|wordVbaData|vbaProjectSignature|vbaProjectSignatureAgile|vbaProjectSignatureV3|keyMapCustomizations|attachedToolbars|ui\/extensibility|ui\/userCustomization)$/i;
+
+/** Gỡ macro VBA và phần liên quan khỏi DOCM/XLSM/PPTM (và mẫu) → DOCX/XLSX/PPTX; gỡ liên kết mẫu bên ngoài. */
+async function stripMacros(bytes: Uint8Array, kind: "docm" | "xlsm" | "pptm", notes: string[]): Promise<Uint8Array> {
+  const zip = await openZipSafely(bytes);
+  await verifyZipInflation(zip);
+  if (Object.keys(zip.files).some((n) => /^xl\/macrosheets\//i.test(n))) throw new TakiError("FORMAT_UNSUPPORTED", "legacy.xlm");
+  const ctFile = zip.file("[Content_Types].xml");
+  if (!ctFile) throw new TakiError("INVALID_FILE", "legacy.corrupt");
+  let ct = await ctFile.async("string");
+  const [re, to] = MAIN_CT[kind];
+  ct = ct.replace(re, to).replace(/application\/vnd\.openxmlformats-officedocument\.(wordprocessingml|spreadsheetml|presentationml)\.template\.main\+xml/g, to);
+  // Phần bị gỡ.
+  const removed = Object.keys(zip.files).filter((n) => !zip.files[n].dir && ACTIVE_PART.test(n));
+  for (const n of removed) zip.remove(n);
+  for (const n of Object.keys(zip.files)) if (zip.files[n]?.dir && /^customUI\//i.test(n)) zip.remove(n);
+  // rels của chính phần đã gỡ (ví dụ word/_rels/vbaProject.bin.rels).
+  for (const n of removed) {
+    const i = n.lastIndexOf("/");
+    const relsOf = `${n.slice(0, i + 1)}_rels/${n.slice(i + 1)}.rels`;
+    if (zip.file(relsOf)) zip.remove(relsOf);
+  }
+  // Khai báo kiểu cho phần đã gỡ.
+  ct = ct.replace(/<Default[^>]*ContentType="application\/vnd\.ms-office\.vbaProject"[^>]*\/>/gi, "");
+  for (const n of removed) ct = ct.replace(new RegExp(`<Override[^>]*PartName="/${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*/>`, "gi"), "");
+  zip.file("[Content_Types].xml", ct);
+  // Quan hệ trỏ tới phần đã gỡ; quan hệ mẫu đính kèm ở ngoài (tải mẫu từ xa khi mở tệp).
+  let externalTemplate = false;
+  for (const relName of Object.keys(zip.files).filter((n) => n.endsWith(".rels"))) {
+    const xml = await zip.file(relName)!.async("string");
+    const next = xml.replace(/<Relationship\b[^>]*\/>/gi, (rel) => {
+      const type = /Type="([^"]*)"/i.exec(rel)?.[1] ?? "";
+      const target = /Target="([^"]*)"/i.exec(rel)?.[1] ?? "";
+      if (ACTIVE_REL.test(type) || removed.some((n) => n.endsWith("/" + target.replace(/^\.?\//, "")) || n === target.replace(/^\//, ""))) return "";
+      if (/\/attachedTemplate$/i.test(type) && /TargetMode="External"/i.test(rel)) {
+        externalTemplate = true;
+        return "";
+      }
+      return rel;
+    });
+    if (next !== xml) zip.file(relName, next);
+  }
+  if (externalTemplate) {
+    const settings = zip.file("word/settings.xml");
+    if (settings) zip.file("word/settings.xml", (await settings.async("string")).replace(/<w:attachedTemplate\b[^>]*\/>/g, ""));
+    notes.push("Đã gỡ liên kết tới mẫu (template) ở bên ngoài — tránh tải nội dung từ xa khi mở tệp.");
+  }
+  if (removed.some((n) => /customUI|customizations|attachedToolbars/i.test(n))) notes.push("Đã gỡ ribbon/phím tắt tùy biến gắn với macro.");
+  return new Uint8Array(await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }));
+}
+
+function classify(e: unknown): TakiError {
+  if (e instanceof TakiError) return e;
+  if (e instanceof Error && /tooMany|TooLarge|tooLarge/.test(e.message)) return new TakiError("FORMAT_UNSUPPORTED", "legacy.tooLarge");
+  if (e instanceof XlsError && e.message === "biff5") return new TakiError("FORMAT_UNSUPPORTED", "legacy.biff5");
+  if (e instanceof DocError && e.message === "word95") return new TakiError("FORMAT_UNSUPPORTED", "legacy.word95");
+  if (e instanceof CfbError || e instanceof Error) return new TakiError("INVALID_FILE", "legacy.corrupt", { cause: e });
+  return new TakiError("INVALID_FILE", "legacy.corrupt");
+}
+
+/** Chuyển tệp cũ/ODF/có macro thành bản sao OOXML. Ném TakiError (FORMAT_UNSUPPORTED/INVALID_FILE) với lý do `legacy.*`. */
+export async function convertLegacy(bytes: Uint8Array, name: string): Promise<ConversionResult> {
+  const info = await inspectLegacy(bytes, name);
+  if (info.encrypted) throw new TakiError("PASSWORD_REQUIRED", info.problem ?? "legacy.encrypted");
+  if (info.problem) throw new TakiError(info.problem === "legacy.corrupt" ? "INVALID_FILE" : "FORMAT_UNSUPPORTED", info.problem);
+  const kind = info.kind;
+  if (!kind) throw new TakiError("FORMAT_UNSUPPORTED", "legacy.unknown");
+  const title = name.replace(/\.[^.]+$/, "");
+  if (info.ooxml) {
+    // Đổi đuôi: nội dung đã là OOXML hợp lệ — mở thẳng, không chuyển.
+    return { kind, format: info.ooxml, bytes, notes: [`Tệp thực chất là ${info.ooxml.toUpperCase()} (bị đổi đuôi) — mở trực tiếp, không cần chuyển đổi.`], fonts: [], legacyVnFonts: [], engine: "builtin" };
+  }
+  const notes: string[] = [];
+  let fonts: string[] = [];
+  let out: Uint8Array;
+  try {
+    switch (kind) {
+      case "doc": {
+        const r = readDoc(bytes);
+        out = await writeDocx(docToTextDoc(r.blocks), title);
+        fonts = r.fonts;
+        if (r.objects) notes.push(`${r.objects} ảnh/đối tượng nhúng không được chuyển.`);
+        if (r.extraStories) notes.push("Đầu trang/chân trang và chú thích không được chuyển.");
+        if (r.macros) notes.push("Macro trong tệp đã bị bỏ (ứng dụng không chạy macro).");
+        break;
+      }
+      case "xls": {
+        const r = readXls(bytes);
+        notes.push(...r.notes);
+        out = await writeXlsx(r.workbook, notes);
+        fonts = r.fonts;
+        if (r.macros) notes.push("Macro VBA trong tệp đã bị bỏ (ứng dụng không chạy macro).");
+        break;
+      }
+      case "ppt": {
+        const r = readPpt(bytes);
+        const w = r.widthIn;
+        const h = r.heightIn;
+        out = await writePptx(
+          {
+            widthIn: w,
+            heightIn: h,
+            slides: r.slides.map((s) => {
+              const title = s.title.filter(Boolean).join(" ") || "";
+              const body = s.body.filter((b, i) => !(title === "" && i === 0 && b.text.trim()) || title !== "");
+              const titleText = title || s.body.find((b) => b.text.trim())?.text || "";
+              const rest = title ? body : s.body.slice(s.body.findIndex((b) => b.text.trim()) + 1);
+              return {
+                boxes: [
+                  ...(titleText ? [{ kind: "title" as const, x: 0.5, y: 0.35, w: w - 1, h: 1.1, paragraphs: [{ text: titleText, level: 0, bullet: false }] }] : []),
+                  ...(rest.length ? [{ kind: "body" as const, x: 0.6, y: 1.6, w: w - 1.2, h: Math.max(1, h - 2.1), paragraphs: rest.map((b) => ({ text: b.text, level: b.level, bullet: !!b.text.trim() })) }] : []),
+                ],
+                ...(s.notes.filter(Boolean).length ? { notes: s.notes.filter(Boolean).join("\n") } : {}),
+              };
+            }),
+          },
+          title,
+        );
+        fonts = r.fonts;
+        if (r.pictures) notes.push("Tệp có ảnh — ảnh không được chuyển.");
+        if (r.truncated) notes.push("Tệp có quá nhiều chữ hoặc tham chiếu lặp — chỉ chuyển phần đầu.");
+        break;
+      }
+      case "odt":
+      case "ods":
+      case "odp": {
+        const pkg = await openOdf(bytes);
+        if (pkg.macros) notes.push("Macro (Basic/Script) trong tệp đã bị bỏ (ứng dụng không chạy macro).");
+        if (pkg.kind === "odt") {
+          const r = await readOdt(pkg);
+          out = await writeDocx(r.doc, title);
+          fonts = r.fonts;
+          notes.push(...r.notes);
+        } else if (pkg.kind === "ods") {
+          const r = await readOds(pkg);
+          notes.push(...r.notes);
+          out = await writeXlsx(r.workbook, notes);
+          fonts = r.fonts;
+        } else {
+          const r = await readOdp(pkg);
+          out = await writePptx(r.deck, title);
+          fonts = r.fonts;
+          notes.push(...r.notes);
+        }
+        break;
+      }
+      case "docm":
+      case "xlsm":
+      case "pptm": {
+        out = await stripMacros(bytes, kind, notes);
+        notes.push("Macro VBA đã được gỡ khỏi bản sao (ứng dụng không bao giờ chạy macro). Tệp gốc vẫn giữ macro.");
+        break;
+      }
+      default:
+        throw new TakiError("FORMAT_UNSUPPORTED", "legacy.rtf");
+    }
+  } catch (e) {
+    throw classify(e);
+  }
+  // Tự kiểm: đầu ra phải được bộ phân loại nhận là OOXML hợp lệ.
+  const format = TARGET_OF[kind];
+  const check = await sniff(out, `${title}.${format}`);
+  if (check.status !== "editable") throw new TakiError("PROCESS_FAILED", "legacy.outputInvalid");
+  // Mọi phần XML của tệp tạo ra phải hợp lệ (ký tự cấm, NaN…) — hỏng thì hủy, không đưa ra tệp hỏng.
+  await assertWellFormed(await openZipSafely(out));
+  const all = cleanFonts(fonts);
+  const legacyVnFonts = all.filter((f) => VN_LEGACY_FONT.test(f));
+  if (legacyVnFonts.length) notes.push(`Tài liệu dùng phông cũ ${legacyVnFonts.join(", ")} (TCVN3/VNI) — chữ có thể hiện sai dấu. Dùng Công cụ tiếng Việt để chuyển sang Unicode.`);
+  return { kind, format, bytes: out, notes, fonts: all, legacyVnFonts, engine: "builtin" };
+}
+
+export type { TextDoc, Workbook, Deck } from "./model";
+export { runIsolated, serveLegacyWorker, ISOLATE_DEFAULTS } from "./isolate";

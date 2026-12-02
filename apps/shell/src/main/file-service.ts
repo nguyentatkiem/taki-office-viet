@@ -87,6 +87,16 @@ export class FileService {
     if (st.size > MAX_OPEN_BYTES) throw new TakiError("FORMAT_UNSUPPORTED", "tooLarge");
   }
 
+  /** Đọc tệp nguồn để chuyển đổi (định dạng cũ/ODF) — cùng kiểm tra đường dẫn như open(); không đăng ký tài liệu. */
+  async readSource(p: string): Promise<Uint8Array> {
+    await this.validateOpenPath(p);
+    try {
+      return new Uint8Array(await fsp.readFile(p));
+    } catch (e) {
+      throw fromSystemError(e);
+    }
+  }
+
   /** `readOnly`: mở chỉ đọc theo lựa chọn người dùng (COLLAB-01 — tệp đang được người khác sửa); Lưu sẽ thành Lưu thành. */
   async open(p: string, opts: { readOnly?: boolean } = {}): Promise<OpenedDocument> {
     await this.validateOpenPath(p);

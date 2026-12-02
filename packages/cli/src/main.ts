@@ -1,8 +1,10 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMainThread, workerData } from "node:worker_threads";
+import { runIsolated, serveLegacyWorker } from "@taki/legacy-import";
 import { TakiError, fromSystemError } from "@taki/core";
 import { checkPolicyFile, showPolicy } from "./policy";
-import { capabilities, conversionRoutes, convert, createFromTemplate, info, listTemplates, PathScope, pdfPages, read } from "@taki/agent-core";
+import { capabilities, conversionRoutes, convert, createFromTemplate, info, listTemplates, PathScope, pdfPages, read, setLegacyRunner } from "@taki/agent-core";
 import { runMcp } from "./mcp";
 
 /** Mã thoát phân loại (AG-02). */
@@ -42,6 +44,7 @@ Cách dùng: taki-office <lệnh> [tham số] [--tùy-chọn]
                                      Chuyển đổi, luôn tạo tệp mới. Tuyến: ${Object.entries(conversionRoutes())
                                        .map(([a, b]) => `${a}→${b.join("/")}`)
                                        .join(", ")}
+                                     Tệp cũ/ODF/có macro → bản sao OOXML: doc/odt/docm/rtf*→docx, xls/ods/xlsm→xlsx, ppt/odp/pptm→pptx
   pdf rotate <vào> <ra> [--pages 1-3,5] [--degrees 90]
   pdf delete <vào> <ra> --pages 2
   pdf extract <vào> <ra> --pages 1-2
@@ -184,6 +187,17 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
+// Chuyển tệp cũ/ODF (đầu vào không tin cậy) trong worker có giới hạn heap/thời gian — chính tệp bundle này ở chế độ worker.
+const selfFile = (() => {
+  try {
+    return fileURLToPath(import.meta.url);
+  } catch {
+    return "";
+  }
+})();
+if (!isMainThread && (workerData as { takiLegacyWorker?: boolean } | null)?.takiLegacyWorker) serveLegacyWorker();
+else if (/\.(mjs|cjs|js)$/.test(selfFile)) setLegacyRunner((b, n) => runIsolated(selfFile, b, n, { workerData: { takiLegacyWorker: true } }));
+
 const isEntry = (() => {
   try {
     return !!process.argv[1] && /taki-office(\.mjs)?$|cli[\\/]src[\\/]main\.ts$/.test(process.argv[1]);
@@ -191,7 +205,7 @@ const isEntry = (() => {
     return false;
   }
 })();
-if (isEntry) {
+if (isEntry && isMainThread) {
   main(process.argv.slice(2)).then(
     (code) => {
       // Máy chủ MCP phải sống tiếp sau khi main() trả về (dù cờ đặt trước hay sau "mcp").

@@ -3,6 +3,7 @@ import coreSimdUrl from "tesseract.js-core/tesseract-core-simd-lstm.wasm.js?url"
 import coreUrl from "tesseract.js-core/tesseract-core-lstm.wasm.js?url";
 import vieUrl from "@tesseract.js-data/vie/4.0.0_best_int/vie.traineddata.gz?url";
 import engUrl from "@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url";
+import ocrFontUrl from "../../../packages/pdf-ops/assets/JetBrainsMono-Regular.ttf?url";
 import { TakiError } from "@taki/core";
 import { normalizeOcr, type OcrPage } from "@taki/pdf-ops";
 
@@ -114,4 +115,19 @@ export class OcrSession {
     this.worker = null;
     if (w) void Promise.resolve(w.terminate()).catch(() => undefined);
   }
+}
+
+/** Phông (TTF, có đủ chữ tiếng Việt) cho lớp chữ vô hình của PDF tìm kiếm được — tài sản đóng gói cục bộ. */
+let fontCache: Promise<Uint8Array> | null = null;
+export function ocrLayerFont(): Promise<Uint8Array> {
+  fontCache ??= fetch(abs(ocrFontUrl))
+    .then(async (r) => {
+      if (!r.ok) throw new TakiError("OCR_UNAVAILABLE", "font");
+      return new Uint8Array(await r.arrayBuffer());
+    })
+    .catch((e) => {
+      fontCache = null;
+      throw e;
+    });
+  return fontCache;
 }

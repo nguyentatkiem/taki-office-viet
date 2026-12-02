@@ -26,6 +26,10 @@ export interface Tab {
   /** Tệp nguồn đã đổi so với lúc lưu nháp: lần Lưu đầu tiên phải qua hộp thoại xung đột. */
   staleSource?: boolean;
   warningsAcked?: boolean;
+  /** Bản sao chuyển từ định dạng cũ/ODF/có macro — dải thông báo (null khi người dùng đã đóng). */
+  converted?: import("../shared/api").ConversionInfo | null;
+  /** Đang chuyển lại bằng LibreOffice. */
+  reconverting?: boolean;
 }
 
 export function makeTab(ref: DocumentRef, bytes: Uint8Array | null, warnings: string[], opts: Partial<Tab> = {}): Tab {

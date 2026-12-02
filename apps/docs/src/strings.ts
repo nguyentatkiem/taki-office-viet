@@ -2,7 +2,7 @@
 export const WARNING_TEXT: Record<string, string> = {
   formattingSimplified:
     "Tệp DOCX được mở ở chế độ tương thích: cấu trúc (đề mục, danh sách, bảng, ảnh, đậm/nghiêng) được giữ, nhưng phông, cỡ chữ, màu và khoảng cách gốc có thể không được giữ khi lưu lại.",
-  headerFooter: "Tệp có header/footer. Bản này chưa sửa được header/footer và sẽ không giữ chúng khi lưu (DOC-05).",
+  headerFooter: "Tệp có header/footer nhưng cấu trúc tệp không mở được ở chế độ giữ nguyên định dạng; header/footer sẽ không được giữ khi lưu.",
   trackChanges:
     "Tệp có thay đổi theo dõi ở dấu đoạn (tách/nối đoạn). Chèn/xóa chữ vẫn được giữ, nhưng việc tách/nối đoạn được coi như đã chấp nhận và sẽ không còn là thay đổi khi lưu.",
   formatChanges:
@@ -13,6 +13,9 @@ export const WARNING_TEXT: Record<string, string> = {
   footnotes: "Tệp có chú thích cuối trang; chúng được đưa về cuối văn bản và có thể không giữ dạng chú thích khi lưu.",
   fields: "Tệp có trường tự động (số trang, mục lục…). Kết quả hiện tại được giữ như văn bản thường.",
   macro: "Tệp có macro VBA. Macro không bao giờ được chạy và sẽ không được giữ khi lưu.",
+  fieldsKept: "Tệp có trường tự động (số trang, tham chiếu…). Trường được giữ nguyên khi lưu nếu bạn không sửa đoạn chứa nó; sửa đoạn đó thì trường thành chữ thường.",
+  objectsKept:
+    "Tệp có đối tượng chưa sửa được (biểu đồ, SmartArt, hộp văn bản, công thức…). Đối tượng được giữ nguyên khi lưu nếu bạn không sửa đoạn chứa nó.",
 };
 
 export const SAVE_HINT = "Để giữ nguyên tệp gốc, hãy dùng “Lưu bản sao”.";

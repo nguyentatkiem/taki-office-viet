@@ -19,6 +19,7 @@ const alias = {
   "@taki/template-fill": "packages/template-fill/src/index.ts",
   "@taki/recon": "packages/recon/src/index.ts",
   "@taki/ai-provider": "packages/ai-provider/src/index.ts",
+  "@taki/legacy-import": "packages/legacy-import/src/index.ts",
 };
 const resolved = Object.fromEntries(Object.entries(alias).map(([k, v]) => [k, path.join(root, v)]));
 const only = process.argv[2];
@@ -28,6 +29,8 @@ const jobs = [];
 if (!only || only === "main") {
   jobs.push(
     build({ ...common, entryPoints: [path.join(root, "apps/shell/src/main/index.ts")], outfile: path.join(root, "apps/shell/out/main.cjs"), format: "cjs", target: "node20", external: ["electron"] }),
+    // Worker chuyển định dạng cũ/ODF (chạy ngoài luồng chính của Main, có giới hạn bộ nhớ/thời gian).
+    build({ ...common, entryPoints: [path.join(root, "apps/shell/src/main/legacy-worker.ts")], outfile: path.join(root, "apps/shell/out/legacy-worker.cjs"), format: "cjs", target: "node20", external: ["electron"] }),
     build({ ...common, entryPoints: [path.join(root, "apps/shell/src/preload/index.ts")], outfile: path.join(root, "apps/shell/out/preload.cjs"), format: "cjs", target: "node20", external: ["electron"] }),
   );
 }

@@ -44,7 +44,7 @@ export async function readPermissions(doc: PDFDocumentProxy): Promise<PdfPermiss
 }
 
 /** Dựng trang ra canvas ở mật độ cho trước (dpi), theo hướng hiển thị (đã áp /Rotate). Dùng cho OCR và che dữ liệu. */
-export async function rasterize(doc: PDFDocumentProxy, index: number, dpi: number): Promise<{ canvas: HTMLCanvasElement; viewport: ReturnType<PDFPageProxy["getViewport"]> }> {
+export async function rasterize(doc: PDFDocumentProxy, index: number, dpi: number, opts: { annotations?: boolean } = {}): Promise<{ canvas: HTMLCanvasElement; viewport: ReturnType<PDFPageProxy["getViewport"]> }> {
   const page = await doc.getPage(index + 1);
   const viewport = page.getViewport({ scale: dpi / 72 });
   const canvas = document.createElement("canvas");
@@ -53,7 +53,7 @@ export async function rasterize(doc: PDFDocumentProxy, index: number, dpi: numbe
   const ctx = canvas.getContext("2d")!;
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  await page.render({ canvasContext: ctx, viewport, annotationMode: pdfjs.AnnotationMode.ENABLE }).promise;
+  await page.render({ canvasContext: ctx, viewport, annotationMode: opts.annotations === false ? pdfjs.AnnotationMode.DISABLE : pdfjs.AnnotationMode.ENABLE }).promise;
   return { canvas, viewport };
 }
 

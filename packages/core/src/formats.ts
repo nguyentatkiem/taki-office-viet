@@ -69,8 +69,11 @@ export function formatFromName(name: string): DocFormat | null {
   return null;
 }
 
-/** Đuôi tệp cũ/ODF: nhận diện để báo "Cần chuyển đổi" thay vì "Tệp hỏng". */
-export const LEGACY_EXTENSIONS = [".doc", ".dot", ".xls", ".ppt", ".odt", ".ods", ".odp", ".docm", ".xlsm", ".pptm", ".rtf"];
+/**
+ * Đuôi tệp cũ/ODF/có macro: "Cần chuyển đổi" — mở thành bản sao DOCX/XLSX/PPTX (@taki/legacy-import), tệp gốc giữ nguyên.
+ * Giữ đồng bộ với LEGACY_IMPORT_EXTENSIONS trong packages/legacy-import.
+ */
+export const LEGACY_EXTENSIONS = [".doc", ".dot", ".xls", ".xlt", ".ppt", ".pot", ".pps", ".odt", ".ott", ".ods", ".ots", ".odp", ".otp", ".docm", ".dotm", ".xlsm", ".xltm", ".pptm", ".potm", ".rtf"];
 
 export function baseName(p: string): string {
   const parts = p.split(/[\\/]/);

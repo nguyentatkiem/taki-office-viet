@@ -137,7 +137,8 @@ const STATUS_VIEW: Record<string, { icon: string; cls: string; label: string }> 
 
 /** UI-02 · Mở nhiều tệp và kết quả phân loại. */
 export function OpenFilesDialog({ files, onOpen, onCancel }: { files: ClassifiedFile[]; onOpen: (paths: string[]) => void; onCancel: () => void }) {
-  const ready = files.filter((f) => f.sniff.status === "editable" || f.sniff.status === "readOnly");
+  // "Cần chuyển đổi" (định dạng cũ/ODF/có macro) mở được thành bản sao OOXML.
+  const ready = files.filter((f) => f.sniff.status === "editable" || f.sniff.status === "readOnly" || f.sniff.status === "needsConversion");
   return (
     <Modal
       title="Mở nhiều tệp"

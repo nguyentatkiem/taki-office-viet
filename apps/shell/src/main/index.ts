@@ -10,6 +10,8 @@ import { integrationStatus, mcpLaunch, registerIntegration } from "./integration
 import { AiManager, applyAiConfigPatch, assertAiConfigAllowed } from "./ai";
 import { applyOrgPolicyAtStartup, assertKvWriteAllowed, assertMcpRegisterAllowed, settingsPolicyHooks } from "./org";
 import { getPolicy, loadPolicy, setPolicy } from "./policy";
+import { conversionInfo, findLibreOffice, runBuiltin, runLibreOffice } from "./legacy";
+import { inspectLegacy, legacyKindFromName } from "@taki/legacy-import";
 import { collabConfigFrom, effectiveOpenMode, isLockArtifact, LockManager, loadDeviceId, HEARTBEAT_MS } from "./locks";
 import { CatalogService, KV_CATALOGS, KV_TRUST } from "./catalog";
 import { CatalogEntryIdSchema, CatalogKeySchema, CatalogUrlSchema, InstalledTemplateIdSchema } from "../shared/schemas";
@@ -126,8 +128,39 @@ async function wrap<T>(fn: () => Promise<T>): Promise<Result<T>> {
   }
 }
 
+/** Lý do mà bộ chuyển có sẵn không xử lý được nhưng LibreOffice (nếu có trên máy) thì có thể. */
+const LO_FALLBACK = new Set(["legacy.rtf", "legacy.biff5", "legacy.word95", "legacy.htmlDoc", "legacy.xlsEncrypted"]);
+
+/** docId của bản sao đã chuyển → đường dẫn tệp gốc (để chuyển lại bằng LibreOffice). */
+const legacySources = new Map<string, string>();
+
+/** Định dạng cũ/ODF/có macro → bản sao OOXML chưa đặt tên; tệp gốc chỉ được đọc. */
+async function openLegacy(p: string) {
+  const bytes = await files.readSource(p);
+  const name = path.basename(p);
+  let r;
+  try {
+    r = await runBuiltin(bytes, name);
+  } catch (e) {
+    // RTF, Excel 5.0/95: bộ chuyển có sẵn không đọc được → dùng LibreOffice nếu máy có (không bắt buộc).
+    const detail = e instanceof TakiError ? e.detail : undefined;
+    if (detail && LO_FALLBACK.has(detail) && findLibreOffice()) {
+      const lo = await runLibreOffice(bytes, name);
+      const ref = files.registerUntitled(lo.format, replaceExt(name, "." + lo.format));
+      legacySources.set(ref.id, p);
+      return { ref, bytes: lo.bytes, sniff: { format: lo.format, status: "editable" as const, warnings: [] }, converted: conversionInfo({ kind: legacyKindFromName(name)!, notes: [], fonts: [], legacyVnFonts: [] }, name, "libreoffice") };
+    }
+    throw e;
+  }
+  const ref = files.registerUntitled(r.format, replaceExt(name, "." + r.format));
+  legacySources.set(ref.id, p);
+  return { ref, bytes: r.bytes, sniff: { format: r.format, status: "editable" as const, warnings: [] }, converted: conversionInfo(r, name, "builtin") };
+}
+
 async function openOne(p: string, requested?: "edit" | "readOnly" | "copy") {
   if (isLockArtifact(p)) throw new TakiError("FORMAT_UNSUPPORTED", "lockFile");
+  // Không ghi vào tệp gốc → không cần khóa cộng tác; luôn mở thành bản sao.
+  if (legacyKindFromName(p)) return openLegacy(p);
   const cfg = collabConfigFrom(getPolicy().policy);
   const lock = requested === "copy" ? null : await locks.foreign(p).catch(() => null);
   const mode = effectiveOpenMode(requested, lock, cfg);
@@ -154,20 +187,45 @@ function printWindow(): BrowserWindow {
 }
 
 async function htmlToPdf(html: string, opts: ExportRequest["pdfOptions"] = {}): Promise<Uint8Array> {
-  const w = printWindow();
-  try {
-    await w.loadURL("data:text/html;charset=utf-8;base64," + Buffer.from(html, "utf8").toString("base64"));
-    const pdf = await w.webContents.printToPDF({
-      printBackground: true,
-      landscape: opts?.landscape ?? false,
-      pageSize: (typeof opts?.pageSize === "object" ? { width: opts.pageSize.width, height: opts.pageSize.height } : opts?.pageSize) ?? "A4",
-      margins: { marginType: "none" },
-      preferCSSPageSize: true,
-    });
-    return new Uint8Array(pdf);
-  } finally {
-    w.destroy();
-  }
+  const render = async (hf?: { header: string; footer: string }, pageRanges?: string) => {
+    const w = printWindow();
+    try {
+      await w.loadURL("data:text/html;charset=utf-8;base64," + Buffer.from(html, "utf8").toString("base64"));
+      const pdf = await w.webContents.printToPDF({
+        printBackground: true,
+        landscape: opts?.landscape ?? false,
+        pageSize: (typeof opts?.pageSize === "object" ? { width: opts.pageSize.width, height: opts.pageSize.height } : opts?.pageSize) ?? "A4",
+        margins: { marginType: "none" },
+        preferCSSPageSize: true,
+        ...(hf ? { displayHeaderFooter: true, headerTemplate: hf.header || "<span></span>", footerTemplate: hf.footer || "<span></span>" } : {}),
+        ...(pageRanges ? { pageRanges } : {}),
+      });
+      return new Uint8Array(pdf);
+    } finally {
+      w.destroy();
+    }
+  };
+  const hf = opts?.headerFooter;
+  const base = await render(hf?.default);
+  if (!hf || (!hf.first && !hf.even)) return base;
+  // Trang đầu / trang chẵn dùng mẫu riêng: dựng thêm bản PDF với mẫu đó rồi thay đúng trang (bố cục giống hệt).
+  const { PDFDocument } = await import("pdf-lib");
+  const doc = await PDFDocument.load(base);
+  // Chỉ dựng lại đúng các trang cần mẫu khác (pageRanges) — tài liệu dài không phải dựng toàn bộ lần nữa.
+  const swap = async (tpl: { header: string; footer: string }, pick: (i: number) => boolean) => {
+    const idx = doc.getPageIndices().filter(pick);
+    if (!idx.length) return;
+    const other = await PDFDocument.load(await render(tpl, idx.map((i) => i + 1).join(",")));
+    const n = Math.min(idx.length, other.getPageCount());
+    const copied = await doc.copyPages(other, Array.from({ length: n }, (_, k) => k));
+    for (let k = 0; k < n; k++) {
+      doc.removePage(idx[k]);
+      doc.insertPage(idx[k], copied[k]);
+    }
+  };
+  if (hf.even) await swap(hf.even, (i) => i % 2 === 1);
+  if (hf.first) await swap(hf.first, (i) => i === 0);
+  return new Uint8Array(await doc.save());
 }
 
 /** Lỗi có mã của SyncService (policyLocked, folderUnreachable) → TakiError để renderer hiển thị. */
@@ -232,7 +290,7 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(win!, {
       properties: ["openFile", "multiSelections"],
       filters: [
-        { name: "Tài liệu được hỗ trợ", extensions: ["docx", "xlsx", "pptx", "pdf", "html", "htm", "md", "markdown", "csv", "tsv"] },
+        { name: "Tài liệu được hỗ trợ", extensions: ["docx", "xlsx", "pptx", "pdf", "html", "htm", "md", "markdown", "csv", "tsv", ...LEGACY_EXTENSIONS.map((e) => e.slice(1))] },
         { name: "Tất cả tệp", extensions: ["*"] },
       ],
     });
@@ -252,7 +310,14 @@ function registerIpc() {
           if (!st.isFile()) throw new Error("notFile");
           if (st.size > MAX_OPEN_BYTES) return { path: p, name, size: st.size, sniff: { format: null, status: "unsupported" as const, reasonKey: "sniff.unknown", warnings: [] } };
           const bytes = new Uint8Array(await fsp.readFile(p));
-          return { path: p, name, size: st.size, sniff: await sniff(bytes, name) };
+          const sn = await sniff(bytes, name);
+          if (sn.status === "needsConversion") {
+            // Kiểm nội dung thật: mật khẩu, BIFF5, RTF, hỏng → báo ngay trong hộp phân loại.
+            const ins = await inspectLegacy(bytes, name);
+            const loCanDo = !!ins.problem && LO_FALLBACK.has(ins.problem) && !!findLibreOffice();
+            if (ins.problem && !loCanDo) return { path: p, name, size: st.size, sniff: { format: null, status: "unsupported" as const, reasonKey: ins.problem, warnings: [] } };
+          }
+          return { path: p, name, size: st.size, sniff: sn };
         } catch {
           return { path: p, name, size: 0, sniff: { format: null, status: "unsupported" as const, reasonKey: "sniff.corrupt", warnings: [] } };
         }
@@ -286,6 +351,19 @@ function registerIpc() {
     return Promise.all(list.map((p) => wrap(() => openOne(p, modes[p]))));
   });
 
+  handle(IPC.legacyReconvert, (docId: unknown) =>
+    wrap(async () => {
+      const id = DocIdSchema.parse(docId);
+      const src = legacySources.get(id);
+      if (!src) throw new TakiError("NOT_FOUND", "legacySource");
+      const name = path.basename(src);
+      const r = await runLibreOffice(await files.readSource(src), name);
+      const ref = files.registerUntitled(r.format, replaceExt(name, "." + r.format));
+      legacySources.set(ref.id, src);
+      const kind = legacyKindFromName(name)!;
+      return { ref, bytes: r.bytes, sniff: { format: r.format, status: "editable" as const, warnings: [] }, converted: conversionInfo({ kind, notes: [], fonts: [], legacyVnFonts: [] }, name, "libreoffice") };
+    }),
+  );
   handle(IPC.reload, (docId: unknown) => wrap(() => files.reload(DocIdSchema.parse(docId))));
 
   handle(IPC.save, (req: unknown) =>
@@ -342,6 +420,7 @@ function registerIpc() {
     lastNotified.delete(id);
     lastCollab.delete(id);
     lastSaveSeen.delete(id);
+    legacySources.delete(id);
     if (p && !files.findByPath(p)) await locks.release(p).catch(() => undefined);
   });
   handle(IPC.registerUntitled, (format: unknown, name: unknown) => {
@@ -358,7 +437,7 @@ function registerIpc() {
       const r = await dialog.showOpenDialog(win!, {
         properties: ["openFile"],
         defaultPath: path.dirname(String(oldPath)),
-        filters: [{ name: "Tài liệu được hỗ trợ", extensions: ["docx", "xlsx", "pptx", "pdf", "html", "htm", "md", "markdown", "csv", "tsv"] }],
+        filters: [{ name: "Tài liệu được hỗ trợ", extensions: ["docx", "xlsx", "pptx", "pdf", "html", "htm", "md", "markdown", "csv", "tsv", ...LEGACY_EXTENSIONS.map((e) => e.slice(1))] }],
       });
       if (r.canceled || !r.filePaths[0]) return null;
       const picked = r.filePaths[0];

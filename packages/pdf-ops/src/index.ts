@@ -530,3 +530,4 @@ export * from "./redact";
 export * from "./image";
 export * from "./textlayout";
 export * from "./ocr-result";
+export * from "./ocr-layer";

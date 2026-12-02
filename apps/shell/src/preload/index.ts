@@ -10,6 +10,7 @@ const bridge: TakiBridge = {
   classify: (paths) => inv(IPC.classify, paths),
   openPaths: (paths, modes) => inv(IPC.openPaths, paths, modes),
   collab: { check: (paths) => inv(IPC.collabCheck, paths) },
+  legacy: { reconvertWithLibreOffice: (docId) => inv(IPC.legacyReconvert, docId) },
   pathForFile: (file) => webUtils.getPathForFile(file),
   reload: (docId) => inv(IPC.reload, docId),
   save: (req) => inv(IPC.save, req),

@@ -38,7 +38,12 @@ export interface ExportPayload {
   bytes?: Uint8Array;
   /** HTML tự chứa để Main dựng PDF (không chạy script, không tải mạng). */
   printHtml?: string;
-  pdfOptions?: { landscape?: boolean; pageSize?: "A4" | "A3" | "Letter" | { width: number; height: number } };
+  pdfOptions?: {
+    landscape?: boolean;
+    pageSize?: "A4" | "A3" | "Letter" | { width: number; height: number };
+    /** Mẫu HTML đầu/chân trang (DOC-05) theo loại trang; span.pageNumber / span.totalPages là số trang. */
+    headerFooter?: { default: { header: string; footer: string }; first?: { header: string; footer: string }; even?: { header: string; footer: string } };
+  };
 }
 
 /** Handle mà shell dùng để điều khiển trình biên tập. */

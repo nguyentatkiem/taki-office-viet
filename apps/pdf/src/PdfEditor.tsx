@@ -653,7 +653,7 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
       {!pdf ? (
         <div className="pf-loading" role="status">Đang mở PDF…</div>
       ) : mode === "ocr" ? (
-        <OcrView key={ocrInitial} initialMode={ocrInitial} pdf={pdf} sizes={sizes} current={current} fileName={doc.displayName} noTextPages={noTextPages} perms={perms} host={host} onClose={() => setMode("view")} />
+        <OcrView key={ocrInitial} initialMode={ocrInitial} pdf={pdf} sizes={sizes} current={current} fileName={doc.displayName} noTextPages={noTextPages} perms={perms} host={host} onClose={() => setMode("view")} getBytes={() => bytesRef.current} encrypted={encrypted} />
       ) : mode === "organize" ? (
         <Organizer
           pdf={pdf}

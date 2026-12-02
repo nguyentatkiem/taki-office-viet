@@ -207,3 +207,23 @@ describe("trích dẫn tham số cmd.exe", async () => {
     expect(quoteCmdArg("plain")).toBe("plain");
   });
 });
+
+describe("lịch sử phiên bản", async () => {
+  const { HistoryStore } = await import("../src/main/stores");
+  it("Lưu đè giữ bản cũ, giới hạn số bản", async () => {
+    const h = new HistoryStore(path.join(dir, "hist"), 3);
+    const p = path.join(dir, "ls.md");
+    writeFileSync(p, "v1");
+    const s = new FileService({ chooseSavePath: async () => null }, (t) => h.snapshot(t));
+    const d = await s.open(p);
+    for (const v of ["v2", "v3", "v4", "v5"]) {
+      await new Promise((r) => setTimeout(r, 5));
+      await s.save({ docId: d.ref.id, mode: "save", bytes: new TextEncoder().encode(v), format: "md", suggestedName: "ls.md", force: true });
+    }
+    const list = await h.list(p);
+    expect(list).toHaveLength(3);
+    expect(new TextDecoder().decode(await h.read(p, list[0].id))).toBe("v4");
+    expect(readFileSync(p, "utf8")).toBe("v5");
+    await expect(h.read(p, "../x")).rejects.toBeTruthy();
+  });
+});

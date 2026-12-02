@@ -29,6 +29,13 @@ export function CommandBar({ onHome, canSave, dirty, query, onQuery, onNew, run 
       <Cmd icon="redo" label={t("actions.redo")} disabled={!canSave} onClick={() => run("redo")} />
       <Cmd icon="search" label="Tìm…" kbd="Ctrl+F" disabled={!canSave} onClick={() => run("find")} />
       <span className="cb-spacer" />
+      {!onHome && (
+        <button type="button" className="cb-search cb-palette" onClick={() => run("palette")} aria-label="Tìm lệnh (Alt+Q)">
+          <Icon name="search" size={16} />
+          <span>Tìm lệnh…</span>
+          <kbd className="tk-kbd">Alt+Q</kbd>
+        </button>
+      )}
       {onHome && (
         <label className="cb-search">
           <Icon name="search" size={16} />

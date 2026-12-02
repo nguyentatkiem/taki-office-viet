@@ -92,7 +92,8 @@ export type MenuCommand =
   | "new-docx" | "new-xlsx" | "new-pptx" | "new-html" | "new-md"
   | "open" | "save" | "save-as" | "save-copy" | "export-pdf" | "print"
   | "close-tab" | "next-tab" | "prev-tab" | "home" | "settings"
-  | "undo" | "redo" | "find" | "replace" | "zoom-in" | "zoom-out" | "zoom-reset";
+  | "undo" | "redo" | "find" | "replace" | "zoom-in" | "zoom-out" | "zoom-reset"
+  | "palette" | "history";
 
 export interface SessionTab {
   path: string;
@@ -141,6 +142,10 @@ export interface TakiBridge {
     read(id: string): Promise<Result<{ record: TemplateRecord; bytes: Uint8Array }>>;
   };
   /** Kho JSON cục bộ cho công cụ (hồ sơ doanh nghiệp, cấu hình đối soát…). */
+  history: {
+    list(docId: string): Promise<{ id: string; time: number; size: number; name: string }[]>;
+    read(docId: string, id: string): Promise<Result<Uint8Array>>;
+  };
   kv: {
     get(ns: string): Promise<unknown>;
     set(ns: string, value: unknown): Promise<void>;
@@ -164,6 +169,8 @@ export const IPC = {
   info: "taki:info",
   pickFiles: "taki:pick-files",
   kvGet: "taki:kv-get",
+  historyList: "taki:history-list",
+  historyRead: "taki:history-read",
   kvSet: "taki:kv-set",
   classify: "taki:classify",
   integrationsStatus: "taki:integrations-status",

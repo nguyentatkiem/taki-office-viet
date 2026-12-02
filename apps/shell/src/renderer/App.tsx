@@ -5,7 +5,8 @@ import { Icon, isComposing, mod, type EditorHandle, type EditorHost, type ToolHo
 import type { ClassifiedFile, MenuCommand, OpenedDocument, Result, SaveMode } from "../shared/api";
 import { taki } from "./bridge";
 import { CommandBar } from "./CommandBar";
-import { ConfirmDialog, ConflictDialog, ExportDialog, OpenFilesDialog, QuitDialog, RecoveryDialog, type ConfirmRequest, type ExportJob } from "./dialogs";
+import { CommandPalette, type PaletteCommand } from "./CommandPalette";
+import { ConfirmDialog, ConflictDialog, ExportDialog, HistoryDialog, OpenFilesDialog, QuitDialog, RecoveryDialog, type ConfirmRequest, type ExportJob } from "./dialogs";
 import { EditorPane } from "./EditorPane";
 import { Home, type HomePage } from "./Home";
 import { SettingsPage } from "./Settings";
@@ -37,6 +38,8 @@ export function App() {
   const [exportFor, setExportFor] = useState<string | null>(null);
   const [exportPreview, setExportPreview] = useState<string | null>(null);
   const [jobs, setJobs] = useState<ExportJob[]>([]);
+  const [palette, setPalette] = useState(false);
+  const [historyFor, setHistoryFor] = useState<{ tabId: string; name: string; items: { id: string; time: number; size: number }[] } | null>(null);
   const [toolTabs, setToolTabs] = useState<{ id: string; toolId: string; title: string; icon: string; status: string }[]>([]);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [recoveryList, setRecoveryList] = useState<RecoverySnapshotMeta[]>([]);
@@ -362,6 +365,8 @@ export function App() {
         case "templates":
           setHomePage("templates");
           return setActive("home");
+        case "palette":
+          return setPalette(true);
         case "next-tab":
         case "prev-tab": {
           const ids = ["home", ...tabsRef.current.map((x) => x.id), ...toolTabsRef.current.map((x) => x.id)];
@@ -382,6 +387,13 @@ export function App() {
         case "export":
           setExportPreview(null);
           return setExportFor(id);
+        case "history": {
+          const tab = tabsRef.current.find((x) => x.id === id);
+          if (!tab) return;
+          if (!tab.ref.path) return toast("Tài liệu chưa được lưu vào đĩa nên chưa có lịch sử phiên bản.", "info");
+          void taki.history.list(id).then((items) => setHistoryFor({ tabId: id, name: tab.ref.displayName, items }));
+          return;
+        }
         case "print":
           return void printTab(id);
         case "close-tab":
@@ -421,7 +433,14 @@ export function App() {
   // Phím tắt khi menu hệ thống không bắt (ví dụ trong môi trường kiểm thử).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isComposing(e) || !mod(e)) return;
+      if (isComposing(e)) return;
+      // Alt+Q như Office; Ctrl/Cmd+Shift+P như trình soạn mã
+      if ((e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyQ") || (mod(e) && e.shiftKey && e.code === "KeyP")) {
+        e.preventDefault();
+        setPalette(true);
+        return;
+      }
+      if (!mod(e)) return;
       if (e.key === "Tab") {
         e.preventDefault();
         runCommand(e.shiftKey ? "prev-tab" : "next-tab");
@@ -604,6 +623,44 @@ export function App() {
 
   const activeTab = tabs.find((x) => x.id === active);
 
+  // ---------- Bảng lệnh: phản ánh đúng ngữ cảnh ----------
+  const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    const noDoc = activeTab ? undefined : "Cần mở một tài liệu";
+    const c = (id: string, label: string, group: string, icon: string, run: () => void, extra: Partial<PaletteCommand> = {}): PaletteCommand => ({ id, label, group, icon, run, ...extra });
+    const cmds: PaletteCommand[] = [
+      c("new-docx", "Văn bản mới", "Tạo mới", "doc", () => runCommand("new-docx"), { shortcut: "Ctrl+N", keywords: "word docx tai lieu" }),
+      c("new-xlsx", "Bảng tính mới", "Tạo mới", "sheet", () => runCommand("new-xlsx"), { keywords: "excel xlsx" }),
+      c("new-pptx", "Trình chiếu mới", "Tạo mới", "slide", () => runCommand("new-pptx"), { keywords: "powerpoint pptx slide" }),
+      c("new-html", "Trang HTML mới", "Tạo mới", "html", () => runCommand("new-html")),
+      c("new-md", "Ghi chú Markdown mới", "Tạo mới", "md", () => runCommand("new-md")),
+      c("open", "Mở tệp…", "Tệp", "folder", () => runCommand("open"), { shortcut: "Ctrl+O" }),
+      c("save", "Lưu", "Tệp", "save", () => runCommand("save"), { shortcut: "Ctrl+S", disabledReason: noDoc ?? (activeTab?.doc.readOnly ? "Tệp chỉ đọc — dùng Lưu thành" : undefined) }),
+      c("save-as", "Lưu thành…", "Tệp", "copyDoc", () => runCommand("save-as"), { shortcut: "Ctrl+Shift+S", disabledReason: noDoc }),
+      c("save-copy", "Lưu bản sao…", "Tệp", "copyDoc", () => runCommand("save-copy"), { disabledReason: noDoc }),
+      c("export", "Xuất…", "Tệp", "export", () => runCommand("export"), { disabledReason: noDoc, keywords: "pdf docx html md csv" }),
+      c("export-pdf", "Xuất PDF", "Tệp", "pdf", () => runCommand("export-pdf"), { shortcut: "Ctrl+Shift+E", disabledReason: noDoc ?? (activeTab?.editor === "pdf" ? "Đã là PDF — dùng Lưu bản sao" : undefined) }),
+      c("print", "In…", "Tệp", "print", () => runCommand("print"), { shortcut: "Ctrl+P", disabledReason: noDoc }),
+      c("history", "Lịch sử phiên bản…", "Tệp", "clock", () => runCommand("history"), { disabledReason: noDoc ?? (activeTab && !activeTab.ref.path ? "Tài liệu chưa được lưu vào đĩa" : undefined), keywords: "phien ban khoi phuc version" }),
+      c("close-tab", "Đóng tab", "Tệp", "close", () => runCommand("close-tab"), { shortcut: "Ctrl+W", disabledReason: active === "home" ? "Không có tab để đóng" : undefined }),
+      c("undo", "Hoàn tác", "Sửa", "undo", () => runCommand("undo"), { shortcut: "Ctrl+Z", disabledReason: noDoc }),
+      c("redo", "Làm lại", "Sửa", "redo", () => runCommand("redo"), { shortcut: "Ctrl+Y", disabledReason: noDoc }),
+      c("find", "Tìm…", "Sửa", "search", () => runCommand("find"), { shortcut: "Ctrl+F", disabledReason: noDoc }),
+      c("replace", "Thay thế…", "Sửa", "search", () => runCommand("replace"), { shortcut: "Ctrl+H", disabledReason: noDoc ?? (activeTab?.editor === "pdf" ? "PDF không hỗ trợ thay thế" : undefined) }),
+      c("zoom-in", "Phóng to", "Xem", "plus", () => runCommand("zoom-in"), { shortcut: "Ctrl+=", disabledReason: noDoc }),
+      c("zoom-out", "Thu nhỏ", "Xem", "minus", () => runCommand("zoom-out"), { shortcut: "Ctrl+-", disabledReason: noDoc }),
+      c("home", "Trang chủ", "Đi tới", "home", () => runCommand("home")),
+      c("templates", "Kho mẫu", "Đi tới", "template", () => runCommand("templates"), { keywords: "mau bao gia thu chi" }),
+      c("recent", "Tệp gần đây", "Đi tới", "clock", () => {
+        setHomePage("recent");
+        setActive("home");
+      }),
+      c("settings", "Cài đặt", "Đi tới", "settings", () => runCommand("settings"), { shortcut: "Ctrl+,", keywords: "giao dien toi sang theme" }),
+      ...TOOLS.map((tl) => c(`tool-${tl.id}`, tl.title, "Công cụ", tl.icon, () => openTool(tl.id), { keywords: tl.description })),
+      ...tabs.map((x) => c(`tab-${x.id}`, `Chuyển tới: ${x.ref.displayName}`, "Tab đang mở", "doc", () => setActive(x.id))),
+    ];
+    return cmds;
+  }, [activeTab, active, tabs, runCommand, openTool]);
+
   return (
     <div
       className="sh-app"
@@ -755,6 +812,22 @@ export function App() {
                 if (x.recoveredFrom) await taki.recovery.discard(x.recoveredFrom).catch(() => undefined);
               }
             taki.confirmQuit();
+          }}
+        />
+      )}
+      {palette && <CommandPalette commands={paletteCommands} onClose={() => setPalette(false)} />}
+      {historyFor && (
+        <HistoryDialog
+          name={historyFor.name}
+          items={historyFor.items}
+          onClose={() => setHistoryFor(null)}
+          onOpen={async (vid) => {
+            const tab = tabsRef.current.find((x) => x.id === historyFor.tabId);
+            const r = await taki.history.read(historyFor.tabId, vid);
+            setHistoryFor(null);
+            if (!r.ok || !tab) return toast(r.ok ? t("errors.NOT_FOUND") : errorText(r.error), "error");
+            const when = new Date(Number(vid.split("-")[0])).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" });
+            await newDoc(NATIVE_SAVE[tab.editor], r.value, `${tab.ref.displayName} (phiên bản ${when})`);
           }}
         />
       )}

@@ -335,3 +335,28 @@ function PagePreview({ html }: { html: string }) {
     </div>
   );
 }
+
+/** Lịch sử phiên bản (CORE-12): khôi phục luôn mở thành bản sao, không ghi đè tệp. */
+export function HistoryDialog({ name, items, onOpen, onClose }: { name: string; items: { id: string; time: number; size: number }[]; onOpen: (id: string) => void; onClose: () => void }) {
+  return (
+    <Modal title={`Lịch sử phiên bản — ${name}`} onClose={onClose} wide footer={<Button onClick={onClose}>Đóng</Button>}>
+      <p className="dlg-sub">Mỗi lần Lưu đè, bản trước đó được giữ lại (tối đa 20 bản mỗi tệp, tổng 300 MB). Mở một phiên bản sẽ tạo bản sao chưa đặt tên — tệp hiện tại không bị thay đổi.</p>
+      {!items.length && <div className="hm-empty">Chưa có phiên bản cũ. Lịch sử bắt đầu từ lần Lưu đè đầu tiên trong ứng dụng.</div>}
+      <div className="hi-list">
+        {items.map((h, i) => (
+          <div key={h.id} className="hi-item">
+            <Icon name="clock" size={18} />
+            <div>
+              <strong>{formatWhen(h.time)}</strong>
+              <span>
+                {formatBytes(h.size)}
+                {i === 0 ? " · bản ngay trước lần lưu gần nhất" : ""}
+              </span>
+            </div>
+            <Button onClick={() => onOpen(h.id)}>Mở thành bản sao</Button>
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}

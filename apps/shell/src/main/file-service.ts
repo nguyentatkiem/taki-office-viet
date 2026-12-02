@@ -38,7 +38,7 @@ export function samePath(a: string, b: string): boolean {
 export class FileService {
   private docs = new Map<string, OpenDoc>();
 
-  constructor(private dialogs: SaveDialogPort) {}
+  constructor(private dialogs: SaveDialogPort, private beforeOverwrite?: (target: string) => Promise<void>) {}
 
   list(): DocumentRef[] {
     return [...this.docs.values()].map((d) => d.ref);
@@ -174,6 +174,7 @@ export class FileService {
         const ext = await this.checkExternal(d.ref.id);
         if (ext.changed) throw new TakiError("FILE_CHANGED", ext.deleted ? "deleted" : "modified");
       }
+      if (ontoSource && this.beforeOverwrite) await this.beforeOverwrite(target).catch(() => undefined);
       await atomicWrite(target, req.bytes);
       const fp = await fingerprintOf(target);
       if (mode === "saveCopy") {

@@ -208,6 +208,31 @@ try {
   } else check("Lưu bản sao PDF", false);
   void degrees;
 
+  // ---------- Bảng lệnh (CORE-12) ----------
+  await page.keyboard.press("Alt+q");
+  const pal = page.locator(".cp");
+  check("Alt+Q mở bảng lệnh", await pal.waitFor({ timeout: 5000 }).then(() => true, () => false));
+  await page.keyboard.type("luu ban sao");
+  check("Tìm lệnh không dấu", (await pal.locator(".cp-item", { hasText: "Lưu bản sao" }).count()) >= 1);
+  await page.keyboard.press("Escape");
+  check("Esc đóng bảng lệnh", (await pal.count()) === 0);
+
+  // ---------- Lịch sử phiên bản (CORE-12) ----------
+  await page.locator(".sh-tab", { hasText: "Trang mới.html" }).click();
+  const cm2 = activeView().locator(".cm-content").first();
+  await cm2.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("<!-- lần sửa thứ hai -->");
+  await menu("save");
+  await page.waitForTimeout(1200);
+  await menu("history");
+  const hist = page.locator(".tk-modal", { hasText: "Lịch sử phiên bản" });
+  await hist.waitFor({ timeout: 5000 }).catch(() => undefined);
+  check("Lịch sử có bản trước lần lưu", (await hist.locator(".hi-item").count()) >= 1);
+  await hist.locator("button", { hasText: "Mở thành bản sao" }).first().click().catch(() => undefined);
+  await page.waitForTimeout(1500);
+  check("Mở phiên bản cũ thành tab mới", (await page.locator(".sh-tab", { hasText: "phiên bản" }).count()) === 1);
+
   // ---------- Theme tối ----------
   await page.locator(".sh-tab-home").click();
   await page.locator(".hm-nav", { hasText: "Cài đặt" }).first().click();

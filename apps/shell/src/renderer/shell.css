@@ -297,3 +297,24 @@
 .hm-tool.is-live:hover { border-color: var(--accent); box-shadow: var(--shadow); }
 .hm-tool.is-live .hm-tool-icon { background: var(--nav-active); color: var(--nav-active-text); }
 .hm-badge.is-live { background: var(--nav-active); color: var(--nav-active-text); }
+
+/* ---- Bảng lệnh ---- */
+.cp-backdrop { place-items: start center; padding-top: 12vh; }
+.cp { width: min(640px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg); overflow: hidden; display: flex; flex-direction: column; max-height: 70vh; }
+.cp-search { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border); color: var(--text-3); }
+.cp-search input { flex: 1; border: none; outline: none; background: transparent; font-size: 16px; color: var(--text); }
+.cp-list { overflow: auto; padding: 6px; }
+.cp-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 7px; cursor: pointer; }
+.cp-item.is-sel { background: var(--nav-active); }
+.cp-item.is-off { opacity: .55; cursor: default; }
+.cp-icon { color: var(--text-2); display: grid; place-items: center; width: 20px; }
+.cp-label { flex: 1; display: flex; flex-direction: column; }
+.cp-reason { font-size: 12px; color: var(--text-3); }
+.cp-group { font-size: 12px; color: var(--text-3); }
+.cp-empty { padding: 16px; color: var(--text-3); }
+.hi-list { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow: auto; }
+.hi-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.hi-item > div { flex: 1; display: flex; flex-direction: column; }
+.hi-item span { color: var(--text-3); font-size: 12.5px; }
+.cb-palette { cursor: pointer; font: inherit; justify-content: flex-start; }
+.cb-palette span { flex: 1; text-align: left; }

@@ -175,6 +175,78 @@ export class KvStore {
   }
 }
 
+export interface HistoryEntry {
+  id: string;
+  time: number;
+  size: number;
+  name: string;
+}
+
+/**
+ * Lịch sử phiên bản (CORE-12): trước mỗi lần Lưu đè, bản trên đĩa được chép vào userData/history.
+ * Giới hạn theo số bản mỗi tệp và tổng dung lượng; bản cũ nhất bị xóa trước.
+ */
+export class HistoryStore {
+  constructor(private dir: string, private maxPerFile = 20, private maxTotalBytes = 300 * 1024 * 1024) {}
+  private keyOf(filePath: string) {
+    const norm = process.platform === "win32" || process.platform === "darwin" ? filePath.toLowerCase() : filePath;
+    return sha256(new TextEncoder().encode(norm)).slice(0, 32);
+  }
+  async snapshot(filePath: string): Promise<void> {
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await fsp.readFile(filePath));
+    } catch {
+      return; // tệp mới — không có bản cũ
+    }
+    const d = path.join(this.dir, this.keyOf(filePath));
+    await fsp.mkdir(d, { recursive: true });
+    const id = `${Date.now()}-${sha256(bytes).slice(0, 8)}`;
+    await atomicWrite(path.join(d, `${id}.bin`), bytes);
+    await atomicWrite(path.join(d, "meta.json"), new TextEncoder().encode(JSON.stringify({ name: baseName(filePath) })));
+    await this.prune(d);
+  }
+  async list(filePath: string): Promise<HistoryEntry[]> {
+    const d = path.join(this.dir, this.keyOf(filePath));
+    let names: string[] = [];
+    try {
+      names = (await fsp.readdir(d)).filter((n) => n.endsWith(".bin"));
+    } catch {
+      return [];
+    }
+    const out: HistoryEntry[] = [];
+    for (const n of names) {
+      const st = await fsp.stat(path.join(d, n)).catch(() => null);
+      if (st) out.push({ id: n.slice(0, -4), time: Number(n.split("-")[0]), size: st.size, name: baseName(filePath) });
+    }
+    return out.sort((a, b) => b.time - a.time);
+  }
+  async read(filePath: string, id: string): Promise<Uint8Array> {
+    if (!/^\d+-[0-9a-f]{8}$/.test(id)) throw new TakiError("INVALID_FILE", "historyId");
+    return new Uint8Array(await fsp.readFile(path.join(this.dir, this.keyOf(filePath), `${id}.bin`)));
+  }
+  private async prune(d: string) {
+    const files = (await fsp.readdir(d)).filter((n) => n.endsWith(".bin")).sort();
+    for (const n of files.slice(0, Math.max(0, files.length - this.maxPerFile))) await fsp.rm(path.join(d, n), { force: true });
+    // Giới hạn tổng: xóa bản cũ nhất trên toàn bộ lịch sử
+    const all: { p: string; t: number; s: number }[] = [];
+    for (const sub of await fsp.readdir(this.dir).catch(() => [] as string[])) {
+      for (const n of await fsp.readdir(path.join(this.dir, sub)).catch(() => [] as string[])) {
+        if (!n.endsWith(".bin")) continue;
+        const p = path.join(this.dir, sub, n);
+        const st = await fsp.stat(p).catch(() => null);
+        if (st) all.push({ p, t: Number(n.split("-")[0]), s: st.size });
+      }
+    }
+    let total = all.reduce((a, b) => a + b.s, 0);
+    for (const f of all.sort((a, b) => a.t - b.t)) {
+      if (total <= this.maxTotalBytes) break;
+      await fsp.rm(f.p, { force: true });
+      total -= f.s;
+    }
+  }
+}
+
 export class TemplateStore {
   constructor(private dir: string) {}
   async list(): Promise<TemplateRecord[]> {

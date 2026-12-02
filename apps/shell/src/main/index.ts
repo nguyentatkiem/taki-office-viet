@@ -7,7 +7,7 @@ import { DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, KvNamespaceSchema, Path
 import { sniff } from "@taki/zip-gate";
 import { FileService, MAX_OPEN_BYTES } from "./file-service";
 import { integrationStatus, mcpLaunch, registerIntegration } from "./integrations";
-import { KvStore, RecentStore, RecoveryStore, SessionStore, SettingsStore, TemplateStore } from "./stores";
+import { HistoryStore, KvStore, RecentStore, RecoveryStore, SessionStore, SettingsStore, TemplateStore } from "./stores";
 
 const isDev = !!process.env.TAKI_DEV_URL;
 if (process.env.TAKI_USER_DATA) app.setPath("userData", process.env.TAKI_USER_DATA);
@@ -20,6 +20,7 @@ const recovery = new RecoveryStore(path.join(userData, "recovery"));
 const templatesDir = app.isPackaged ? path.join(process.resourcesPath, "templates") : path.join(app.getAppPath(), "taki/templates");
 const templates = new TemplateStore(templatesDir);
 const kv = new KvStore(path.join(userData, "kv"));
+const history = new HistoryStore(path.join(userData, "history"));
 
 let win: BrowserWindow | null = null;
 let dirtyCount = 0;
@@ -38,11 +39,14 @@ const FILTER_NAMES: Record<string, string> = {
   png: "Ảnh PNG",
 };
 
-const files = new FileService({
-  async chooseSavePath(suggestedName, format) {
-    return chooseSave(suggestedName, format);
+const files = new FileService(
+  {
+    async chooseSavePath(suggestedName, format) {
+      return chooseSave(suggestedName, format);
+    },
   },
-});
+  (target) => history.snapshot(target),
+);
 
 async function chooseSave(suggestedName: string, format: DocFormat | ExportFormat): Promise<string | null> {
   const s = await settings.get();
@@ -129,6 +133,18 @@ function registerIpc() {
     userData,
     cliHint: "node taki/office.mjs cli --help",
   }));
+
+  handle(IPC.historyList, (docId: unknown) => {
+    const ref = files.get(DocIdSchema.parse(docId));
+    return ref?.path ? history.list(ref.path) : [];
+  });
+  handle(IPC.historyRead, (docId: unknown, id: unknown) =>
+    wrap(async () => {
+      const ref = files.get(DocIdSchema.parse(docId));
+      if (!ref?.path) throw new TakiError("NOT_FOUND");
+      return history.read(ref.path, String(id));
+    }),
+  );
 
   handle(IPC.kvGet, (ns: unknown) => kv.get(KvNamespaceSchema.parse(ns)));
   handle(IPC.kvSet, async (ns: unknown, value: unknown) => {
@@ -334,6 +350,7 @@ function applyMenu(visible: boolean) {
         { label: "Lưu thành…", accelerator: "CmdOrCtrl+Shift+S", click: cmd("save-as") },
         { label: "Lưu bản sao…", click: cmd("save-copy") },
         { label: "Xuất PDF…", accelerator: "CmdOrCtrl+Shift+E", click: cmd("export-pdf") },
+        { label: "Lịch sử phiên bản…", click: cmd("history") },
         { label: "In…", accelerator: "CmdOrCtrl+P", click: cmd("print") },
         { type: "separator" },
         { label: "Đóng tab", accelerator: "CmdOrCtrl+W", click: cmd("close-tab") },
@@ -358,6 +375,7 @@ function applyMenu(visible: boolean) {
     {
       label: "Xem",
       submenu: [
+        { label: "Bảng lệnh…", accelerator: "CmdOrCtrl+Shift+P", click: cmd("palette") },
         { label: "Trang chủ", click: cmd("home") },
         { label: "Tab tiếp", accelerator: "Ctrl+Tab", click: cmd("next-tab") },
         { label: "Tab trước", accelerator: "Ctrl+Shift+Tab", click: cmd("prev-tab") },

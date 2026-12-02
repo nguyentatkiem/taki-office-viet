@@ -3,7 +3,7 @@
  * Mọi chữ đi qua cleanText; số không hữu hạn bị bỏ; vùng gộp/ô gộp bị kẹp trong giới hạn Excel/Word
  * và một ngân sách diện tích (chống tệp nguồn khai báo vùng gộp khổng lồ làm cạn bộ nhớ).
  */
-import { AlignmentType, Document, ExternalHyperlink, HeadingLevel, ImageRun, LevelFormat, Packer, Paragraph, Tab, Table, TableCell, TableRow, TextRun, WidthType, type ParagraphChild } from "docx";
+import { AlignmentType, Document, ExternalHyperlink, HeadingLevel, ImageRun, LevelFormat, LineRuleType, Packer, Paragraph, Tab, Table, TableCell, TableRow, TextRun, WidthType, type ParagraphChild } from "docx";
 import ExcelJS from "exceljs";
 import PptxGenJS from "pptxgenjs";
 import type { Deck, Para, Run, Sheet, TextDoc, Workbook } from "./model";
@@ -69,11 +69,20 @@ function paragraph(p: Para): Paragraph {
     if (link) children.push(new ExternalHyperlink({ link, children: textRuns({ ...r, underline: true, color: r.color ?? "1155CC" }) }));
     else children.push(...textRuns(r));
   }
+  const tw = (n: number | undefined, lo: number, hi: number) => {
+    const v = finite(n);
+    return v === null ? undefined : Math.round(Math.min(hi, Math.max(lo, v)));
+  };
+  const indent = p.indent && !p.list ? { left: tw(p.indent.left, -31680, 31680), right: tw(p.indent.right, -31680, 31680), firstLine: tw(p.indent.firstLine, 0, 31680), hanging: tw(p.indent.hanging, 0, 31680) } : undefined;
+  const lineRule = p.spacing?.lineRule === "exact" ? LineRuleType.EXACT : p.spacing?.lineRule === "atLeast" ? LineRuleType.AT_LEAST : LineRuleType.AUTO;
+  const spacing = p.spacing ? { before: tw(p.spacing.before, 0, 31680), after: tw(p.spacing.after, 0, 31680), line: tw(p.spacing.line, 1, 31680), ...(p.spacing.line !== undefined ? { lineRule } : {}) } : undefined;
   return new Paragraph({
     children,
     heading: p.heading ? HEADINGS[Math.min(Math.max(p.heading, 1), 6) - 1] : undefined,
     alignment: p.align ? ALIGN[p.align] : undefined,
     numbering: p.list ? { reference: p.list.ordered ? "taki-num" : "taki-bullet", level: Math.min(Math.max(p.list.level, 0), 8) } : undefined,
+    ...(indent ? { indent } : {}),
+    ...(spacing ? { spacing } : {}),
   });
 }
 
@@ -126,10 +135,12 @@ export async function writeDocx(doc: TextDoc, title?: string): Promise<Uint8Arra
       const rows = clampTable(b.rows, b.cols).filter((r) => r.cells.length);
       if (!rows.length) continue;
       const width = Math.max(...rows.map((r) => r.cells.reduce((n, c) => n + c.colSpan, 0)));
+      // Độ rộng cột gốc (twip) nếu khớp số cột; nếu không, chia đều.
+      const src = b.colWidthsTw && b.colWidthsTw.length === width && b.colWidthsTw.every((w) => (finite(w) ?? 0) > 0) ? b.colWidthsTw.map((w) => Math.round(Math.min(31680, w))) : null;
       children.push(
         new Table({
-          width: { size: 100, type: WidthType.PERCENTAGE },
-          columnWidths: Array.from({ length: width }, () => Math.floor(9000 / width)),
+          width: src ? { size: src.reduce((a, x) => a + x, 0), type: WidthType.DXA } : { size: 100, type: WidthType.PERCENTAGE },
+          columnWidths: src ?? Array.from({ length: width }, () => Math.floor(9000 / width)),
           rows: rows.map(
             (r) =>
               new TableRow({
@@ -333,7 +344,10 @@ function applyMerges(ws: ExcelJS.Worksheet, merges: Sheet["merges"]): number {
 }
 
 const b64 = (u: Uint8Array) => Buffer.from(u).toString("base64");
-const MIME = { png: "image/png", jpg: "image/jpeg", gif: "image/gif", svg: "image/svg+xml" } as const;
+const MIME = { png: "image/png", jpg: "image/jpeg", gif: "image/gif", svg: "image/svg+xml", bmp: "image/bmp" } as const;
+const HEX = /^[0-9A-F]{6}$/i;
+const color = (c: string | undefined) => (c && HEX.test(c) ? c.toUpperCase() : undefined);
+const fontName = (f: string | undefined) => (f ? cleanText(f).replace(/[<>&"]/g, "").slice(0, 64) || undefined : undefined);
 
 export async function writePptx(deck: Deck, title?: string): Promise<Uint8Array> {
   const Ctor = ((PptxGenJS as unknown as { default?: typeof PptxGenJS }).default ?? PptxGenJS) as typeof PptxGenJS;
@@ -345,30 +359,51 @@ export async function writePptx(deck: Deck, title?: string): Promise<Uint8Array>
   p.author = "TAKI Office Việt";
   if (title) p.title = cleanText(title);
   const num = (x: number, lo: number, hi: number, d: number) => Math.max(lo, Math.min(finite(x) ?? d, hi));
+  const SHAPE = { rect: p.ShapeType.rect, roundRect: p.ShapeType.roundRect, ellipse: p.ShapeType.ellipse } as const;
   for (const sl of deck.slides.length ? deck.slides : [{ boxes: [] }]) {
     const slide = p.addSlide();
+    const bg = color((sl as { background?: string }).background);
+    if (bg) slide.background = { color: bg };
     for (const b of sl.boxes) {
       const box = { x: num(b.x, 0, w, 0), y: num(b.y, 0, h, 0), w: num(b.w, 0.2, w, w / 2), h: num(b.h, 0.2, h, 1) };
       if (b.kind === "image" && b.image) {
         slide.addImage({ data: `${MIME[b.image.ext]};base64,${b64(b.image.data)}`, ...box });
         continue;
       }
+      const fill = color(b.fill);
+      const line = color(b.line);
+      const deco = { ...(b.geom ? { shape: SHAPE[b.geom] } : {}), ...(fill ? { fill: { color: fill } } : {}), ...(line ? { line: { color: line, width: 0.75 } } : {}) };
       const paras = b.paragraphs ?? [];
-      if (!paras.length) continue;
+      if (!paras.length) {
+        if (b.geom && (fill || line)) slide.addShape(SHAPE[b.geom], { ...box, ...deco });
+        continue;
+      }
       const isTitle = b.kind === "title";
-      slide.addText(
-        paras.map((q) => ({
-          text: cleanText(q.text),
-          options: {
-            breakLine: true,
-            bullet: q.bullet ? true : undefined,
-            indentLevel: q.bullet ? Math.min(Math.max(Math.floor(finite(q.level) ?? 0), 0), 8) : undefined,
-            bold: isTitle || q.bold || undefined,
-            fontSize: num(q.sizePt ?? (isTitle ? 28 : 18), 1, 400, 18),
-          },
-        })),
-        { ...box, valign: "top", fontFace: "Arial", color: "1F2937" },
-      );
+      const items: PptxGenJS.TextProps[] = [];
+      for (const q of paras) {
+        const runs = q.runs?.length ? q.runs : [{ text: q.text, bold: q.bold, sizePt: q.sizePt }];
+        const pOpts = {
+          bullet: q.bullet ? true : undefined,
+          indentLevel: q.bullet ? Math.min(Math.max(Math.floor(finite(q.level) ?? 0), 0), 8) : undefined,
+          align: q.align,
+        };
+        runs.forEach((r, i) =>
+          items.push({
+            text: cleanText(r.text),
+            options: {
+              ...(i === 0 ? pOpts : {}),
+              breakLine: i === runs.length - 1,
+              bold: r.bold ?? (isTitle && !q.runs ? true : undefined),
+              italic: "italic" in r && r.italic ? true : undefined,
+              underline: "underline" in r && r.underline ? { style: "sng" } : undefined,
+              fontSize: num(r.sizePt ?? (isTitle ? 28 : 18), 1, 400, 18),
+              color: color("color" in r ? r.color : undefined),
+              fontFace: fontName("font" in r ? r.font : undefined),
+            },
+          }),
+        );
+      }
+      slide.addText(items, { ...box, valign: b.valign ?? "top", fontFace: "Arial", color: "1F2937", ...deco });
     }
     if (sl.notes) slide.addNotes(cleanText(sl.notes));
   }

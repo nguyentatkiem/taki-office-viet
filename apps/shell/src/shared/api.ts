@@ -218,6 +218,8 @@ export interface TakiBridge {
   legacy: {
     /** Chuyển lại tài liệu đã chuyển bằng LibreOffice trên máy (chất lượng cao hơn) → tài liệu mới. */
     reconvertWithLibreOffice(docId: string): Promise<Result<OpenedDocument>>;
+    /** Mở lại tệp DOC/XLS/PPT có mật khẩu (đường dẫn đã được cấp quyền). Mật khẩu không được lưu. */
+    openWithPassword(path: string, password: string): Promise<Result<OpenedDocument>>;
   };
   collab: {
     /** Kiểm khóa của người khác trước khi mở (COLLAB-01). */
@@ -279,6 +281,8 @@ export interface TakiBridge {
     status(): Promise<AiStatusInfo>;
     run(id: string, req: import("../../../../packages/ui/src/ai").AiRequest): Promise<Result<import("../../../../packages/ui/src/ai").AiResult>>;
     cancel(id: string): Promise<void>;
+    /** AG-07: mở lượt hàng loạt; Main kiểm chính sách/giới hạn/máy chủ và cấp mã lượt. */
+    batchBegin(b: { id: string; total: number; chars: number; host: string }): Promise<Result<{ token: string }>>;
     listModels(cfg: { provider: AiProviderId; baseUrl?: string }): Promise<Result<string[]>>;
     test(cfg: { provider: AiProviderId; baseUrl?: string; model?: string }): Promise<Result<{ ok: true; model: string }>>;
     /** Khóa gắn với origin của baseUrl (mặc định: máy chủ đang cấu hình); chỉ gửi tới đúng origin đó. */
@@ -320,6 +324,7 @@ export const IPC = {
   takePendingPaths: "taki:take-pending-paths",
   policyGet: "taki:policy-get",
   legacyReconvert: "taki:legacy-reconvert",
+  legacyOpenWithPassword: "taki:legacy-open-password",
   pickFiles: "taki:pick-files",
   kvGet: "taki:kv-get",
   syncStatus: "taki:sync-status",
@@ -331,6 +336,7 @@ export const IPC = {
   aiStatus: "taki:ai-status",
   aiRun: "taki:ai-run",
   aiCancel: "taki:ai-cancel",
+  aiBatchBegin: "taki:ai-batch-begin",
   aiModels: "taki:ai-models",
   aiTest: "taki:ai-test",
   aiSetKey: "taki:ai-set-key",

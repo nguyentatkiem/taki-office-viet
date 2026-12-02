@@ -3,6 +3,7 @@ import { vnFindAll } from "@taki/vn-tools";
 import type { Annotation, ExistingAnnotation } from "@taki/pdf-ops";
 import { pdfjs, renderPage, type PDFDocumentProxy, type PageSize } from "./pdfjs";
 import { ANNOT_COLORS, type Tool } from "./model";
+import { EditLayer, type EditLayerProps } from "./EditLayer";
 
 export interface PageViewProps {
   pdf: PDFDocumentProxy;
@@ -29,6 +30,8 @@ export interface PageViewProps {
   onRegion?: (page: number, rect: { x: number; y: number; width: number; height: number }) => void;
   onPoint?: (page: number, pt: { x: number; y: number }) => void;
   onRemoveBox?: (page: number, i: number) => void;
+  /** PDF-04: đối tượng của trang này khi đang ở công cụ “Sửa nội dung”. */
+  edit?: Omit<EditLayerProps, "cssRect" | "toPdf" | "pageW" | "pageH">;
 }
 
 type Pt = { x: number; y: number };
@@ -275,6 +278,9 @@ export const PageView = memo(function PageView(p: PageViewProps) {
           const c = cssRect({ x: f.rect[0], y: f.rect[1], width: f.rect[2] - f.rect[0], height: f.rect[3] - f.rect[1] });
           return c ? <div key={`fd${i}`} className="pf-fieldbox" style={c} title={`Trường: ${f.name}`} aria-hidden="true" /> : null;
         })}
+      {visible && p.tool === "edit" && p.edit && (
+        <EditLayer {...p.edit} cssRect={(b) => cssRect({ x: b.x0, y: b.y0, width: b.x1 - b.x0, height: b.y1 - b.y0 })} toPdf={toPdf} pageW={w} pageH={h} />
+      )}
       {noteDraft && (
         <div className="pf-notepop" style={{ left: Math.min(noteDraft.x, w - 240), top: Math.min(noteDraft.y, h - 150) }} onPointerDown={(e) => e.stopPropagation()}>
           <textarea

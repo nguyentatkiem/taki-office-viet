@@ -77,7 +77,36 @@ export interface ChartModel {
 
 /* ---------- Định dạng có điều kiện ---------- */
 
-export type CfKind = "gt" | "lt" | "ge" | "le" | "between" | "eq" | "ne" | "dup" | "unique" | "top" | "bottom" | "text" | "scale2" | "scale3" | "raw";
+export type CfKind = "gt" | "lt" | "ge" | "le" | "between" | "eq" | "ne" | "dup" | "unique" | "top" | "bottom" | "text" | "scale2" | "scale3" | "dataBar" | "iconSet" | "raw";
+/** Mốc giá trị của thanh dữ liệu / bộ biểu tượng (cfvo). */
+export interface CfValue {
+  type: "min" | "max" | "num" | "percent" | "percentile" | "formula" | "autoMin" | "autoMax";
+  value?: number | string;
+  /** Biểu tượng: so sánh ≥ (mặc định) hay >. */
+  gte?: boolean;
+}
+export interface CfDataBar {
+  color: string;
+  gradient: boolean;
+  border?: boolean;
+  borderColor?: string;
+  /** Màu thanh âm (không có = cùng màu thanh dương). */
+  negColor?: string;
+  axis: "auto" | "middle" | "none";
+  axisColor?: string;
+  min: CfValue;
+  max: CfValue;
+  /** Ẩn giá trị, chỉ hiện thanh. */
+  hideValue?: boolean;
+  direction?: "leftToRight" | "rightToLeft" | "context";
+}
+export interface CfIconSet {
+  /** Tên bộ theo Excel: 3TrafficLights1, 3Arrows, 4Rating, 5Quarters… */
+  set: string;
+  cfvo: CfValue[];
+  reverse?: boolean;
+  hideValue?: boolean;
+}
 export interface CfRule {
   ref: string;
   kind: CfKind;
@@ -90,6 +119,14 @@ export interface CfRule {
   bold?: boolean;
   /** Thang màu: 2 hoặc 3 màu (min → [mid] → max). */
   colors?: string[];
+  /** Thang màu: mốc min/[mid]/max (mặc định min / percentile 50 / max). */
+  scaleCfvo?: CfValue[];
+  bar?: CfDataBar;
+  icons?: CfIconSet;
+  /** Ưu tiên gốc trong tệp (nhỏ = trước). Danh sách quy tắc luôn theo thứ tự ưu tiên. */
+  priority?: number;
+  /** Dừng xét các quy tắc sau nếu quy tắc này thỏa. */
+  stopIfTrue?: boolean;
   /** Quy tắc ExcelJS gốc (giữ nguyên khi không sửa / không hiểu). */
   raw?: unknown;
 }

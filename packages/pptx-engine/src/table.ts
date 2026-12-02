@@ -1,3 +1,4 @@
+import { builtinTableStyle, DEFAULT_TABLE_STYLE, isBuiltinTableStyle, resolveTableCell, type TableStyleDef } from "./tablestyles";
 import type { Para, Run, TableCell, TableModel, TableRow } from "./model";
 
 /**
@@ -56,25 +57,86 @@ export function coverage(t: TableModel): { r: number; c: number }[][] {
   return grid as { r: number; c: number }[][];
 }
 
-/** Tính lại màu/chữ hiển thị do kiểu bảng theo vị trí hàng hiện tại (sau khi thêm/xóa hàng). Không đổi dữ liệu ghi. */
+const DEFAULT_COLORS: Record<string, string> = { dk1: "000000", lt1: "FFFFFF", dk2: "44546A", lt2: "E7E6E6", accent1: "4472C4", accent2: "ED7D31", accent3: "A5A5A5", accent4: "FFC000", accent5: "5B9BD5", accent6: "70AD47" };
+
+/** Định nghĩa kiểu của bảng: từ tệp (styleInfo.def), danh mục dựng sẵn, hoặc Kiểu vừa 2 – Nhấn 1. */
+export function tableStyleDef(st: NonNullable<TableModel["styleInfo"]>): TableStyleDef {
+  return st.def ?? builtinTableStyle(st.styleId) ?? builtinTableStyle(DEFAULT_TABLE_STYLE)!;
+}
+
+/** Tính lại màu/chữ/viền hiển thị do kiểu bảng theo vị trí hàng/cột hiện tại (sau khi thêm/xóa hàng, đổi kiểu, đổi theme). Không đổi dữ liệu ghi. */
 export function restyle(t: TableModel): void {
   const st = t.styleInfo;
+  const R = t.rows.length;
+  const C = t.cols.length;
+  const def = st ? tableStyleDef(st) : undefined;
+  const colors: Record<string, string> = st ? { ...DEFAULT_COLORS, ...(st.colors ?? {}), accent1: st.colors?.accent1 ?? st.accent } : {};
   t.rows.forEach((row, ri) => {
-    for (const c of row.cells) {
+    row.cells.forEach((c, ci) => {
       delete c.styleFill;
       delete c.styleColor;
       delete c.styleBold;
-      if (!st || c.fill === null) continue;
-      const header = st.firstRow && ri === 0;
-      // cùng quy tắc với bộ đọc (load.ts readTable)
-      const f = header ? st.accent : st.bandRow ? (ri % 2 ? "CFD5EA" : "E9EBF5") : undefined;
-      if (f) c.styleFill = f;
-      if (header && c.fill === undefined) {
-        c.styleColor = "FFFFFF";
-        c.styleBold = true;
-      }
-    }
+      delete c.styleItalic;
+      delete c.styleBorders;
+      if (!st || !def) return;
+      const rs = resolveTableCell(def, st, ri, ci, R, C, colors);
+      if (rs.fill && c.fill !== null) c.styleFill = rs.fill;
+      if (rs.color) c.styleColor = rs.color;
+      if (rs.bold) c.styleBold = true;
+      if (rs.italic) c.styleItalic = true;
+      if (Object.keys(rs.borders).length) c.styleBorders = rs.borders;
+    });
   });
+}
+
+/** Đổi kiểu bảng / cờ tùy chọn kiểu (hàng tiêu đề, hàng tổng, hàng xen kẽ, cột đầu/cuối, cột xen kẽ). */
+export function setTableStyle(t0: TableModel, patch: Partial<Pick<NonNullable<TableModel["styleInfo"]>, "styleId" | "firstRow" | "bandRow" | "firstCol" | "lastRow" | "lastCol" | "bandCol" | "def">>, colors?: Record<string, string>): TableModel {
+  const t = clone(t0);
+  const prev = t.styleInfo ?? { firstRow: true, bandRow: true, accent: colors?.accent1 ?? "4472C4" };
+  const next = { ...prev, ...patch };
+  if (patch.styleId !== undefined && patch.def === undefined) {
+    // Kiểu dựng sẵn: dùng định nghĩa trong danh mục.
+    if (isBuiltinTableStyle(patch.styleId)) delete next.def;
+  }
+  if (colors) next.colors = { ...colors };
+  t.styleInfo = next;
+  restyle(t);
+  return t;
+}
+
+/**
+ * "Nướng" kiểu bảng vào ô: ghi nền/chữ đậm/màu chữ/viền đang hiển thị thành định dạng trực tiếp và bỏ tableStyleId.
+ * Dùng khi dán bảng sang bản trình chiếu khác không có định nghĩa kiểu (kiểu tùy biến) để giữ nguyên diện mạo.
+ */
+export function bakeTableStyle(t0: TableModel): TableModel {
+  const t = clone(t0);
+  if (!t.styleInfo) return t;
+  for (const row of t.rows) {
+    for (const c of row.cells) {
+      if (c.fill === undefined) c.fill = c.styleFill ?? null;
+      if (c.styleBorders) {
+        const b = { ...(c.borders ?? {}) };
+        for (const k of ["l", "r", "t", "b"] as const) if (b[k] === undefined) b[k] = c.styleBorders[k] ?? null;
+        c.borders = b;
+      } else if (!c.borders) c.borders = { l: null, r: null, t: null, b: null };
+      c.paras = c.paras.map((p) => ({
+        ...p,
+        runs: p.runs.map((r) => ({
+          ...r,
+          ...(r.color === undefined && c.styleColor ? { color: c.styleColor } : {}),
+          ...(r.b === undefined && c.styleBold ? { b: true } : {}),
+          ...(r.i === undefined && c.styleItalic ? { i: true } : {}),
+        })),
+      }));
+      delete c.styleFill;
+      delete c.styleColor;
+      delete c.styleBold;
+      delete c.styleItalic;
+      delete c.styleBorders;
+    }
+  }
+  delete t.styleInfo;
+  return t;
 }
 
 /** Đưa bảng về bất biến: đủ ô mỗi hàng, span nằm trong bảng, cờ merged khớp vùng che. */
@@ -379,23 +441,21 @@ export function scaleTable(t0: TableModel, fx: number, fy: number): TableModel {
   return t;
 }
 
-/** Bảng mới: hàng tiêu đề tô màu nhấn, chữ trắng đậm; hàng thân xen kẽ nhạt; viền trắng mảnh (giống kiểu mặc định PowerPoint, ghi trực tiếp để mọi phần mềm hiển thị giống nhau). */
-export function newTable(rows: number, cols: number, w: number, h: number, accent = "4472C4"): TableModel {
+/** Bảng mới theo kiểu mặc định của PowerPoint (Kiểu vừa 2 – Nhấn 1, có hàng tiêu đề và hàng xen kẽ); ghi tableStyleId khi lưu. */
+export function newTable(rows: number, cols: number, w: number, h: number, theme: string | Record<string, string> = "4472C4"): TableModel {
   const R = Math.max(1, Math.min(50, Math.round(rows)));
   const C = Math.max(1, Math.min(30, Math.round(cols)));
   const cw = Math.round(w / C);
   const rh = Math.max(91440, Math.round(h / R));
-  const white = { color: "FFFFFF", width: 12700 };
-  const borders = { l: white, r: white, t: white, b: white };
-  return {
+  const colors = typeof theme === "string" ? { ...DEFAULT_COLORS, accent1: theme } : { ...DEFAULT_COLORS, ...theme };
+  const t: TableModel = {
     cols: Array.from({ length: C }, () => cw),
-    rows: Array.from({ length: R }, (_, r) => ({
+    rows: Array.from({ length: R }, () => ({
       h: rh,
-      cells: Array.from({ length: C }, (): TableCell => ({
-        paras: [{ runs: [{ text: "", sz: 18, ...(r === 0 ? { color: "FFFFFF", b: true } : { color: "000000" }) }] }],
-        fill: r === 0 ? accent : r % 2 ? "E9EBF5" : "CFD5EA",
-        borders: { ...borders },
-      })),
+      cells: Array.from({ length: C }, (): TableCell => ({ paras: [{ runs: [{ text: "", sz: 18 }] }] })),
     })),
+    styleInfo: { firstRow: true, bandRow: true, accent: colors.accent1, styleId: DEFAULT_TABLE_STYLE, colors },
   };
+  restyle(t);
+  return t;
 }

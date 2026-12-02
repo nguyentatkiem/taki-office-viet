@@ -10,7 +10,7 @@ const bridge: TakiBridge = {
   classify: (paths) => inv(IPC.classify, paths),
   openPaths: (paths, modes) => inv(IPC.openPaths, paths, modes),
   collab: { check: (paths) => inv(IPC.collabCheck, paths) },
-  legacy: { reconvertWithLibreOffice: (docId) => inv(IPC.legacyReconvert, docId) },
+  legacy: { reconvertWithLibreOffice: (docId) => inv(IPC.legacyReconvert, docId), openWithPassword: (p, pw) => inv(IPC.legacyOpenWithPassword, p, pw) },
   // Kéo thả: chỉ File thật (do người dùng thả) mới có đường dẫn; báo cho Main cấp quyền đúng đường dẫn đó.
   pathForFile: (file) => {
     const p = webUtils.getPathForFile(file);
@@ -68,6 +68,7 @@ const bridge: TakiBridge = {
     status: () => inv(IPC.aiStatus),
     run: (id, req) => inv(IPC.aiRun, id, req),
     cancel: (id) => inv(IPC.aiCancel, id),
+    batchBegin: (b) => inv(IPC.aiBatchBegin, b),
     listModels: (cfg) => inv(IPC.aiModels, cfg),
     test: (cfg) => inv(IPC.aiTest, cfg),
     setKey: (provider, key, baseUrl) => inv(IPC.aiSetKey, provider, key, baseUrl),

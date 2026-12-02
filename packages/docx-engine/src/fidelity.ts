@@ -13,6 +13,7 @@
  * - bảng (kể cả lồng) đã đổi nhưng cùng số hàng/ô: giữ tblPr/tblGrid/trPr/tcPr gốc;
  * - phần khác của gói (styles, theme, numbering, header/footer, footnotes, settings, phần lạ) giữ nguyên.
  */
+import { inlineObjectMap, opaqueKey, scanParagraph, type InlineObj } from "./inlineobj";
 import JSZip from "jszip";
 import { diffChars } from "diff";
 import { parse, NodeType, type HTMLElement } from "node-html-parser";
@@ -314,7 +315,17 @@ export function annotateHtml(html: string, prefix: string, align?: Map<string, s
     if (!m || !/^(footnote|endnote)-ref-/.test(a.getAttribute("id") ?? "")) continue;
     const host = a.parentNode && (a.parentNode as HTMLElement).rawTagName?.toLowerCase() === "sup" ? (a.parentNode as HTMLElement) : a;
     const label = a.text.replace(/[[\]]/g, "") || "*";
-    host.replaceWith(`<span data-tk-opaque="${m[1] === "footnote" ? "fn" : "en"}:${m[2]}" data-label="${label}">${label}</span>`);
+    const span = `<span data-tk-opaque="${m[1] === "footnote" ? "fn" : "en"}:${m[2]}" data-label="${label}">${label}</span>`;
+    // Tham chiếu nằm trong vùng bị xóa (theo dõi thay đổi): giữ dấu xóa quanh ô (bản cuối không in, không chiếm số).
+    const del = a.querySelector("del") ?? a.querySelector("ins");
+    host.replaceWith(del ? `<${del.rawTagName}${del.rawAttrs ? " " + del.rawAttrs : ""}>${span}</${del.rawTagName}>` : span);
+  }
+  // Trường / công thức (chỗ giữ do placeholderInlineObjects tạo) → ô chỉ đọc, giữ XML gốc khi lưu.
+  for (const a of root.querySelectorAll("a[href]")) {
+    const m = /^#tkop-(\d+)$/.exec(a.getAttribute("href") ?? "");
+    if (!m) continue;
+    const label = a.text || " ";
+    a.replaceWith(`<span data-tk-opaque="${opaqueKey(prefix, Number(m[1]))}" data-label="${escAttr(label)}">${label.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</span>`);
   }
   // Danh sách chú thích mammoth nối cuối tài liệu: nội dung nằm ở footnotes.xml, giữ nguyên ở đó.
   for (const ol of root.querySelectorAll("ol")) {
@@ -533,6 +544,8 @@ interface MergeCtx {
   flushed: Set<number>;
   /** Phần tử giữ chỗ (chú thích) → run gốc. */
   opaque: Map<string, string>;
+  /** Khóa ô trường/công thức đã ghi (bản sao thứ hai trở đi bỏ bookmark). */
+  opaqueUsed: Set<string>;
   ctDefaults: Set<string>;
   /** Nhận xét trình soạn quản lý (để không đặt lại phạm vi của nhận xét đã xóa). */
   knownComments: Set<string>;
@@ -603,9 +616,25 @@ function origRuns(pXml: string, known: Set<string>): { runs: OrigRun[]; keepers:
   const keepers: Keeper[] = [];
   let offset = 0;
   const keep = (xml: string) => keepers.push({ xml, offset, order: keepers.length });
+  // Trường / công thức được gộp thành ô (cùng tiêu chí với lúc mở): một ký tự giữ chỗ, khớp \uFFFC của chỗ giữ op:
+  // bản mới. Mọi thứ nằm trong đối tượng (kể cả bookmark, quyền sửa) đi cùng XML gốc của ô, không giữ riêng.
+  const objs: InlineObj[] = [];
+  scanParagraph(pXml, 0, objs);
+  const pOpen = /^<w:p\b[^>]*>/.exec(pXml)?.[0].length ?? 0;
+  const objAt = new Map(objs.map((o) => [o.start - pOpen, o]));
+  let skipTo = -1;
   const walk = (xml: string, top: boolean) => {
     for (const k of children(xml)) {
       if (k.name === "w:pPr") continue;
+      if (top && k.start < skipTo) continue;
+      const obj = top ? objAt.get(k.start) : undefined;
+      if (obj) {
+        const firstRun = obj.xml.startsWith("<w:r") ? obj.xml : (kids(obj.xml).find((x) => x.name === "w:r")?.xml ?? "");
+        runs.push({ rPr: firstRun ? (kids(firstRun).find((x) => x.name === "w:rPr")?.xml ?? "") : "", text: "\uFFFC" });
+        offset += 1;
+        skipTo = obj.end - pOpen;
+        continue;
+      }
       if (k.name === "w:r") {
         if (top && isObjectRun(k.xml)) {
           keep(k.xml);
@@ -714,6 +743,20 @@ function takeMarker(pXml: string): { p: string; dec: BlockDecision | null; table
   return { p: `${openOf(pXml)}${out}</w:p>`, dec, tableDec };
 }
 
+/**
+ * XML gốc của chỗ giữ. Ô trường/công thức dùng lần thứ hai trở đi (người dùng sao chép ô trong cùng tài liệu): bỏ
+ * bookmark và vùng quyền sửa bên trong để không trùng tên/mã.
+ */
+function opaqueXml(ctx: MergeCtx, key: string): string {
+  const xml = ctx.opaque.get(key) ?? "";
+  if (!key.startsWith("op:")) return xml;
+  if (!ctx.opaqueUsed.has(key)) {
+    ctx.opaqueUsed.add(key);
+    return xml;
+  }
+  return xml.replace(/<w:(bookmarkStart|bookmarkEnd|permStart|permEnd)\b[^>]*\/>/g, "");
+}
+
 /** Viết lại các run của đoạn sinh ra theo run gốc; đặt lại phần tử giữ (bookmark, đối tượng) theo vị trí. */
 function remapRuns(content: string, orig: OrigRun[], ctx: MergeCtx, keepers: Keeper[] = []): string {
   const runs: { el: XmlEl; text: string; scope: string }[] = [];
@@ -742,9 +785,9 @@ function remapRuns(content: string, orig: OrigRun[], ctx: MergeCtx, keepers: Kee
     const startPos = pos;
     pos += r.text.length;
     const key = `${r.el.start}:${r.el.xml.length}:${r.scope}`;
-    const op = new RegExp(`${OPAQUE_OPEN}([^${OPAQUE_CLOSE}]*)${OPAQUE_CLOSE}`).exec(kids(r.el.xml).filter((x) => x.name === "w:t").map((x) => unescapeXml(innerOf(x.xml))).join(""));
+    const op = new RegExp(`${OPAQUE_OPEN}([^${OPAQUE_CLOSE}]*)${OPAQUE_CLOSE}`).exec(kids(r.el.xml).filter((x) => x.name === "w:t" || x.name === "w:delText").map((x) => unescapeXml(innerOf(x.xml))).join(""));
     if (op) {
-      rewrite.set(key, keepersBefore(startPos) + (ctx.opaque.get(op[1]) ?? ""));
+      rewrite.set(key, keepersBefore(startPos) + opaqueXml(ctx, op[1]));
       continue;
     }
     if (!orig.length) {
@@ -1436,10 +1479,13 @@ export async function mergeIntoSource(genBytes: Uint8Array, source: DocxSource, 
     used: new Set(),
     flushed: new Set(),
     opaque: new Map(),
+    opaqueUsed: new Set(),
     ctDefaults: new Set(),
     knownComments: new Set(opts.comments ?? []),
     mediaCache: null,
   };
+  // Trường / công thức trong đoạn: chỗ giữ op:<n> → XML gốc (cùng thứ tự quét với lúc mở).
+  for (const [k, v] of inlineObjectMap(srcDoc, source.prefix)) ctx.opaque.set(k, v);
   // Run gốc chứa tham chiếu chú thích.
   for (const m of srcDoc.matchAll(/<w:r\b(?:(?!<\/w:r>)[\s\S])*?<w:(footnote|endnote)Reference\b[^>]*w:id="(-?\d+)"[\s\S]*?<\/w:r>/g)) {
     ctx.opaque.set(`${m[1] === "footnote" ? "fn" : "en"}:${m[2]}`, m[0]);

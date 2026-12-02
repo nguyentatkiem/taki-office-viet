@@ -6,6 +6,8 @@ import { stripExt } from "@taki/core";
 import {
   fillForm,
   listFormFields,
+  type PageObjects,
+  type PdfEdit,
   placeImage,
   replacePagesWithImages,
   type FormField,
@@ -27,6 +29,7 @@ import {
 import { canvasToPng, loadPdf, pageSizes, passwordError, rasterize, readPermissions, type PDFDocumentProxy, type PageSize, type PdfPermissions } from "./pdfjs";
 import { OcrView } from "./OcrView";
 import { PageView, Thumb } from "./PageView";
+import { applyEditsOffThread, editFallbackFont, listObjectsOffThread, type EditSel } from "./EditLayer";
 import { Organizer } from "./Organizer";
 import { ANNOT_COLORS, LISTED_SUBTYPES, SUBTYPE_LABEL, type Tool } from "./model";
 
@@ -98,6 +101,11 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
   const [redBoxes, setRedBoxes] = useState<Map<number, Rect[]>>(new Map());
   const [signImg, setSignImg] = useState<{ bytes: Uint8Array; mime: "image/png" | "image/jpeg"; ratio: number; name: string } | null>(null);
   const signInput = useRef<HTMLInputElement>(null);
+  /** PDF-04: đối tượng (chữ/ảnh) của trang hiện tại khi đang ở công cụ “Sửa nội dung”. */
+  const [editObjs, setEditObjs] = useState<{ page: number; version: number; objs: PageObjects } | null>(null);
+  const [editSel, setEditSel] = useState<EditSel>(null);
+  const editImgInput = useRef<HTMLInputElement>(null);
+  const editImgTarget = useRef<number | null>(null);
   const [tool, setTool] = useState<Tool>("select");
   const [markKind, setMarkKind] = useState<"highlight" | "underline">("highlight");
   const [colorIdx, setColorIdx] = useState(0);
@@ -251,6 +259,53 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
 
   const addAnnots = useCallback((a: Annotation[]) => void mutate((b) => addAnnotations(b, a)), [mutate]);
   const erase = useCallback((a: ExistingAnnotation) => void mutate((b) => removeAnnotations(b, [{ page: a.page, index: a.index }])), [mutate]);
+
+  // PDF-04: đọc đối tượng của trang hiện tại (đọc lại sau mỗi thay đổi — id gắn với luồng nội dung hiện hành).
+  useEffect(() => {
+    if (tool !== "edit" || mode !== "view") return;
+    const b = bytesRef.current;
+    if (!b) return;
+    let dead = false;
+    listObjectsOffThread(b, current).then(
+      (objs) => !dead && setEditObjs({ page: current, version, objs }),
+      (e) => {
+        if (dead) return;
+        setEditObjs(null);
+        host.notify(`Không đọc được đối tượng trang ${current + 1}: ${editErrText(e)}.`, "error");
+      },
+    );
+    return () => {
+      dead = true;
+    };
+  }, [tool, mode, current, version, host]);
+  useEffect(() => setEditSel(null), [current, version]);
+
+  const applyEdit = useCallback(
+    (edit: PdfEdit, okMsg: string) => {
+      const target = editObjs;
+      if (!target) return;
+      let substituted = 0;
+      void mutate(async (b) => {
+        try {
+          const r = await applyEditsOffThread(b, target.page, [edit], target.objs.contentHash, await editFallbackFont());
+          substituted = r.substituted;
+          return r;
+        } catch (e) {
+          throw new Error(editErrText(e));
+        }
+      }).then((ok) => {
+        if (!ok) return;
+        setEditSel(null);
+        host.notify(
+          substituted
+            ? `${okMsg} Phông gốc không có đủ ký tự cho chữ mới nên đoạn này được viết lại bằng phông thay thế (Liberation Sans), cùng vị trí và cỡ chữ.`
+            : okMsg,
+          substituted ? "warning" : "success",
+        );
+      });
+    },
+    [editObjs, mutate, host],
+  );
 
   // Fit width / page
   const computeFit = useCallback(() => {
@@ -623,13 +678,32 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
         <Sep />
         <LTool icon="template" label="Tổ chức trang" active={mode === "organize"} onClick={() => setMode((m) => (m === "organize" ? "view" : "organize"))} />
         <LTool icon="search" label="Tìm" onClick={() => { setMode("view"); setFindOpen(true); }} />
-        <ToolButton icon="text" label="Sửa nội dung" disabled title="Sửa nội dung: chưa sửa trực tiếp chữ/ảnh trong PDF ở bản này (PDF-04). Ứng dụng không dùng lớp phủ để giả là đã sửa." />
+        <LTool icon="text" label="Sửa nội dung" active={mode === "view" && tool === "edit"} disabled={ro || !!orgOff("PDF-04")} onClick={() => { setMode("view"); pickTool("edit"); }} title={orgOff("PDF-04") ?? editBlocked ?? "Sửa chữ/ảnh có sẵn trong PDF (viết lại nội dung trang, không lớp phủ) — nên Lưu bản sao"} />
+        <input
+          ref={editImgInput}
+          type="file"
+          accept="image/png,image/jpeg"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            const id = editImgTarget.current;
+            e.target.value = "";
+            if (f && id !== null) void f.arrayBuffer().then((ab) => applyEdit({ kind: "replaceImage", id, bytes: new Uint8Array(ab) }, "Đã thay ảnh (giữ vị trí, vừa khung cũ)."));
+          }}
+        />
         <LTool icon="eye" label="OCR" active={mode === "ocr" && ocrInitial === "ocr"} disabled={!!orgOff("PDF-05")} onClick={() => { setOcrInitial("ocr"); setMode("ocr"); }} title={orgOff("PDF-05") ?? "Nhận dạng chữ trang scan (chạy trên máy), lưu DOCX/MD/TXT"} />
         <LTool icon="export" label="PDF sang Word" active={mode === "ocr" && ocrInitial === "convert"} disabled={!!orgOff("PDF-05")} onClick={() => { setOcrInitial("convert"); setMode("ocr"); }} title={orgOff("PDF-05") ?? "Chuyển lớp chữ có sẵn sang DOCX (bố cục gần đúng)"} />
       </Toolbar>
       {(info?.hasSignature || doc.warnings.includes("signature")) && <Banner kind="warning">Tài liệu có chữ ký số — mọi thay đổi làm chữ ký mất hiệu lực. Ứng dụng không xác minh chữ ký; hãy dùng “Lưu bản sao” để giữ tệp gốc.</Banner>}
       {editBlocked && encrypted && <Banner kind="info">{editBlocked}</Banner>}
       {!encrypted && !doc.readOnly && !perms.modify && <Banner kind="info">{editBlocked}</Banner>}
+      {mode === "view" && tool === "edit" && !ro && (
+        <Banner kind="info">
+          Sửa nội dung trang {current + 1}: bấm một đoạn chữ để sửa/xóa, bấm ảnh để thay, xóa, kéo di chuyển hoặc đổi kích thước. Thay đổi được ghi thật vào nội dung trang (không lớp phủ); nên dùng “Lưu bản sao” để giữ tệp gốc.
+          {editObjs && editObjs.page === current && editObjs.objs.formXObjects > 0 ? ` Trang có ${editObjs.objs.formXObjects} nhóm đối tượng (Form XObject) — chữ/ảnh bên trong nhóm chưa sửa được.` : ""}
+          {editObjs && editObjs.page === current && !editObjs.objs.runs.length && !editObjs.objs.images.length ? " Trang này không có chữ/ảnh sửa được." : ""}
+        </Banner>
+      )}
       {mode === "view" && tool === "redact" && (
         <Banner kind="warning">
           Che dữ liệu: kéo để chọn vùng cần che ({redCount} vùng đang chờ). Khi áp dụng, các trang có vùng che được chuyển thành ảnh đã tô đen — chữ gốc bị xóa khỏi tệp, không chỉ phủ màu.{" "}
@@ -880,6 +954,25 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
                   onRegion={(page, rect) => setRedBoxes((m) => new Map(m).set(page, [...(m.get(page) ?? []), rect]))}
                   onRemoveBox={(page, k) => setRedBoxes((m) => { const x = new Map(m); const arr = (x.get(page) ?? []).filter((_, j) => j !== k); if (arr.length) x.set(page, arr); else x.delete(page); return x; })}
                   onPoint={placeSign}
+                  edit={
+                    tool === "edit" && editObjs && editObjs.page === i && editObjs.version === version
+                      ? {
+                          objects: editObjs.objs,
+                          selected: editSel,
+                          readOnly: ro,
+                          busy,
+                          onSelect: setEditSel,
+                          onText: (id, text) => applyEdit({ kind: "text", id, text }, "Đã sửa chữ."),
+                          onDeleteText: (id) => applyEdit({ kind: "deleteText", id }, "Đã xóa đoạn chữ."),
+                          onDeleteImage: (id) => applyEdit({ kind: "deleteImage", id }, "Đã xóa ảnh."),
+                          onReplaceImage: (id) => {
+                            editImgTarget.current = id;
+                            editImgInput.current?.click();
+                          },
+                          onMoveImage: (id, box) => applyEdit({ kind: "moveImage", id, box }, "Đã di chuyển/đổi kích thước ảnh."),
+                        }
+                      : undefined
+                  }
                 />
               ))}
             </div>
@@ -889,6 +982,36 @@ export const PdfEditor = forwardRef<EditorHandle, EditorProps>(function PdfEdito
     </div>
   );
 });
+
+/** Lỗi sửa đối tượng PDF → câu tiếng Việt. */
+function editErrText(e: unknown): string {
+  const d = (e as { detail?: string }).detail;
+  switch (d) {
+    case "pdf.encrypted":
+      return "PDF được mã hóa — chưa hỗ trợ sửa";
+    case "pdf.pageChanged":
+      return "trang đã thay đổi kể từ lúc chọn, hãy chọn lại";
+    case "pdf.textRun":
+    case "pdf.image":
+      return "không còn tìm thấy đối tượng đã chọn, hãy chọn lại";
+    case "pdf.imageBox":
+      return "khung ảnh không hợp lệ";
+    case "pdf.load":
+      return "không đọc được cấu trúc PDF";
+    case "pdf.type3":
+      return "chữ dùng phông Type3 (glyph vẽ bằng lệnh) — chưa sửa được";
+    case "pdf.contentFilter":
+      return "luồng nội dung trang dùng bộ lọc nén không đọc được — không sửa để tránh mất nội dung";
+    case "pdf.contentTooLarge":
+      return "nội dung trang quá lớn (trên 64 MB sau giải nén)";
+    case "pdf.timeout":
+      return "xử lý trang quá lâu (trên 60 giây) — đã dừng";
+    case "pdf.worker":
+      return "tiến trình xử lý PDF gặp lỗi";
+  }
+  if (d?.startsWith("image.")) return "ảnh thay thế không đọc được hoặc quá lớn (chỉ PNG/JPEG)";
+  return String((e as Error)?.message ?? e);
+}
 
 /** Giá trị ban đầu cho ô biểu mẫu: danh sách chọn nhiều giữ mảng, các loại khác là chuỗi/boolean. */
 function initialFormValue(f: FormField): string | boolean | string[] {

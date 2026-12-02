@@ -4,13 +4,15 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { EXTENSIONS, formatFromName, fromSystemError, IMAGE_EXTENSIONS, isImageName, LEGACY_EXTENSIONS, replaceExt, TakiError, type DocFormat, type ExportFormat } from "@taki/core";
 import { IPC, type ExportRequest, type MenuCommand, type Result, type SaveRequest, type ShellEvent } from "../shared/api";
-import { AiKeyBaseUrlSchema, AiKeySchema, AiProviderCfgSchema, AiProviderIdSchema, AiRequestSchema, AiRunIdSchema, DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, RenderPdfSchema, KvNamespaceSchema, OpenModesSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema } from "../shared/schemas";
+import { AiKeyBaseUrlSchema, AiKeySchema, AiProviderCfgSchema, AiProviderIdSchema, AiRequestSchema, AiRunIdSchema, AiBatchBeginSchema, DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, RenderPdfSchema, KvNamespaceSchema, OpenModesSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema, LegacyPasswordSchema } from "../shared/schemas";
+import { AI_RESPONSE_MAX_BYTES } from "@taki/ai-provider";
 import { sniff } from "@taki/zip-gate";
 import { copyDisplayName, FileService, MAX_OPEN_BYTES } from "./file-service";
 import { integrationStatus, mcpLaunch, registerIntegration } from "./integrations";
 import { AiManager, applyAiConfigPatch, assertAiConfigAllowed } from "./ai";
 import { applyOrgPolicyAtStartup, assertKvWriteAllowed, assertMcpRegisterAllowed, settingsPolicyHooks } from "./org";
 import { getPolicy, loadPolicy, setPolicy } from "./policy";
+import { envProxyFor, makeSecureFetch } from "./netfetch";
 import { renderSectionedPdf } from "./wordpdf";
 import { conversionInfo, findLibreOffice, runBuiltin, runLibreOffice } from "./legacy";
 import { inspectLegacy, legacyKindFromName } from "@taki/legacy-import";
@@ -40,12 +42,28 @@ const recovery = new RecoveryStore(path.join(userData, "recovery"));
 const templatesDir = app.isPackaged ? path.join(process.resourcesPath, "templates") : path.join(app.getAppPath(), "taki/templates");
 const kv = new KvStore(path.join(userData, "kv"));
 /** TPL-01: mẫu cài từ kho trực tuyến nằm ở userData/templates (installed + cache). */
-const catalog = new CatalogService({ dir: path.join(userData, "templates"), kv, policy: () => getPolicy() });
+/**
+ * Proxy hệ thống (TPL-01/AG-04): Electron hỏi cấu hình của hệ điều hành/PAC (Chromium cũng đọc HTTPS_PROXY trên Linux).
+ * Trước khi app sẵn sàng hoặc khi lỗi → biến môi trường HTTPS_PROXY/HTTP_PROXY/NO_PROXY.
+ */
+async function systemProxy(u: string): Promise<string> {
+  const env = envProxyFor(new URL(u));
+  try {
+    if (!app.isReady()) return env;
+    const r = await electronSession.defaultSession.resolveProxy(u);
+    return r && r.trim().toUpperCase() !== "DIRECT" ? r : env;
+  } catch {
+    return env;
+  }
+}
+const catalog = new CatalogService({ dir: path.join(userData, "templates"), kv, policy: () => getPolicy(), resolveProxy: systemProxy });
 const templates = new TemplateStore(templatesDir, catalog);
 const history = new HistoryStore(path.join(userData, "history"));
 // COLLAB-01: khóa sửa trên thư mục dùng chung (docs/P2_DAC_TA.md §4).
 const locks = new LockManager({ deviceId: loadDeviceId(userData), userName: async () => (await settings.get()).displayName?.trim() ?? "", config: () => collabConfigFrom(getPolicy().policy) });
-const ai = new AiManager(path.join(userData, "ai-keys.bin"), safeStorage, async () => (await settings.get()).aiConfig, undefined, getPolicy);
+// AG-04: gọi nhà cung cấp AI qua proxy công ty (nếu có); không chặn địa chỉ nội bộ (Ollama/LLM nội bộ hợp lệ).
+const aiFetch = makeSecureFetch({ resolveProxy: systemProxy, maxResponseBytes: AI_RESPONSE_MAX_BYTES });
+const ai = new AiManager(path.join(userData, "ai-keys.bin"), safeStorage, async () => (await settings.get()).aiConfig, ((u: string, init: Parameters<typeof aiFetch>[1]) => aiFetch(u, { ...init, allowPrivate: true })) as never, getPolicy);
 
 // SYNC-01: đồng bộ hồ sơ, cấu hình, cài đặt qua thư mục đám mây/NAS (docs/P2_DAC_TA.md §3).
 const sync = new SyncService({
@@ -163,18 +181,18 @@ async function wrap<T>(fn: () => Promise<T>): Promise<Result<T>> {
 }
 
 /** Lý do mà bộ chuyển có sẵn không xử lý được nhưng LibreOffice (nếu có trên máy) thì có thể. */
-const LO_FALLBACK = new Set(["legacy.rtf", "legacy.biff5", "legacy.word95", "legacy.htmlDoc", "legacy.xlsEncrypted"]);
+const LO_FALLBACK = new Set(["legacy.rtf", "legacy.biff5", "legacy.word95", "legacy.htmlDoc"]);
 
 /** docId của bản sao đã chuyển → đường dẫn tệp gốc (để chuyển lại bằng LibreOffice). */
 const legacySources = new Map<string, string>();
 
 /** Định dạng cũ/ODF/có macro → bản sao OOXML chưa đặt tên; tệp gốc chỉ được đọc. */
-async function openLegacy(p: string) {
+async function openLegacy(p: string, password?: string) {
   const bytes = await files.readSource(p);
   const name = path.basename(p);
   let r;
   try {
-    r = await runBuiltin(bytes, name);
+    r = await runBuiltin(bytes, name, undefined, password);
   } catch (e) {
     // RTF, Excel 5.0/95: bộ chuyển có sẵn không đọc được → dùng LibreOffice nếu máy có (không bắt buộc).
     const detail = e instanceof TakiError ? e.detail : undefined;
@@ -187,8 +205,12 @@ async function openLegacy(p: string) {
     throw e;
   }
   const ref = files.registerUntitled(r.format, replaceExt(name, "." + r.format));
-  legacySources.set(ref.id, p);
-  return { ref, bytes: r.bytes, sniff: { format: r.format, status: "editable" as const, warnings: [] }, converted: conversionInfo(r, name, "builtin") };
+  const converted = conversionInfo(r, name, "builtin");
+  // Tệp có mật khẩu người dùng: LibreOffice chạy ngầm không nhận được mật khẩu → không đề nghị "chuyển lại bằng LibreOffice".
+  // (Chỉ "chống sửa" — mật khẩu mặc định VelvetSweatshop — thì LibreOffice tự mở được.)
+  if (r.decrypted && r.passwordUsed) converted.libreOffice = false;
+  else legacySources.set(ref.id, p);
+  return { ref, bytes: r.bytes, sniff: { format: r.format, status: "editable" as const, warnings: [] }, converted };
 }
 
 /** Ảnh (một hoặc nhiều) → một PDF mới chưa đặt tên; tệp ảnh gốc chỉ được đọc (PDF-05). */
@@ -232,11 +254,12 @@ async function classifyImage(p: string, name: string) {
     const head = await readImageHead(p, st.size);
     const kind = sniffImage(head);
     if (!kind) return unsupported(st.size, "sniff.imageCorrupt");
-    if (kind === "tiff") return unsupported(st.size, "sniff.imageTiff");
     try {
       assertImageSize(imageInfo(head));
     } catch (e) {
-      return unsupported(st.size, (e as TakiError).detail === "image.tooLarge" ? "sniff.imageTooLarge" : "sniff.imageCorrupt");
+      const d = (e as TakiError).detail;
+      // TIFF: IFD sau nằm ngoài phần đầu đã đọc → chỉ kiểm đầy đủ khi chuyển đổi (trong worker).
+      if (d !== "image.tiffRange" || head.length >= st.size) return unsupported(st.size, d === "image.tooLarge" ? "sniff.imageTooLarge" : kind === "tiff" && /^image\.tiff(Compression|Bits)?$/.test(d ?? "") && (e as TakiError).code === "FORMAT_UNSUPPORTED" ? "sniff.imageTiff" : "sniff.imageCorrupt");
     }
     return { path: p, name, size: st.size, sniff: { format: "pdf" as const, status: "needsConversion" as const, reasonKey: "sniff.image", warnings: [] } };
   } catch {
@@ -396,6 +419,7 @@ function registerIpc() {
   handle(IPC.aiStatus, () => ai.status());
   handle(IPC.aiRun, (id: unknown, req: unknown) => wrap(() => ai.run(AiRunIdSchema.parse(id), AiRequestSchema.parse(req))));
   handle(IPC.aiCancel, (id: unknown) => ai.cancel(AiRunIdSchema.parse(id)));
+  handle(IPC.aiBatchBegin, (b: unknown) => wrap(() => ai.beginBatch(AiBatchBeginSchema.parse(b))));
   handle(IPC.aiModels, (cfg: unknown) => wrap(() => ai.listModels(AiProviderCfgSchema.parse(cfg))));
   handle(IPC.aiTest, (cfg: unknown) => wrap(() => ai.test(AiProviderCfgSchema.parse(cfg))));
   handle(IPC.aiSetKey, (p: unknown, key: unknown, baseUrl: unknown) =>
@@ -422,8 +446,8 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(win!, {
       properties: ["openFile", "multiSelections"],
       filters: [
-        { name: "Tài liệu được hỗ trợ", extensions: ["docx", "xlsx", "pptx", "pdf", "html", "htm", "md", "markdown", "csv", "tsv", ...LEGACY_EXTENSIONS.map((e) => e.slice(1)), ...IMAGE_EXTENSIONS.filter((e) => !/tiff?$/.test(e)).map((e) => e.slice(1))] },
-        { name: "Ảnh (mở thành PDF để OCR)", extensions: IMAGE_EXTENSIONS.filter((e) => !/tiff?$/.test(e)).map((e) => e.slice(1)) },
+        { name: "Tài liệu được hỗ trợ", extensions: ["docx", "xlsx", "pptx", "pdf", "html", "htm", "md", "markdown", "csv", "tsv", ...LEGACY_EXTENSIONS.map((e) => e.slice(1)), ...IMAGE_EXTENSIONS.map((e) => e.slice(1))] },
+        { name: "Ảnh (mở thành PDF để OCR)", extensions: IMAGE_EXTENSIONS.map((e) => e.slice(1)) },
         { name: "Tất cả tệp", extensions: ["*"] },
       ],
     });
@@ -460,6 +484,8 @@ function registerIpc() {
             // Kiểm nội dung thật: mật khẩu, BIFF5, RTF, hỏng → báo ngay trong hộp phân loại.
             const ins = await inspectLegacy(bytes, name);
             const loCanDo = !!ins.problem && LO_FALLBACK.has(ins.problem) && !!findLibreOffice();
+            // DOC/XLS/PPT có mật khẩu RC4: mở được (hỏi mật khẩu khi mở) — hiện "Sẵn sàng · có mật khẩu".
+            if (ins.encrypted && ins.rc4) return { path: p, name, size: st.size, sniff: { ...sn, warnings: [...sn.warnings, "encrypted"] } };
             if (ins.problem && !loCanDo) return { path: p, name, size: st.size, sniff: { format: null, status: "unsupported" as const, reasonKey: ins.problem, warnings: [] } };
           }
           return { path: p, name, size: st.size, sniff: sn };
@@ -509,6 +535,17 @@ function registerIpc() {
       }),
     );
   });
+
+  // Mở tệp DOC/XLS/PPT có mật khẩu: mật khẩu chỉ dùng cho lần chuyển này, không lưu, không ghi nhật ký.
+  handle(IPC.legacyOpenWithPassword, (rawPath: unknown, rawPassword: unknown) =>
+    wrap(async () => {
+      const p = PathsSchema.parse([rawPath])[0];
+      const password = LegacyPasswordSchema.parse(rawPassword);
+      await grants.assert(p);
+      if (!legacyKindFromName(p)) throw new TakiError("FORMAT_UNSUPPORTED", "legacy.unknown");
+      return openLegacy(p, password);
+    }),
+  );
 
   handle(IPC.legacyReconvert, (docId: unknown) =>
     wrap(async () => {

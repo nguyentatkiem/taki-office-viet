@@ -271,7 +271,12 @@ describe("Bảng — lưu không mất dữ liệu", () => {
     const nt = shapes[1].table!;
     expect(nt.rows.length).toBe(3);
     expect(text(nt, 0, 0)).toBe("Sản phẩm");
-    expect(nt.rows[0].cells[0].fill).toBe("4472C4");
+    // Kiểu mặc định ghi bằng tableStyleId (Kiểu vừa 2 – Nhấn 1): tiêu đề màu nhấn, chữ trắng đậm.
+    expect(nt.styleInfo?.styleId).toBe("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}");
+    expect(nt.rows[0].cells[0].styleFill).toBe("4472C4");
+    expect(nt.rows[0].cells[0]).toMatchObject({ styleColor: "FFFFFF", styleBold: true });
+    expect(nt.rows[1].cells[0].styleFill).toBe("CFD5EA");
+    expect(nt.rows[2].cells[0].styleFill).toBe("E9EBF5");
     if (SOFFICE) expect(libreText(out)).toContain("Hàng mới về");
   }, 180000);
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { barBackground, iconSvg } from "./cfIcons";
 import { colName, DEFAULT_COL_PX, formatValue, key, normRange, type CellModel, type CfStyle, type ChartModel, type Range, type SheetModel } from "@taki/xlsx-gateway";
 import { Icon } from "@taki/ui";
 import { bsearch, parseMerges, type Editing, type FilterState, type Layout, type Selection } from "./state";
@@ -282,9 +283,20 @@ export function Grid(p: GridProps) {
             if (!cell.style?.fill && !cfs?.fill) style.background = "transparent";
           }
         }
+        const bar = cfs?.bar;
+        const icon = cfs?.icon ? iconSvg(cfs.icon.set, cfs.icon.index, Math.round(14 * L.zoom)) : "";
         out.push(
-          <div key={`${qi}:${k}`} className={`xs-cell${cell.t === "e" ? " is-error" : ""}${m ? " is-merged" : ""}`} style={{ left, top, width: w, height: hh, ...style }}>
-            <span className="xs-cell-text">{cell.v === null ? "" : text}</span>
+          <div key={`${qi}:${k}`} className={`xs-cell${cell.t === "e" ? " is-error" : ""}${m ? " is-merged" : ""}${bar || icon ? " has-cfvis" : ""}${icon ? " has-cficon" : ""}`} style={{ left, top, width: w, height: hh, ...style }}>
+            {bar && (
+              <span
+                className="xs-databar"
+                aria-hidden="true"
+                style={{ left: `${bar.start * 100}%`, width: `${bar.width * 100}%`, background: barBackground(bar), ...(bar.border ? { boxShadow: `inset 0 0 0 1px ${bar.border}` } : {}) }}
+              />
+            )}
+            {bar && bar.axis !== undefined && <span className="xs-databar-axis" aria-hidden="true" style={{ left: `${bar.axis * 100}%`, borderColor: bar.axisColor }} />}
+            {icon && <span className="xs-cficon" aria-hidden="true" dangerouslySetInnerHTML={{ __html: icon }} />}
+            <span className="xs-cell-text">{cell.v === null || cfs?.hideValue ? "" : text}</span>
             {cell.stale && <span className="xs-stale" />}
           </div>,
         );

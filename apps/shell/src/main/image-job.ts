@@ -13,7 +13,7 @@ export type ImageJobRequest =
   | { op: "finish" };
 
 export type ImageJobReply =
-  | { ok: true; kind: "added"; width: number; height: number }
+  | { ok: true; kind: "added"; width: number; height: number; pages?: number }
   | { ok: true; kind: "needsDecode"; bytes: Uint8Array; mime: string; info: ImageInfo }
   | { ok: true; kind: "done"; bytes: Uint8Array }
   | { ok: true; kind: "begun" }
@@ -41,6 +41,11 @@ export class ImageJob {
           const bytes = new Uint8Array(await fsp.readFile(req.path));
           const info = imageInfo(bytes);
           assertImageSize(info);
+          // TIFF (một hoặc nhiều trang): bộ đọc riêng có giới hạn, giải mã ngay trong worker này.
+          if (info.kind === "tiff") {
+            const sizes = await batch.addTiff(bytes);
+            return { ok: true, kind: "added", ...sizes[0], pages: sizes.length };
+          }
           batch.reserve(info.width, info.height);
           if (requiresDecode(info)) return { ok: true, kind: "needsDecode", bytes, mime: MIME[info.kind] ?? "image/png", info };
           const size = await batch.add({ bytes });

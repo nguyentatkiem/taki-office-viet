@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ForwardedRef } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type ForwardedRef } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
@@ -11,7 +11,7 @@ import Table from "@tiptap/extension-table";
 import TableRow from "@tiptap/extension-table-row";
 import TableCell from "@tiptap/extension-table-cell";
 import TableHeader from "@tiptap/extension-table-header";
-import { AiPanel, Banner, orgOff, Button, Field, FindBar, Modal, escapeHtml, isComposing, type AiStatus, type EditorHandle, type EditorHost, type EditorProps, type ExportPayload } from "@taki/ui";
+import { AiBatchPanel, AiPanel, Banner, orgOff, Button, Field, FindBar, Modal, escapeHtml, isComposing, type AiStatus, type EditorHandle, type EditorHost, type EditorProps, type ExportPayload } from "@taki/ui";
 import {
   DEFAULT_MARGINS,
   emptyHeaderFooter,
@@ -81,6 +81,14 @@ function pageDims(s: FullSetup) {
   return { w: Math.round(w), h: Math.round(h), mt: m.top / TWIP_PX, mr: m.right / TWIP_PX, mb: m.bottom / TWIP_PX, ml: m.left / TWIP_PX };
 }
 
+/**
+ * Biến CSS cho ảnh neo của đầu/chân trang (định vị theo trang, xem hfrender): gốc trang so với khung đầu/chân trang
+ * (`slotTop` = vị trí khung tính từ mép trên trang), khổ và lề trang. Khoảng đầu/chân trang = phần đệm 26px của khung.
+ */
+function anchorVars(d: ReturnType<typeof pageDims>, slotTop: number): CSSProperties {
+  return { "--tk-ox": `${-d.ml}px`, "--tk-oy": `${-slotTop}px`, "--tk-pw": `${d.w}px`, "--tk-ph": `${d.h}px`, "--tk-ml": `${d.ml}px`, "--tk-mr": `${d.mr}px`, "--tk-mt": `${d.mt}px`, "--tk-mb": `${d.mb}px`, "--tk-hd": "26px", "--tk-fd": "26px" } as CSSProperties;
+}
+
 /** CSS kiểu chữ tài liệu — dùng chung cho trang soạn, xuất HTML và PDF. */
 const DOC_TYPO = `
 .dx-doc{font-family:"${DEFAULT_FONT}","Noto Serif","DejaVu Serif",serif;font-size:${DEFAULT_SIZE_PT}pt;line-height:1.44;color:#000}
@@ -113,6 +121,8 @@ const DOC_TYPO = `
 .dx-doc .dx-toc-row.lvl-3{padding-left:36pt}
 .dx-doc .dx-toc-update{display:none}
 .dx-doc .dx-noteref{vertical-align:super;font-size:72%;color:#1f4e9c;cursor:default}
+.dx-doc .dx-field{background:rgba(31,78,156,.10);border-radius:2px;padding:0 1px;cursor:default}
+@media print{.dx-doc .dx-field{background:none;padding:0}}
 .dx-doc .dx-locked{margin:0 0 6pt;padding:4pt 6pt;border:1px dashed #b8b8b0;border-radius:3px;background:#fafaf7;color:#444}
 .dx-page .dx-locked::before{content:"Hộp văn bản · chỉ đọc";display:block;font:10px var(--font-ui,sans-serif);color:#888;margin-bottom:2px}
 `;
@@ -223,7 +233,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
   const [comments, setComments] = useState<CommentInfo[]>(initialComments);
   const commentsRef = useRef(comments);
   commentsRef.current = comments;
-  const [side, setSide] = useState<null | "review" | "ai">(initialComments.length || /<(ins|del) data-author/.test(initialHtml) ? "review" : null);
+  const [side, setSide] = useState<null | "review" | "ai" | "ai-batch">(initialComments.length || /<(ins|del) data-author/.test(initialHtml) ? "review" : null);
   const [reviewTab, setReviewTab] = useState<"comments" | "changes">(initialComments.length ? "comments" : "changes");
   const [changes, setChanges] = useState<ChangeItem[]>([]);
   const [anchored, setAnchored] = useState<Set<string>>(new Set());
@@ -589,6 +599,85 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
     };
   }, [editor]);
 
+  /* ------------ AI hàng loạt (AG-07): mỗi đoạn trong vùng chọn (hoặc cả tài liệu) là một mục ------------ */
+  const [batch, setBatch] = useState<null | { scope: string; items: { id: string; label: string; text: string; from: number; to: number }[] }>(null);
+  // Vị trí hiện tại của từng đoạn trong lượt: ánh xạ qua MỌI giao dịch trong lúc chờ AI (sửa đoạn phía trên
+  // không làm hỏng các đoạn phía dưới); đoạn bị chạm vào thì đánh dấu cũ.
+  const batchPos = useRef(new Map<string, { from: number; to: number; dirty: boolean }>());
+  useEffect(() => {
+    if (!editor) return;
+    const onTr = ({ transaction }: { transaction: import("@tiptap/pm/state").Transaction }) => {
+      if (!transaction.docChanged || !batchPos.current.size) return;
+      for (const [id, r] of batchPos.current) {
+        const { touched, from, to } = rangeTouched(transaction, r.from, r.to);
+        batchPos.current.set(id, { from, to, dirty: r.dirty || touched || to < from });
+      }
+    };
+    editor.on("transaction", onTr);
+    return () => {
+      editor.off("transaction", onTr);
+    };
+  }, [editor]);
+  const openAiBatch = () => {
+    if (!editor || !host.ai) return;
+    const { from, to } = editor.state.selection;
+    const whole = from === to;
+    const items: { id: string; label: string; text: string; from: number; to: number }[] = [];
+    let k = 0;
+    let tracked = 0;
+    editor.state.doc.descendants((n, pos) => {
+      if (!n.isTextblock) return true;
+      k++;
+      const a = pos + 1;
+      const b = pos + n.nodeSize - 1;
+      if (!whole && (b < from || a > to)) return false;
+      // Đoạn có chữ đang "xóa theo dõi" (track changes): không gửi (chữ đã xóa không được rời máy) và không sửa
+      // (diff trên đoạn lẫn dấu xóa làm hỏng bản ghi thay đổi) — người dùng Chấp nhận/Từ chối trước.
+      let hasDel = false;
+      n.descendants((c) => {
+        if (c.marks.some((m) => m.type.name === "deletion")) hasDel = true;
+        return !hasDel;
+      });
+      if (hasDel) {
+        tracked++;
+        return false;
+      }
+      const text = editor.state.doc.textBetween(a, b, "\n\n", " ");
+      if (text.trim()) items.push({ id: `p${a}`, label: `Đoạn ${k}`, text, from: a, to: b });
+      return false;
+    });
+    if (tracked) host.notify(`${tracked} đoạn có thay đổi đang theo dõi (chữ đã xóa) không được gửi — hãy Chấp nhận hoặc Từ chối thay đổi trước.`, "info");
+    if (!items.length) {
+      if (!tracked) host.notify("Không có đoạn chữ nào để gửi.", "info");
+      return;
+    }
+    batchPos.current = new Map(items.map((it) => [it.id, { from: it.from, to: it.to, dirty: false }]));
+    setBatch({ scope: whole ? `Toàn bộ tài liệu · ${items.length} đoạn` : `Vùng chọn · ${items.length} đoạn`, items });
+    setSide("ai-batch");
+  };
+  const applyAiBatch = (accepted: { id: string; text: string }[]) => {
+    if (!editor || !batch) return { skipped: accepted.length };
+    const byId = new Map(batch.items.map((it) => [it.id, it]));
+    // Áp từ cuối lên đầu trong MỘT transaction → một bước hoàn tác; đoạn đã đổi trong lúc chờ bị bỏ qua.
+    // Dùng vị trí đã ánh xạ qua các sửa đổi trong lúc chờ (không phải vị trí lúc mở bảng).
+    const list = accepted
+      .map((a) => ({ a, it: byId.get(a.id), at: batchPos.current.get(a.id) }))
+      .filter((x) => x.it && x.at)
+      .sort((x, y) => y.at!.from - x.at!.from);
+    let tr = editor.state.tr;
+    let skipped = accepted.length - list.length;
+    for (const { a, it, at } of list) {
+      if (at!.dirty || at!.to > tr.doc.content.size || tr.doc.textBetween(at!.from, at!.to, "\n\n", " ") !== it!.text) {
+        skipped++;
+        continue;
+      }
+      tr = applyTextDiff(tr, at!.from, at!.to, a.text);
+    }
+    if (tr.docChanged) editor.view.dispatch(tr);
+    if (!skipped) host.notify(`Đã áp dụng ${list.length} đoạn. Nhấn Hoàn tác (Ctrl+Z) để khôi phục cả lượt.`, "success");
+    return { skipped };
+  };
+
   const openAi = () => {
     if (!editor || !host.ai) return;
     let { from, to } = editor.state.selection;
@@ -815,9 +904,9 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
             css: DOC_TYPO,
             final: editor ? !!trackKey.getState(editor.state)?.final : false,
           });
-          // Đầu/chân trang có ảnh/bảng/hình (chỉ đọc): bản PDF/in chỉ có phần chữ của chúng.
-          if (m.sections.some((x) => x.parts.some((p) => !p.editable && (p.reason === "image" || p.reason === "table" || p.reason === "shape"))))
-            host.notify("Đầu/chân trang có ảnh, bảng hoặc hình: bản PDF/in chỉ in phần chữ của chúng (tệp DOCX vẫn giữ nguyên).", "warning");
+          // Ảnh/bảng trong đầu/chân trang được in đầy đủ; chỉ cảnh báo khi phần đó không dựng được (ảnh EMF/WMF, quá lớn…).
+          if (m.sections.some((x) => x.parts.some((p) => !p.editable && (p.reason === "image" || p.reason === "table" || p.reason === "shape") && (!p.printHtml || p.printIncomplete))))
+            host.notify("Một số đầu/chân trang có hình không hiển thị được (ví dụ ảnh EMF/WMF): bản PDF/in chỉ in phần chữ của chúng (tệp DOCX vẫn giữ nguyên).", "warning");
           // Nội dung đã nằm trong từng section — không gửi thêm bản HTML cả tài liệu (đỡ gấp đôi dữ liệu).
           return { pdfOptions: { pageSize: s.pageSize, landscape: s.landscape, sections, evenAndOdd: m.evenAndOdd } };
         }
@@ -1162,6 +1251,14 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
                 title={orgOff("AG-05") ?? (!host.ai || aiStatus?.enabled === false ? aiStatus?.reason || "Bật Trợ lý AI trong Cài đặt" : "Đề xuất viết lại cho đoạn đang chọn — bạn duyệt trước khi áp dụng")}
                 className={side === "ai" ? "is-active" : ""}
                 onClick={openAi}
+              />
+              <BigBtn
+                icon="ai"
+                label="AI hàng loạt"
+                disabled={disabled || !host.ai || aiStatus?.enabled === false || !!orgOff("AG-07")}
+                title={orgOff("AG-07") ?? (!host.ai || aiStatus?.enabled === false ? aiStatus?.reason || "Bật Trợ lý AI trong Cài đặt" : "Chạy một lệnh AI cho từng đoạn trong vùng chọn (hoặc cả tài liệu) — duyệt từng đoạn trước khi áp dụng")}
+                className={side === "ai-batch" ? "is-active" : ""}
+                onClick={openAiBatch}
               />
             </Group>
           </>
@@ -1545,7 +1642,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
                   }
                 }}
               >
-                <div className="dx-hf-slot is-header" style={{ top: 0, left: dims.ml, right: dims.mr, height: dims.mt }}>
+                <div className="dx-hf-slot is-header" style={{ top: 0, left: dims.ml, right: dims.mr, height: dims.mt, ...anchorVars(dims, 0) }}>
                   <HfBand part={partForPage(hf, "header", 1)} kind="header" page={1} total={pages.count} onOpen={() => setModal("header")} />
                 </div>
                 <EditorContent editor={editor} />
@@ -1557,7 +1654,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
                     <div className="dx-hf-mini is-header" style={{ left: dims.ml, right: dims.mr }} dangerouslySetInnerHTML={{ __html: partHtml(partForPage(hf, "header", i + 2), { fields: "values", page: i + 2, total: pages.count }) }} />
                   </div>
                 ))}
-                <div className="dx-hf-slot is-footer" style={{ bottom: 0, left: dims.ml, right: dims.mr, height: dims.mb }}>
+                <div className="dx-hf-slot is-footer" style={{ bottom: 0, left: dims.ml, right: dims.mr, height: dims.mb, ...anchorVars(dims, dims.h - dims.mb) }}>
                   <HfBand part={partForPage(hf, "footer", pages.count)} kind="footer" page={pages.count} total={pages.count} onOpen={() => setModal("footer")} />
                 </div>
               </div>
@@ -1581,6 +1678,22 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
             onResolveChange={(c, a) => resolveChanges(editor, [c], a)}
             onClose={() => setSide(null)}
           />
+        )}
+        {side === "ai-batch" && batch && host.ai && (
+          <aside className="dx-aiside" aria-label="AI hàng loạt">
+            <AiBatchPanel
+              ai={host.ai}
+              kind="prose"
+              scopeLabel={batch.scope}
+              items={batch.items}
+              onApply={applyAiBatch}
+              onClose={() => {
+                setBatch(null);
+                batchPos.current.clear();
+                setSide(null);
+              }}
+            />
+          </aside>
         )}
         {side === "ai" && aiTarget && host.ai && (
           <aside className="dx-aiside" aria-label="Trợ lý AI">

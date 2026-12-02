@@ -1,12 +1,12 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { html as htmlLang } from "@codemirror/lang-html";
-import { AiPanel, orgOff, Banner, Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
+import { AiBatchPanel, AiPanel, orgOff, Banner, Icon, ToolButton, Toolbar, ToolGroup, Sep, type EditorHandle, type EditorProps } from "@taki/ui";
 import { bodyOf, findExternalRefs, HEAD_OPEN, previewDocument, sanitizeHtml } from "@taki/markup";
 import { exportDocx } from "@taki/docx-engine";
 import { SourcePane, type SourcePaneHandle } from "./source-pane";
 import { decodeSource, encodeSource, textSaveWarnings } from "./text-codec";
 import { formatHtml } from "./format";
-import { applyRange, captureRange, rangeIsStale, type AiRange } from "./ai-range";
+import { applyBlocks, applyRange, captureBlocks, captureRange, rangeIsStale, type AiBlock, type AiRange } from "./ai-range";
 import { ResourcesPanel } from "./ResourcesPanel";
 
 export type ViewMode = "source" | "split" | "preview";
@@ -61,6 +61,7 @@ export const HtmlEditor = forwardRef<EditorHandle, EditorProps>(function HtmlEdi
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const [aiRange, setAiRange] = useState<AiRange | null>(null);
+  const [aiBatch, setAiBatch] = useState<{ blocks: AiBlock[]; scope: string } | null>(null);
   const [resOpen, setResOpen] = useState(false);
   const [resHtml, setResHtml] = useState(initial.text);
 
@@ -155,7 +156,25 @@ export const HtmlEditor = forwardRef<EditorHandle, EditorProps>(function HtmlEdi
               const r = view && captureRange(view);
               if (!r) return host.notify("Hãy chọn đoạn mã hoặc đặt con trỏ trong một khối có nội dung.", "info");
               if (mode === "preview") setMode("split");
+              setAiBatch(null);
               setAiRange(r);
+            }}
+          />
+          <LabeledTool
+            icon="spark"
+            label="AI hàng loạt"
+            active={!!aiBatch}
+            disabled={doc.readOnly || !host.ai || !!orgOff("AG-07")}
+            title={orgOff("AG-07") ?? (!host.ai ? "Trợ lý AI chưa được bật (Cài đặt → Trợ lý AI)" : "Chạy một lệnh AI cho từng khối (ngăn bằng dòng trống) trong vùng chọn hoặc cả tệp — duyệt từng khối")}
+            onClick={() => {
+              if (aiBatch) return setAiBatch(null);
+              const view = pane.current?.view;
+              if (!view) return;
+              const { blocks, whole } = captureBlocks(view, { skipHtmlRaw: true });
+              if (!blocks.length) return host.notify("Không có khối nào để gửi.", "info");
+              if (mode === "preview") setMode("split");
+              setAiRange(null);
+              setAiBatch({ blocks, scope: `${whole ? "Toàn bộ tệp" : "Vùng chọn"} · ${blocks.length} khối` });
             }}
           />
         </ToolGroup>
@@ -210,6 +229,20 @@ export const HtmlEditor = forwardRef<EditorHandle, EditorProps>(function HtmlEdi
             onClose={() => setResOpen(false)}
             notify={host.notify}
             onSave={(bundled) => host.saveOutput("html", new TextEncoder().encode(bundled), `${doc.displayName.replace(/\.[^.]+$/, "")}-dong-goi.html`)}
+          />
+        )}
+        {aiBatch && host.ai && (
+          <AiBatchPanel
+            ai={host.ai}
+            kind="html"
+            mode="lines"
+            scopeLabel={aiBatch.scope}
+            items={aiBatch.blocks}
+            onApply={(acc) => {
+              const view = pane.current?.view;
+              return view ? applyBlocks(view, aiBatch.blocks, acc) : { skipped: acc.length };
+            }}
+            onClose={() => setAiBatch(null)}
           />
         )}
         {aiRange && host.ai && (

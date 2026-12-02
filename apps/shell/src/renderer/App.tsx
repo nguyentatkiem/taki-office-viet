@@ -1,3 +1,4 @@
+import { LegacyPasswordDialog, type PasswordRequest } from "./LegacyPasswordDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NATIVE_SAVE, replaceExt, type DocFormat, type ErrorPayload, type ExportFormat, type RecoverySnapshotMeta, type UserSettings } from "@taki/core";
 import { setLocale, t } from "@taki/i18n";
@@ -46,6 +47,11 @@ const AI_DETAIL: Record<string, string> = {
   orgProfilesLocked: "Hồ sơ doanh nghiệp do tổ chức quản lý — không sửa được",
   orgMcpBlocked: "Tổ chức của bạn không cho phép đăng ký MCP",
   orgFeatureDisabled: "Tổ chức của bạn đã tắt chức năng này",
+  aiBatchOrgDisabled: "Tổ chức của bạn đã tắt chạy AI hàng loạt",
+  aiBatchTooLarge: "Lượt hàng loạt vượt giới hạn (tối đa 300 mục, 300.000 ký tự)",
+  aiBatchNoToken: "Lượt hàng loạt chưa được mở hoặc đã hết hạn — bấm Bắt đầu lại",
+  aiBatchHostChanged: "Máy chủ AI đã đổi sau khi bạn đồng ý — hãy xem lại và đồng ý lại",
+  aiLocalRateLimited: "Quá nhiều yêu cầu AI trong một phút — đang chờ rồi thử lại",
   aiRedirect: "Máy chủ AI trả về chuyển hướng — ứng dụng không theo chuyển hướng để tránh gửi nội dung/khóa sang máy khác; hãy nhập đúng địa chỉ cuối",
 };
 
@@ -75,6 +81,22 @@ export function App() {
   const [historyFor, setHistoryFor] = useState<{ tabId: string; name: string; items: { id: string; time: number; size: number }[] } | null>(null);
   const [toolTabs, setToolTabs] = useState<{ id: string; toolId: string; title: string; icon: string; status: string; args?: Record<string, string> }[]>([]);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const [pwReq, setPwReq] = useState<PasswordRequest | null>(null);
+  /** Hỏi mật khẩu tệp Office 97–2003 (CORE-13); null = người dùng hủy. */
+  const askPassword = useCallback(
+    (name: string, wrong: boolean) =>
+      new Promise<string | null>((resolve) =>
+        setPwReq({
+          name,
+          wrong,
+          resolve: (v) => {
+            setPwReq(null);
+            resolve(v);
+          },
+        }),
+      ),
+    [],
+  );
   const [recoveryList, setRecoveryList] = useState<RecoverySnapshotMeta[]>([]);
   const [conflict, setConflict] = useState<{ tabId: string; mode: SaveMode } | null>(null);
   const [quitting, setQuitting] = useState(false);
@@ -160,9 +182,25 @@ export function App() {
       const chosen = await chooseOpenModes(paths, checks, confirm);
       if (!chosen.paths.length) return;
       const res = await taki.openPaths(chosen.paths, chosen.modes);
-      handleOpenResults(res, chosen.paths.map((p) => p.split(/[\\/]/).pop() ?? p));
+      const names = chosen.paths.map((p) => p.split(/[\\/]/).pop() ?? p);
+      // Tệp DOC/XLS/PPT có mật khẩu: hỏi mật khẩu rồi mở lại; hủy = bỏ qua tệp đó, không báo lỗi.
+      for (let i = 0; i < res.length; i++) {
+        let r = res[i];
+        let wrong = false;
+        while (!r.ok && r.error.code === "PASSWORD_REQUIRED" && (r.error.detail === "legacy.passwordNeeded" || r.error.detail === "legacy.passwordWrong" || r.error.detail === "legacy.xlsEncrypted")) {
+          const pw = await askPassword(names[i], wrong || r.error.detail === "legacy.passwordWrong");
+          if (pw === null) {
+            r = { ok: true, value: null };
+            break;
+          }
+          r = await taki.legacy.openWithPassword(chosen.paths[i], pw);
+          wrong = true;
+        }
+        res[i] = r;
+      }
+      handleOpenResults(res, names);
     },
-    [handleOpenResults, confirm],
+    [handleOpenResults, confirm, askPassword],
   );
 
   /** Nhiều tệp: phân loại trước rồi cho chọn mở (UI-02); một tệp: mở thẳng. */
@@ -667,11 +705,17 @@ export function App() {
         signal?.addEventListener("abort", onAbort, { once: true });
         try {
           const r = await taki.ai.run(id, req);
-          if (!r.ok) throw new Error(r.error.code === "CANCELED" ? "Đã dừng" : aiErrorText(r.error));
+          // Giữ mã lỗi để luồng hàng loạt (AG-07) biết lỗi nào thử lại được (giới hạn tốc độ, hết giờ…).
+          if (!r.ok) throw Object.assign(new Error(r.error.code === "CANCELED" ? "Đã dừng" : aiErrorText(r.error)), { code: r.error.code, detail: r.error.detail, retryable: r.error.retryable, retryAfterMs: r.error.retryAfterMs });
           return r.value;
         } finally {
           signal?.removeEventListener("abort", onAbort);
         }
+      },
+      beginBatch: async (b) => {
+        const r = await taki.ai.batchBegin(b);
+        if (!r.ok) throw Object.assign(new Error(aiErrorText(r.error)), { code: r.error.code, detail: r.error.detail });
+        return r.value;
       },
     }),
     [],
@@ -983,6 +1027,7 @@ export function App() {
         />
       )}
       {confirmReq && <ConfirmDialog req={confirmReq} />}
+      {pwReq && <LegacyPasswordDialog req={pwReq} />}
       <Toasts />
     </div>
   );

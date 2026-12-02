@@ -5,4 +5,6 @@ export * from "./util";
 export * from "./tool";
 export * from "./ai";
 export * from "./AiPanel";
+export * from "./AiBatchPanel";
+export * from "./aiBatch";
 export * from "./org";

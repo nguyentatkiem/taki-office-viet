@@ -14,7 +14,7 @@ process.env.TAKI_E2E_GRANT_ALL ??= "1";
 const require = createRequire(import.meta.url);
 const { _electron: electron } = require("playwright");
 const JSZip = require("jszip");
-const { AlignmentType, Document, Footer, Header, ImageRun, Packer, PageNumber, PageOrientation, Paragraph, TextRun } = require("docx");
+const { AlignmentType, Document, Footer, FootnoteReferenceRun, Header, HorizontalPositionRelativeFrom, ImageRun, Packer, VerticalPositionRelativeFrom, PageNumber, PageOrientation, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } = require("docx");
 const zlib = require("node:zlib");
 const { randomBytes } = require("node:crypto");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -401,6 +401,180 @@ try {
         await page.waitForTimeout(800);
         check("In tài liệu dài: đủ số trang như bản PDF", pdfPageSizes(pf).length === sizes.length, `${pdfPageSizes(pf).length} vs ${sizes.length}`);
       }
+    }
+  }
+
+  // ---- 10) Chú thích ở chân trang chứa tham chiếu; đầu trang có logo + bảng 2 cột; trường/công thức giữ khi sửa ----
+  {
+    const logo = noisePng(60, 40);
+    const fnFile = path.join(work, "Chú thích và logo.docx");
+    const filler = (i) => new Paragraph({ children: [run(`Đoạn ${i}. Nội dung hư cấu của báo cáo, mô tả doanh thu, chi phí và kế hoạch của Công ty TNHH Ví Dụ trong quý.`)] });
+    const gen = await Packer.toBuffer(
+      new Document({
+        footnotes: { 1: { children: [new Paragraph("Chú thích một: số liệu tạm tính.")] }, 2: { children: [new Paragraph("Chú thích hai: chưa gồm thuế.")] } },
+        sections: [
+          {
+            headers: {
+              default: new Header({
+                children: [
+                  new Table({
+                    width: { size: 9000, type: WidthType.DXA },
+                    columnWidths: [2000, 7000],
+                    rows: [new TableRow({ children: [new TableCell({ children: [new Paragraph({ children: [new ImageRun({ type: "png", data: logo, transformation: { width: 60, height: 40 } })] })] }), new TableCell({ children: [new Paragraph({ alignment: AlignmentType.RIGHT, children: [run("CÔNG TY LOGO BẢNG", { size: 20 })] })] })] })],
+                  }),
+                ],
+              }),
+            },
+            children: [
+              new Paragraph({ children: [run("Ngày ký: "), run("MARKER_FIELD"), run(" xong.")] }),
+              new Paragraph({ children: [run("Tham chiếu một ở đầu."), new FootnoteReferenceRun(1)] }),
+              ...Array.from({ length: 75 }, (_, i) => filler(i + 1)),
+              new Paragraph({ children: [run("Tham chiếu hai ở cuối."), new FootnoteReferenceRun(2)] }),
+            ],
+          },
+        ],
+      }),
+    );
+    // Chèn trường DATE (phức), MERGEFIELD (đơn) và công thức vào đoạn "Ngày ký".
+    const z = await JSZip.loadAsync(gen);
+    let dx = await z.file("word/document.xml").async("string");
+    const FIELD = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> DATE \\@ "dd/MM/yyyy" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>02/12/2026</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:fldSimple w:instr=" MERGEFIELD Ten "><w:r><w:t>«Ten»</w:t></w:r></w:fldSimple><m:oMath><m:r><m:t>x+y</m:t></m:r></m:oMath>';
+    dx = dx.replace(/<w:r>(?:(?!<w:r>)[\s\S])*?MARKER_FIELD<\/w:t><\/w:r>/, FIELD);
+    if (!/xmlns:m=/.test(dx)) dx = dx.replace("<w:document ", '<w:document xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" ');
+    z.file("word/document.xml", dx);
+    writeFileSync(fnFile, await z.generateAsync({ type: "nodebuffer" }));
+    await openPaths([fnFile]);
+    await view().locator(".ProseMirror", { hasText: "Tham chiếu hai ở cuối." }).waitFor({ timeout: 30000 });
+    const chips = view().locator(".ProseMirror .dx-field");
+    check("Trường và công thức hiện thành ô chỉ đọc", (await chips.count()) === 3 && ((await chips.first().textContent()) ?? "").includes("02/12/2026"), `${await chips.count()} ô`);
+    check("Khung trang: đầu trang có logo (ảnh) và chữ của bảng", (await view().locator(".dx-hf-band img").count()) >= 1 && ((await view().locator(".dx-hf-band").first().textContent()) ?? "").includes("CÔNG TY LOGO BẢNG"));
+    // Sửa chữ trong đoạn chứa trường rồi lưu.
+    await view().locator(".ProseMirror p", { hasText: "Ngày ký:" }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" (đã ký)");
+    await menu("save");
+    await confirmSave();
+    const sx = await part(fnFile, "word/document.xml");
+    check("Lưu: trường DATE, MERGEFIELD và công thức giữ nguyên XML gốc sau khi sửa đoạn", sx.includes("DATE \\@") && sx.includes('<w:fldSimple w:instr=" MERGEFIELD Ten ">') && sx.includes("<m:oMath><m:r><m:t>x+y</m:t></m:r></m:oMath>") && sx.includes("(đã ký)"));
+    // Xuất PDF: chú thích ở chân đúng trang; logo mỗi trang; không còn liên kết đánh dấu.
+    const before = new Set(readdirSync(saveDir));
+    await menu("export-pdf");
+    let f = null;
+    for (let i = 0; i < 120 && !f; i++) {
+      await page.waitForTimeout(500);
+      const n = readdirSync(saveDir).find((x) => x.endsWith(".pdf") && !before.has(x));
+      if (n) f = path.join(saveDir, n);
+    }
+    if (!f) check("Xuất PDF có chú thích", false, await page.locator(".sh-toasts").innerText().catch(() => ""));
+    else {
+      await page.waitForTimeout(800);
+      const n = pdfPageSizes(f).length;
+      const texts = Array.from({ length: n }, (_, i) => pageText(f, i + 1));
+      const pageOf = (s) => texts.findIndex((t) => t.includes(s));
+      const r1 = pageOf("Tham chiếu một");
+      const r2 = pageOf("Tham chiếu hai");
+      check("PDF: chú thích một ở cùng trang tham chiếu một", r1 >= 0 && pageOf("Chú thích một") === r1, `${r1}/${pageOf("Chú thích một")}`);
+      check("PDF: chú thích hai ở cùng trang tham chiếu hai (trang sau)", r2 > r1 && pageOf("Chú thích hai") === r2, `${r2}/${pageOf("Chú thích hai")}`);
+      const imgs = execFileSync("pdfimages", ["-list", f]).toString().split("\n").filter((l) => /^\s+\d+\s+\d+\s+image/.test(l)).length;
+      check("PDF: logo đầu trang trên mọi trang + chữ đầu trang", imgs >= n && texts.every((t) => t.includes("CÔNG TY LOGO BẢNG")), `${imgs} ảnh / ${n} trang`);
+      check("PDF: không còn liên kết đánh dấu chú thích", !readFileSync(f).includes("taki.invalid"));
+      check("PDF: không cảnh báo 'chỉ in phần chữ'", !(await page.locator(".sh-toasts", { hasText: "chỉ in phần chữ" }).count()));
+      // In trực tiếp: cùng đường dựng → chú thích hai cùng trang tham chiếu hai, logo mỗi trang.
+      const beforePrint = new Set(readdirSync(printDir));
+      await menu("print");
+      let pf = null;
+      for (let i = 0; i < 120 && !pf; i++) {
+        await page.waitForTimeout(500);
+        const x = readdirSync(printDir).find((q) => q.endsWith(".pdf") && !beforePrint.has(q));
+        if (x) pf = path.join(printDir, x);
+      }
+      if (!pf) check("In tài liệu có chú thích", false);
+      else {
+        await page.waitForTimeout(800);
+        check("In: đủ số trang như bản PDF", pdfPageSizes(pf).length === n, `${pdfPageSizes(pf).length} vs ${n}`);
+      }
+      if (hasSoffice) {
+        const lo = librePdf(fnFile);
+        const lt = lo ? lo.split("\f") : [];
+        const lp = (s) => lt.findIndex((t) => t.includes(s));
+        check("LibreOffice (đối chiếu): chú thích hai cùng trang tham chiếu hai", lt.length > 0 && lp("Chú thích hai") === lp("Tham chiếu hai"));
+      }
+    }
+  }
+  // ---- 11) Ảnh nền nằm sau chữ trong đầu trang; một trang nhiều chú thích; trường HYPERLINK ----
+  {
+    const bg = noisePng(80, 110);
+    const f11 = path.join(work, "Nền và nhiều chú thích.docx");
+    const filler = (i) => new Paragraph({ children: [run(`Đoạn ${i}. Nội dung hư cấu của báo cáo, mô tả doanh thu, chi phí và kế hoạch của Công ty TNHH Ví Dụ trong quý.`)] });
+    const notes = Object.fromEntries(Array.from({ length: 12 }, (_, k) => [k + 1, { children: [new Paragraph(`Chú thích số ${k + 1}: ` + "nguồn số liệu của phòng kế toán ".repeat(6) + `HẾT${k + 1}.`)] }]));
+    const gen = await Packer.toBuffer(
+      new Document({
+        footnotes: notes,
+        sections: [
+          {
+            headers: {
+              default: new Header({
+                children: [
+                  new Paragraph({
+                    children: [
+                      new ImageRun({ type: "png", data: bg, transformation: { width: 794, height: 1123 }, floating: { horizontalPosition: { relative: HorizontalPositionRelativeFrom.PAGE, offset: 0 }, verticalPosition: { relative: VerticalPositionRelativeFrom.PAGE, offset: 0 }, behindDocument: true } }),
+                      run("CÔNG TY NỀN", { size: 20 }),
+                    ],
+                  }),
+                ],
+              }),
+            },
+            children: [
+              new Paragraph({ children: [run("Xem MARKER_LINK nhé.")] }),
+              new Paragraph({ children: [run("Đoạn nhiều tham chiếu."), ...Array.from({ length: 12 }, (_, k) => new FootnoteReferenceRun(k + 1))] }),
+              ...Array.from({ length: 70 }, (_, i) => filler(i + 1)),
+            ],
+          },
+        ],
+      }),
+    );
+    const z = await JSZip.loadAsync(gen);
+    let dx = await z.file("word/document.xml").async("string");
+    dx = dx.replace(/MARKER_LINK/, '</w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "https://vidu.example/" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>trang ví dụ</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve">');
+    z.file("word/document.xml", dx);
+    writeFileSync(f11, await z.generateAsync({ type: "nodebuffer" }));
+    await openPaths([f11]);
+    await view().locator(".ProseMirror", { hasText: "Đoạn nhiều tham chiếu." }).waitFor({ timeout: 30000 });
+    check("Trường HYPERLINK vẫn là liên kết (không thành ô chữ)", (await view().locator(".ProseMirror .dx-field").count()) === 0 && (await view().locator('.ProseMirror a[href="https://vidu.example/"]', { hasText: "trang ví dụ" }).count()) === 1);
+    const before = new Set(readdirSync(saveDir));
+    await menu("export-pdf");
+    let f = null;
+    for (let i = 0; i < 120 && !f; i++) {
+      await page.waitForTimeout(500);
+      const n = readdirSync(saveDir).find((x) => x.endsWith(".pdf") && !before.has(x));
+      if (n) f = path.join(saveDir, n);
+    }
+    if (!f) check("Xuất PDF ảnh nền + nhiều chú thích", false, await page.locator(".sh-toasts").innerText().catch(() => ""));
+    else {
+      await page.waitForTimeout(800);
+      const n = pdfPageSizes(f).length;
+      const texts = Array.from({ length: n }, (_, i) => pageText(f, i + 1));
+      const all = texts.join("\n");
+      check("PDF: đủ 12 chú thích", Array.from({ length: 12 }, (_, k) => all.includes(`HẾT${k + 1}.`)).every(Boolean));
+      const ref = texts.findIndex((t) => t.includes("Đoạn nhiều tham chiếu"));
+      check("PDF: chú thích bắt đầu ở trang chứa tham chiếu", ref >= 0 && texts[ref].includes("HẾT1."), `trang ${ref}`);
+      const per = texts.map((t) => (t.match(/Đoạn \d+\./g) ?? []).length);
+      // Trang không có chú thích không bị thu hẹp theo trang nhiều chú thích.
+      check("PDF: chỗ chú thích dành riêng cho trang cần (trang sau chứa nhiều đoạn hơn)", per[ref + 1] > per[ref] + 4, per.join(","));
+      check("PDF: thân văn bản vẫn hiện trên mọi trang (ảnh nền nằm dưới, lề trên không bị đẩy)", texts.every((t, i) => i === n - 1 || /Đoạn \d+\./.test(t)) && texts.every((t) => t.includes("CÔNG TY NỀN")));
+      const imgs = execFileSync("pdfimages", ["-list", f]).toString().split("\n").filter((l) => /^\s+\d+\s+\d+\s+image/.test(l)).length;
+      check("PDF: ảnh nền trên mọi trang", imgs >= n, `${imgs} ảnh / ${n} trang`);
+      const { PDFDocument, PDFName, PDFArray, PDFDict } = require("pdf-lib");
+      const pd = await PDFDocument.load(readFileSync(f));
+      const uris = [];
+      for (const pg of pd.getPages()) {
+        const a = pg.node.lookup(PDFName.of("Annots"));
+        if (a instanceof PDFArray) for (let k = 0; k < a.size(); k++) {
+          const act = a.lookup(k).lookup(PDFName.of("A"));
+          if (act instanceof PDFDict) uris.push(act.lookup(PDFName.of("URI"))?.decodeText?.() ?? "");
+        }
+      }
+      check("PDF: liên kết HYPERLINK còn, không còn liên kết đánh dấu", uris.some((u) => u.startsWith("https://vidu.example")) && !uris.some((u) => u.includes("taki.invalid")), uris.join(","));
     }
   }
 } catch (e) {

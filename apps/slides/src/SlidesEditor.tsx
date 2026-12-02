@@ -1,12 +1,14 @@
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { anchorOf, deleteCols, deleteRows, expandRange, EMU_PER_INCH, insertCol, insertRow, loadPptx, mapCells, mergeCells, newDeck, newId, newTable, readPart, resizeColumn, resizeRow, sampleChart, savePptx, scaleTable, splitCell, tableSize, themedShape, type CellBorder, type ChartModel, type Deck, type Para, type PptxHandle, type PptxWarning, type Run, type Shape, type Slide, type TableCell, type TableModel } from "@taki/pptx-engine";
+import { anchorOf, defaultDuration, newAnimId, presetHasDir, presetsFor, type SlideAnimation, isBuiltinTableStyle, setTableStyle, type TableStyleDef, deleteCols, deleteRows, expandRange, EMU_PER_INCH, insertCol, insertRow, loadPptx, mapCells, mergeCells, newDeck, newId, newTable, readPart, resizeColumn, resizeRow, sampleChart, savePptx, scaleTable, splitCell, tableSize, themedShape, type CellBorder, type ChartModel, type Deck, type Para, type PptxHandle, type PptxWarning, type Run, type Shape, type Slide, type TableCell, type TableModel } from "@taki/pptx-engine";
+import { adaptForDeck, shapeClipboard } from "./clipboard";
 import { TakiError } from "@taki/core";
 import { Banner, Icon, isComposing, printDocument, type EditorHandle, type EditorProps } from "@taki/ui";
 import type { DesignState, FormatState, SlideActions } from "./actions";
 import { ChartDialog } from "./ChartDialog";
 import { Canvas } from "./Canvas";
 import { FormatPanel } from "./FormatPanel";
+import { AnimPane } from "./AnimPane";
 import { alignShapes, allRuns, commonRunValue, distributeShapes, dropStaleRefs, duplicateSlide, mapParas, mapRuns, mapSlides, moveSlides, newSlide, overflowingShapes, reorderLayers, resizeDeck, SLIDE_SIZES, updateShapes, updateSlide, EMU_PER_CM } from "./ops";
 import { Present, transitionStyle } from "./Present";
 import { px, ScaledSlide, SlideView } from "./render";
@@ -19,7 +21,7 @@ const WARN_TEXT: Record<PptxWarning, string> = {
   media: "Video/âm thanh hiển thị khung giữ chỗ và phát được khi trình chiếu; được giữ nguyên khi lưu.",
   charts: "Biểu đồ cột/thanh/đường/tròn/vùng hiển thị và sửa dữ liệu được; loại biểu đồ khác chỉ xem, giữ nguyên khi lưu.",
   transitions: "Hiệu ứng chuyển trang chạy khi trình chiếu; loại chưa hỗ trợ được xem trước dạng mờ dần và giữ nguyên khi lưu.",
-  animations: "Hoạt ảnh được giữ nguyên trong tệp (xem danh sách ở tab Hoạt ảnh) nhưng chưa chạy khi trình chiếu.",
+  animations: "Hoạt ảnh: hiệu ứng vào/nhấn mạnh/thoát cơ bản sửa được trong ngăn Hoạt ảnh và chạy khi trình chiếu; hiệu ứng khác giữ nguyên trong tệp (chỉ xem).",
   hiddenSlides: "Bản trình chiếu có slide ẩn (bỏ qua khi trình chiếu và khi xuất PDF).",
   smartArt: "SmartArt hiển thị dạng khung giữ chỗ, được giữ nguyên khi lưu.",
   customGeometry: "Có hình vẽ tùy biến chưa hỗ trợ sửa; được giữ nguyên khi lưu.",
@@ -34,6 +36,16 @@ const Thumb = memo(function Thumb({ slide, deck, width }: { slide: Slide; deck: 
   return <ScaledSlide slide={slide} deck={deck} width={width} />;
 }, (a, b) => a.slide === b.slide && a.width === b.width && a.deck.size === b.deck.size);
 
+/** Kiểu bảng tùy biến (không phải dựng sẵn) đang dùng trong bản trình chiếu — hiện trong thư viện kiểu "Trong tệp". */
+function fileTableStyles(d: Deck | null | undefined): TableStyleDef[] {
+  const out = new Map<string, TableStyleDef>();
+  for (const sl of d?.slides ?? []) for (const s of sl.shapes) {
+    const def = s.table?.styleInfo?.def;
+    if (def && !isBuiltinTableStyle(def.id) && !out.has(def.id)) out.set(def.id, def);
+  }
+  return [...out.values()];
+}
+
 export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function SlidesEditor({ doc, host, active }, ref) {
   const [deck, setDeckState] = useState<Deck | null>(null);
   const [warnings, setWarnings] = useState<PptxWarning[]>([]);
@@ -46,6 +58,8 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   const [zoom, setZoom] = useState<number | "fit">("fit");
   const [fitZoom, setFitZoom] = useState(0.6);
   const [panel, setPanel] = useState(true);
+  const [animPane, setAnimPane] = useState(false);
+  const [animSel, setAnimSel] = useState<string | undefined>(undefined);
   const [presenting, setPresenting] = useState<{ start: number; presenter?: boolean } | null>(null);
   const [showWarn, setShowWarn] = useState(true);
   const [chartDlg, setChartDlg] = useState<{ id: string | null; model: ChartModel } | null>(null);
@@ -56,7 +70,9 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   const deckRef = useRef<Deck | null>(null);
   const undoStack = useRef<Deck[]>([]);
   const redoStack = useRef<Deck[]>([]);
-  const clip = useRef<Shape[]>([]);
+  // Bảng tạm đối tượng dùng chung giữa các bản trình chiếu đang mở; token phân biệt bản nguồn.
+  const clipToken = useRef({}).current;
+  const setClip = (shapes: Shape[]) => shapeClipboard.set({ source: clipToken, shapes: shapes.map((s) => structuredClone(s)), theme: deckRef.current?.theme });
   const editorRef = useRef<HTMLDivElement | null>(null);
   const canvasWrap = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -320,6 +336,16 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
               canMerge: !!tsel && (g.r0 !== g.r1 || g.c0 !== g.c1) && !((anchor?.rowSpan ?? 1) - 1 === g.r1 - g.r0 && (anchor?.span ?? 1) - 1 === g.c1 - g.c0),
               canSplit: !!tsel && !!anchor && ((anchor.span ?? 1) > 1 || (anchor.rowSpan ?? 1) > 1),
               fill: anchor?.fill === undefined ? anchor?.styleFill : anchor.fill,
+              style: {
+                styleId: t.styleInfo?.styleId,
+                firstRow: !!t.styleInfo?.firstRow,
+                lastRow: !!t.styleInfo?.lastRow,
+                bandRow: !!t.styleInfo?.bandRow,
+                firstCol: !!t.styleInfo?.firstCol,
+                lastCol: !!t.styleInfo?.lastCol,
+                bandCol: !!t.styleInfo?.bandCol,
+              },
+              fileStyles: fileTableStyles(deckRef.current),
             };
           })()
         : undefined,
@@ -399,11 +425,23 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   };
 
   const pasteShapes = () => {
-    if (!clip.current.length || !deckRef.current) return;
-    const off = 0.2 * EMU_PER_INCH;
-    const copies = clip.current.map((s) => ({ ...structuredClone(s), id: newId("sh"), spId: undefined, x: s.x + off, y: s.y + off, placeholder: undefined }));
-    clip.current = copies.map((c) => structuredClone(c));
-    commit(updateSlide(deckRef.current, cur, (sl) => ({ ...sl, shapes: [...sl.shapes, ...copies] })));
+    const clip = shapeClipboard.get();
+    const d0 = deckRef.current;
+    if (!clip?.shapes.length || !d0 || readOnly) return;
+    const same = clip.source === clipToken;
+    let src = clip.shapes;
+    if (!same) {
+      // Dán từ bản trình chiếu khác: giữ diện mạo nguồn (nướng kiểu bảng không có trong tệp này / theme khác).
+      const ids = new Set([...(handleRef.current?.theme.tableStyles?.keys() ?? [])]);
+      const r = adaptForDeck(clip.shapes, clip.theme, { theme: d0.theme, tableStyleIds: ids });
+      src = r.shapes;
+      if (r.skipped) host.notify(`Bỏ qua ${r.skipped} video/âm thanh: không dán được sang bản trình chiếu khác.`, "warning");
+      if (!src.length) return;
+    }
+    const off = same ? 0.2 * EMU_PER_INCH : 0;
+    const copies = src.map((s) => ({ ...structuredClone(s), id: newId("sh"), spId: undefined, x: s.x + off, y: s.y + off, placeholder: undefined }));
+    if (same) setClip(copies);
+    commit(updateSlide(d0, cur, (sl) => ({ ...sl, shapes: [...sl.shapes, ...copies] })));
     select(copies.map((c) => c.id));
   };
 
@@ -413,8 +451,24 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     if (!deckRef.current || readOnly) return;
     const ids = new Set(selShapes.map((s) => s.id));
     if (!ids.size) return;
-    commit(updateSlide(deckRef.current, cur, (sl) => ({ ...sl, shapes: sl.shapes.filter((s) => !ids.has(s.id)) })));
+    // Hiệu ứng của đối tượng bị xóa cũng bỏ theo.
+    commit(updateSlide(deckRef.current, cur, (sl) => ({ ...sl, shapes: sl.shapes.filter((s) => !ids.has(s.id)), ...(sl.anims ? { anims: sl.anims.filter((a) => !ids.has(a.target)) } : {}) })));
     setSelection(new Set());
+  };
+
+  /** Ghi danh sách hiệu ứng của slide hiện tại (không đổi → không tạo bước hoàn tác). */
+  const commitAnims = (fn: (list: SlideAnimation[]) => SlideAnimation[]) => {
+    const d = deckRef.current;
+    const sl = d?.slides[cur];
+    if (!d || !sl || readOnly) return;
+    const before = sl.anims ?? [];
+    const next = fn(before);
+    if (JSON.stringify(next) === JSON.stringify(before)) return;
+    commit(updateSlide(d, cur, (x) => {
+      const n: Slide = { ...x, anims: next };
+      if (!next.length) delete n.anims;
+      return n;
+    }));
   };
 
   const geoUpdate = (changes: Map<string, Partial<{ x: number; y: number; w: number; h: number; rot: number }>>) => {
@@ -597,7 +651,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       if (cmd === "paste") return pasteShapes();
       const c = copyable();
       if (!c.length) return;
-      clip.current = c.map((s) => structuredClone(s));
+      setClip(c);
       if (cmd === "cut") deleteShapes();
     },
     align(mode) {
@@ -693,8 +747,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       if (readOnly || !d) return;
       const w = Math.min(d.size.cx * 0.8, cols * 1.6 * EMU_PER_INCH);
       const h = rows * 0.4 * EMU_PER_INCH;
-      const accent = d.theme?.colors.accent1 ?? "4472C4";
-      const table = newTable(rows, cols, Math.round(w), Math.round(h), accent);
+      const table = newTable(rows, cols, Math.round(w), Math.round(h), d.theme?.colors ?? "4472C4");
       const sz = tableSize(table);
       const id = newId("sh");
       addShape({ id, kind: "table", name: "Bảng", ...centerBox(sz.w, sz.h), rot: 0, editable: true, table });
@@ -753,6 +806,74 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
           if (mode === "all" || mode === "none") Object.assign(n.borders, { l: b, r: b, t: b, b });
           return n;
         });
+      });
+    },
+    addAnim(cls, preset) {
+      const targets = selShapes.filter((x) => x.editable);
+      if (!targets.length) return;
+      const added = targets.map((t, i): SlideAnimation => ({
+        id: newAnimId(),
+        target: t.id,
+        cls,
+        preset,
+        ...(presetHasDir(preset) ? { dir: "b" as const } : {}),
+        trigger: i === 0 ? "click" : "with",
+        duration: defaultDuration(preset),
+        delay: 0,
+      }));
+      commitAnims((l) => [...l, ...added]);
+      setAnimSel(added[0].id);
+    },
+    updateAnim(id, patch) {
+      commitAnims((l) => l.map((a) => {
+        if (a.id !== id || !a.preset) return a;
+        const n: SlideAnimation = { ...a, ...patch };
+        if (patch.cls && !presetsFor(patch.cls).includes(n.preset!)) n.preset = presetsFor(patch.cls)[0];
+        if (presetHasDir(n.preset)) n.dir = n.dir ?? "b";
+        else delete n.dir;
+        if (patch.preset && patch.duration === undefined) n.duration = defaultDuration(n.preset!);
+        n.duration = Math.max(0, Math.min(60000, Math.round(n.duration)));
+        n.delay = Math.max(0, Math.min(600000, Math.round(n.delay)));
+        return n;
+      }));
+    },
+    removeAnim(id) {
+      commitAnims((l) => l.filter((a) => a.id !== id));
+      if (animSel === id) setAnimSel(undefined);
+    },
+    moveAnim(id, delta) {
+      commitAnims((l) => {
+        const i = l.findIndex((a) => a.id === id);
+        const j = i + delta;
+        if (i < 0 || j < 0 || j >= l.length) return l;
+        const n = [...l];
+        [n[i], n[j]] = [n[j], n[i]];
+        return n;
+      });
+    },
+    selectAnim(id) {
+      setAnimSel(id);
+      const a = slide?.anims?.find((x) => x.id === id);
+      if (a?.target && slide?.shapes.some((s) => s.id === a.target)) select([a.target]);
+    },
+    toggleAnimPane() {
+      setAnimPane((v) => !v);
+    },
+    tableStyle(patch) {
+      if (!tableShape) return;
+      const colors = deckRef.current?.theme?.colors;
+      commitTable(tableShape.id, (t) => {
+        let n = t;
+        if (patch.styleId !== undefined && patch.styleId !== t.styleInfo?.styleId) {
+          // Như PowerPoint: áp kiểu bảng bỏ nền và viền đặt trực tiếp trên ô (giữ định dạng chữ).
+          n = mapCells(t, { r0: 0, c0: 0, r1: t.rows.length - 1, c1: t.cols.length - 1 }, (c) => {
+            const x = { ...c };
+            delete x.fill;
+            delete x.borders;
+            return x;
+          });
+        }
+        return setTableStyle(n, patch, colors);
       });
     },
     undo,
@@ -929,7 +1050,15 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     background: slide?.background,
     hasBgImage: !!slide?.backgroundImage,
     transition: slide?.transition,
-    animations: slide?.animations ?? [],
+    anims: slide?.anims ?? [],
+    animSel,
+    animPane,
+    shapeNames: Object.fromEntries((slide?.shapes ?? []).flatMap(function names(x: Shape): [string, string][] {
+      // Như PowerPoint: tên đối tượng kèm đoạn chữ đầu để dễ nhận ra.
+      const txt = (x.paragraphs ?? []).map((p) => p.runs.map((r) => r.text).join("")).join(" ").trim().slice(0, 40);
+      return [[x.id, `${x.name || x.label || "Đối tượng"}${txt ? `: ${txt}` : ""}`], ...(x.children ?? []).flatMap(names)];
+    })),
+    canAddAnim: !readOnly && selShapes.some((x) => x.editable),
     chartSel: selChart ? selChart.readOnlyReason ?? "" : undefined,
   };
   const trp = trPreview && slide ? transitionStyle(slide) : null;
@@ -1031,7 +1160,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
               else if (c === "duplicate") {
                 const cpy = copyable();
                 if (!cpy.length) return;
-                clip.current = cpy.map((s) => structuredClone(s));
+                setClip(cpy);
                 pasteShapes();
               } else if (c === "selectAll") select(slide?.shapes.map((s) => s.id) ?? []);
               else actions.clipboard(c);
@@ -1075,7 +1204,8 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
             onBlur={(e) => setNotes(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
         </div>
         </div>
-        {panel && <FormatPanel f={fmt} a={actions} readOnly={readOnly} onClose={() => setPanel(false)} />}
+        {animPane && <AnimPane d={design} a={actions} readOnly={readOnly} onClose={() => setAnimPane(false)} />}
+        {panel && !animPane && <FormatPanel f={fmt} a={actions} readOnly={readOnly} onClose={() => setPanel(false)} />}
       </div>
       <input ref={bgInput} type="file" accept="image/png,image/jpeg,image/gif,image/bmp" hidden onChange={(e) => {
         onBgFile(e.target.files?.[0]);

@@ -219,31 +219,94 @@ export function checkFetchUrl(input: string | URL): URL {
   throw new TakiError("PERMISSION_DENIED", u.protocol === "http:" ? "catalogInsecureHttp" : "catalogBadUrl");
 }
 
+/** IPv4 dạng 4 byte có thuộc dải không công cộng không (loopback, riêng, link-local, CGNAT, 0/8, đa hướng/dự trữ). */
+function privateV4(a: number, b: number): boolean {
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+}
+
+/** Phân tích IPv6 (kể cả "::" và đuôi IPv4 chấm) thành 16 byte; sai cú pháp → null. */
+export function parseIPv6(h: string): Uint8Array | null {
+  let s = h.toLowerCase();
+  const pct = s.indexOf("%");
+  if (pct >= 0) s = s.slice(0, pct);
+  let tail: number[] = [];
+  const v4 = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (v4) {
+    const parts = v4.slice(1).map(Number);
+    if (parts.some((n) => n > 255)) return null;
+    tail = [(parts[0] << 8) | parts[1], (parts[2] << 8) | parts[3]];
+    s = s.slice(0, v4.index) + "0:0";
+    tail = tail.length ? tail : [];
+  }
+  const dbl = s.split("::");
+  if (dbl.length > 2) return null;
+  const grp = (x: string) => (x ? x.split(":") : []);
+  const head = grp(dbl[0]);
+  const rest = dbl.length === 2 ? grp(dbl[1]) : [];
+  const need = 8 - head.length - rest.length;
+  if ((dbl.length === 1 && need !== 0) || need < 0) return null;
+  const all = [...head, ...Array(dbl.length === 2 ? need : 0).fill("0"), ...rest];
+  if (all.length !== 8) return null;
+  const words = all.map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : NaN));
+  if (words.some((n) => Number.isNaN(n))) return null;
+  if (tail.length) {
+    words[6] = tail[0];
+    words[7] = tail[1];
+  }
+  const out = new Uint8Array(16);
+  words.forEach((w, i) => {
+    out[i * 2] = w >> 8;
+    out[i * 2 + 1] = w & 255;
+  });
+  return out;
+}
+
+/** IPv6 không công cộng — kể cả các dạng nhúng IPv4 trỏ vào mạng nội bộ. */
+function privateV6(b: Uint8Array): boolean {
+  const zero = (from: number, to: number) => b.slice(from, to).every((x) => x === 0);
+  const v4At = (i: number) => privateV4(b[i], b[i + 1]);
+  // ::, ::1, IPv4-compatible ::/96 (đã bỏ — coi là nội bộ)
+  if (zero(0, 12)) return true;
+  // ::ffff:a.b.c.d (ánh xạ) và ::ffff:0:a.b.c.d (SIIT)
+  if (zero(0, 10) && b[10] === 0xff && b[11] === 0xff) return true;
+  if (zero(0, 8) && b[8] === 0xff && b[9] === 0xff && b[10] === 0 && b[11] === 0) return true;
+  // NAT64 64:ff9b::/96 → xét IPv4 nhúng; 64:ff9b:1::/48 (dùng cục bộ) → nội bộ
+  if (b[0] === 0x00 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b) {
+    if (b[4] === 0 && b[5] === 1) return true;
+    if (zero(4, 12)) return v4At(12);
+  }
+  // 6to4 2002::/16 → IPv4 nhúng ở byte 2–5
+  if (b[0] === 0x20 && b[1] === 0x02) return v4At(2);
+  // Teredo 2001:0::/32 → luôn coi là nội bộ (đường hầm, có thể trỏ vào mạng riêng)
+  if (b[0] === 0x20 && b[1] === 0x01 && b[2] === 0 && b[3] === 0) return true;
+  // Tài liệu 2001:db8::/32, loại bỏ 100::/64
+  if (b[0] === 0x20 && b[1] === 0x01 && b[2] === 0x0d && b[3] === 0xb8) return true;
+  if (b[0] === 0x01 && b[1] === 0x00 && zero(2, 8)) return true;
+  // ISATAP: định danh giao diện ::0:5efe:a.b.c.d hoặc ::200:5efe:a.b.c.d → xét IPv4 nhúng
+  if ((b[8] === 0 || b[8] === 0x02) && b[9] === 0 && b[10] === 0x5e && b[11] === 0xfe && v4At(12)) return true;
+  // ULA fc00::/7, link-local fe80::/10, site-local fec0::/10 (đã bỏ), đa hướng ff00::/8
+  if ((b[0] & 0xfe) === 0xfc) return true;
+  if (b[0] === 0xfe && (b[1] & 0xc0) === 0x80) return true;
+  if (b[0] === 0xfe && (b[1] & 0xc0) === 0xc0) return true;
+  if (b[0] === 0xff) return true;
+  return false;
+}
+
 /**
- * Máy "nội bộ": loopback, mạng riêng, link-local, CGNAT, "localhost"/".localhost", ".local", IPv6 ULA/link-local/ánh xạ IPv4.
- * Chỉ xét dạng chữ của host (không phân giải DNS).
+ * Máy "nội bộ": loopback, mạng riêng, link-local, CGNAT, "localhost"/".localhost", ".local", và mọi dạng IPv6
+ * không công cộng (ULA, link/site-local, đa hướng, ánh xạ/tương thích IPv4, NAT64/6to4/ISATAP nhúng IPv4 nội bộ, Teredo).
+ * Chỉ xét dạng chữ của host (phân giải DNS do lớp tải netfetch.ts làm và gọi lại hàm này cho từng địa chỉ).
  */
 export function isPrivateHost(hostname: string): boolean {
   let h = hostname.toLowerCase().replace(/\.$/, "");
   if (h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
   if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h === "") return true;
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
-  }
+  if (v4) return privateV4(Number(v4[1]), Number(v4[2]));
   if (h.includes(":")) {
-    if (h === "::" || h === "::1") return true;
-    const mapped = /^::ffff:(.+)$/.exec(h);
-    if (mapped) {
-      const m = mapped[1];
-      if (/^\d+\.\d+\.\d+\.\d+$/.test(m)) return isPrivateHost(m);
-      // ::ffff:7f00:1 → 127.0.0.1
-      const parts = m.split(":").map((x) => parseInt(x, 16));
-      if (parts.length === 2 && parts.every((n) => Number.isFinite(n))) return isPrivateHost(`${parts[0] >> 8}.${parts[0] & 255}.${parts[1] >> 8}.${parts[1] & 255}`);
-      return true;
-    }
-    return /^f[cd]/.test(h) || /^fe[89ab]/.test(h);
+    const b = parseIPv6(h);
+    // Không phân tích được → không tin (coi là nội bộ).
+    return !b || privateV6(b);
   }
   return false;
 }

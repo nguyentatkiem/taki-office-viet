@@ -7,12 +7,13 @@ import { TakiError } from "@taki/core";
 import { isZip, openZipSafely, sniff, verifyZipInflation } from "@taki/zip-gate";
 import { assertWellFormed } from "./sanitize";
 import { Cfb, CfbError, isCfb } from "./cfb";
-import { DocError, readDoc } from "./doc";
-import type { Para, TextDoc } from "./model";
+import { DocError, readDoc, type DocPara } from "./doc";
+import type { Para, SlideBox, TextDoc } from "./model";
 import { openOdf, readOdp, readOds, readOdt } from "./odf";
 import { writeDocx, writePptx, writeXlsx } from "./ooxml";
 import { readPpt } from "./ppt";
 import { readXls, XlsError } from "./xls";
+import { decryptDoc, decryptPpt, decryptXls, pptIsEncrypted } from "./decrypt";
 
 export { convertOfFormula } from "./odf";
 export { Cfb, isCfb } from "./cfb";
@@ -30,9 +31,9 @@ export const FIDELITY: Record<LegacyKind, string> = {
   odt: "Chữ, tiêu đề, định dạng ký tự, căn lề, danh sách, bảng (có ô gộp), ảnh, liên kết.",
   ods: "Giá trị, công thức, định dạng số/ngày, ô gộp, độ rộng cột, chữ đậm/nghiêng, nhiều sheet.",
   odp: "Hộp chữ (vị trí, danh sách), ảnh, ghi chú người thuyết trình, cỡ slide.",
-  doc: "Chỉ chữ, đoạn văn và bảng — không giữ định dạng ký tự, ảnh, đầu/chân trang.",
+  doc: "Chữ, định dạng ký tự (đậm, nghiêng, gạch chân, cỡ, phông, màu), căn lề/thụt lề/giãn dòng, kiểu tiêu đề, danh sách, bảng (độ rộng cột, ô gộp ngang), ảnh nội dòng PNG/JPEG/BMP — không giữ đầu/chân trang, hình nổi, ảnh EMF/WMF, tô nền ô.",
   xls: "Giá trị, công thức thông dụng, định dạng số/ngày, ô gộp, độ rộng cột, chữ đậm/nghiêng, nhiều sheet.",
-  ppt: "Chỉ chữ theo từng slide — không giữ bố cục, ảnh, hình vẽ.",
+  ppt: "Giữ chữ có định dạng, vị trí khung, ảnh PNG/JPEG/BMP, hình chữ nhật/elip tô màu, màu nền — không giữ hiệu ứng, chuyển cảnh, biểu đồ, hình trên slide master, ảnh EMF/WMF.",
   docm: "Giữ nguyên tài liệu, chỉ gỡ macro.",
   xlsm: "Giữ nguyên bảng tính, chỉ gỡ macro.",
   pptm: "Giữ nguyên bản trình chiếu, chỉ gỡ macro.",
@@ -47,6 +48,8 @@ export interface Inspection {
   problem?: string;
   /** Tệp thực chất là OOXML hợp lệ bị đổi đuôi (ví dụ DOCX đặt tên .doc) → mở thẳng. */
   ooxml?: TargetFormat;
+  /** Mã hóa RC4 của Office 97–2003 (DOC/XLS/PPT) — bộ chuyển có sẵn giải mã được khi có mật khẩu. */
+  rc4?: boolean;
 }
 
 export interface ConversionResult {
@@ -60,6 +63,10 @@ export interface ConversionResult {
   /** Phông cũ TCVN3/VNI phát hiện được → nên chuyển mã bằng Công cụ tiếng Việt. */
   legacyVnFonts: string[];
   engine: "builtin";
+  /** Tệp nguồn có mật khẩu và đã được giải mã (bản sao không có mật khẩu). */
+  decrypted?: boolean;
+  /** Giải mã bằng mật khẩu người dùng nhập (không phải mật khẩu mặc định "chống sửa"). */
+  passwordUsed?: boolean;
 }
 
 const EXT_KIND: [RegExp, LegacyKind][] = [
@@ -99,7 +106,7 @@ export async function inspectLegacy(bytes: Uint8Array, name: string): Promise<In
         const ident = wdv.getUint16(0, true);
         if (ident === 0xa5dc || (ident === 0xa5ec && wdv.getUint16(2, true) < 0x00c1)) return { kind: "doc", encrypted: false, macros: false, problem: "legacy.word95" };
         const enc = (wdv.getUint16(0x0a, true) & 0x0100) !== 0;
-        return { kind: "doc", encrypted: enc, macros: cfb.has("Macros"), problem: enc ? "legacy.encrypted" : undefined };
+        return { kind: "doc", encrypted: enc, macros: cfb.has("Macros"), problem: enc ? "legacy.encrypted" : undefined, rc4: enc };
       }
       if (cfb.find("Workbook")) {
         const ws = cfb.read("Workbook")!;
@@ -112,13 +119,13 @@ export async function inspectLegacy(bytes: Uint8Array, name: string): Promise<In
           if (t === 0x0085 || t === 0x000a) break;
           p += 4 + dv.getUint16(p + 2, true);
         }
-        // FILEPASS: có thể là mật khẩu mở thật hoặc chỉ "bảo vệ chống sửa" (mật khẩu mặc định VelvetSweatshop) — bộ chuyển có sẵn chưa giải mã RC4.
-        return { kind: "xls", encrypted: enc, macros: cfb.has("_VBA_PROJECT_CUR"), problem: enc ? "legacy.xlsEncrypted" : undefined };
+        // FILEPASS: mật khẩu mở thật, hoặc chỉ "bảo vệ chống sửa" (mật khẩu mặc định VelvetSweatshop — giải mã tự động).
+        return { kind: "xls", encrypted: enc, macros: cfb.has("_VBA_PROJECT_CUR"), problem: enc ? "legacy.xlsEncrypted" : undefined, rc4: enc };
       }
       if (cfb.find("Book")) return { kind: "xls", encrypted: false, macros: false, problem: "legacy.biff5" };
       if (cfb.find("PowerPoint Document")) {
-        const enc = cfb.has("EncryptedSummary");
-        return { kind: "ppt", encrypted: enc, macros: false, problem: enc ? "legacy.encrypted" : undefined };
+        const enc = pptIsEncrypted(cfb);
+        return { kind: "ppt", encrypted: enc, macros: false, problem: enc ? "legacy.encrypted" : undefined, rc4: enc };
       }
       return { kind: byExt, encrypted: false, macros: false, problem: "legacy.unknownOle" };
     }
@@ -148,10 +155,14 @@ function cleanFonts(list: string[]): string[] {
 }
 
 function docToTextDoc(blocks: ReturnType<typeof readDoc>["blocks"]): TextDoc {
-  const p = (text: string): Para => ({ type: "p", runs: text ? [{ text }] : [] });
+  const p = (d: DocPara): Para => {
+    const { text: _text, ...rest } = d;
+    void _text;
+    return rest;
+  };
   return {
     blocks: blocks.map((b) =>
-      b.type === "p" ? p(b.text) : { type: "table" as const, rows: b.rows.map((r) => ({ cells: r.map((c) => ({ blocks: c.split("\n").map(p) })) })) },
+      b.type === "p" ? p(b) : { type: "table" as const, ...(b.colWidthsTw ? { colWidthsTw: b.colWidthsTw } : {}), rows: b.rows.map((r, ri) => ({ cells: r.map((c, ci) => ({ blocks: c.map(p), ...((b.spans?.[ri]?.[ci] ?? 1) > 1 ? { colSpan: b.spans![ri][ci] } : {}) })) })) },
     ),
   };
 }
@@ -237,10 +248,35 @@ function classify(e: unknown): TakiError {
 }
 
 /** Chuyển tệp cũ/ODF/có macro thành bản sao OOXML. Ném TakiError (FORMAT_UNSUPPORTED/INVALID_FILE) với lý do `legacy.*`. */
-export async function convertLegacy(bytes: Uint8Array, name: string): Promise<ConversionResult> {
+export interface ConvertOptions {
+  /** Mật khẩu mở tệp (chỉ cho lần chuyển này; không lưu). */
+  password?: string;
+}
+
+export async function convertLegacy(bytes: Uint8Array, name: string, opts: ConvertOptions = {}): Promise<ConversionResult> {
   const info = await inspectLegacy(bytes, name);
-  if (info.encrypted) throw new TakiError("PASSWORD_REQUIRED", info.problem ?? "legacy.encrypted");
-  if (info.problem) throw new TakiError(info.problem === "legacy.corrupt" ? "INVALID_FILE" : "FORMAT_UNSUPPORTED", info.problem);
+  // DOC/XLS/PPT mã hóa RC4: giải mã (VelvetSweatshop tự động, hoặc mật khẩu người dùng). Kiểu mã hóa khác (OOXML AES, ODF) chưa hỗ trợ.
+  let cfbOverride: Cfb | undefined;
+  const cryptNotes: string[] = [];
+  let picturesSkipped = false;
+  let passwordUsed = false;
+  if (info.encrypted && info.rc4 && (info.kind === "doc" || info.kind === "xls" || info.kind === "ppt")) {
+    let r: ReturnType<typeof decryptDoc> | ReturnType<typeof decryptPpt>;
+    try {
+      const base = new Cfb(bytes);
+      r = info.kind === "doc" ? decryptDoc(base, opts.password) : info.kind === "xls" ? decryptXls(base, opts.password) : decryptPpt(base, opts.password);
+    } catch (e) {
+      // Lỗi cấu trúc khi đọc luồng để giải mã (FAT hỏng…) → tệp hỏng; lỗi mật khẩu/kiểu mã hóa giữ nguyên.
+      if (e instanceof TakiError) throw e;
+      throw new TakiError("INVALID_FILE", "legacy.corrupt");
+    }
+    cfbOverride = r.cfb;
+    cryptNotes.push(r.usedDefault ? "Tệp chỉ được “bảo vệ chống sửa” (không có mật khẩu mở) — đã mở khóa tự động." : "Tệp có mật khẩu đã được giải mã. Bản sao lưu ra KHÔNG có mật khẩu — hãy cẩn thận khi chia sẻ.");
+    picturesSkipped = cfbOverride !== undefined && info.kind === "ppt";
+    passwordUsed = !r.usedDefault;
+    if ("picturesSkipped" in r && r.picturesSkipped) cryptNotes.push("Ảnh trong bản trình chiếu có mật khẩu chưa giải mã được — đã bỏ qua.");
+  } else if (info.encrypted) throw new TakiError("PASSWORD_REQUIRED", info.rc4 === undefined ? "legacy.encryptedUnsupported" : (info.problem ?? "legacy.encrypted"));
+  if (info.problem && !cfbOverride) throw new TakiError(info.problem === "legacy.corrupt" ? "INVALID_FILE" : "FORMAT_UNSUPPORTED", info.problem);
   const kind = info.kind;
   if (!kind) throw new TakiError("FORMAT_UNSUPPORTED", "legacy.unknown");
   const title = name.replace(/\.[^.]+$/, "");
@@ -248,13 +284,13 @@ export async function convertLegacy(bytes: Uint8Array, name: string): Promise<Co
     // Đổi đuôi: nội dung đã là OOXML hợp lệ — mở thẳng, không chuyển.
     return { kind, format: info.ooxml, bytes, notes: [`Tệp thực chất là ${info.ooxml.toUpperCase()} (bị đổi đuôi) — mở trực tiếp, không cần chuyển đổi.`], fonts: [], legacyVnFonts: [], engine: "builtin" };
   }
-  const notes: string[] = [];
+  const notes: string[] = [...cryptNotes];
   let fonts: string[] = [];
   let out: Uint8Array;
   try {
     switch (kind) {
       case "doc": {
-        const r = readDoc(bytes);
+        const r = readDoc(bytes, cfbOverride);
         out = await writeDocx(docToTextDoc(r.blocks), title);
         fonts = r.fonts;
         if (r.objects) notes.push(`${r.objects} ảnh/đối tượng nhúng không được chuyển.`);
@@ -263,7 +299,7 @@ export async function convertLegacy(bytes: Uint8Array, name: string): Promise<Co
         break;
       }
       case "xls": {
-        const r = readXls(bytes);
+        const r = readXls(bytes, cfbOverride);
         notes.push(...r.notes);
         out = await writeXlsx(r.workbook, notes);
         fonts = r.fonts;
@@ -271,31 +307,52 @@ export async function convertLegacy(bytes: Uint8Array, name: string): Promise<Co
         break;
       }
       case "ppt": {
-        const r = readPpt(bytes);
+        const r = readPpt(bytes, cfbOverride, { pictures: !picturesSkipped });
+        if (r.encrypted) throw new TakiError("PASSWORD_REQUIRED", "legacy.passwordNeeded");
         const w = r.widthIn;
         const h = r.heightIn;
+        let drawn = 0;
         out = await writePptx(
           {
             widthIn: w,
             heightIn: h,
             slides: r.slides.map((s) => {
+              const notes = s.notes.filter(Boolean).length ? { notes: s.notes.filter(Boolean).join("\n") } : {};
+              const bg = s.background ? { background: s.background } : {};
+              const shapes = s.shapes ?? [];
+              // Có hình chứa chữ → dựng theo vị trí, định dạng gốc.
+              if (shapes.some((x) => x.paragraphs?.length)) {
+                drawn++;
+                return {
+                  boxes: shapes.map((x) => ({
+                    ...x,
+                    paragraphs: x.paragraphs?.map((q) => ({ text: q.runs.map((r) => r.text).join(""), level: q.level, bullet: q.bullet, ...(q.align ? { align: q.align } : {}), runs: q.runs })),
+                  })),
+                  ...notes,
+                  ...bg,
+                };
+              }
+              const extra: SlideBox[] = shapes.filter((x) => x.kind === "image" || x.kind === "shape").map((x) => ({ x: x.x, y: x.y, w: x.w, h: x.h, kind: x.kind, ...(x.image ? { image: x.image } : {}), ...(x.geom ? { geom: x.geom } : {}), ...(x.fill ? { fill: x.fill } : {}), ...(x.line ? { line: x.line } : {}) }));
               const title = s.title.filter(Boolean).join(" ") || "";
               const body = s.body.filter((b, i) => !(title === "" && i === 0 && b.text.trim()) || title !== "");
               const titleText = title || s.body.find((b) => b.text.trim())?.text || "";
               const rest = title ? body : s.body.slice(s.body.findIndex((b) => b.text.trim()) + 1);
               return {
                 boxes: [
+                  ...extra,
                   ...(titleText ? [{ kind: "title" as const, x: 0.5, y: 0.35, w: w - 1, h: 1.1, paragraphs: [{ text: titleText, level: 0, bullet: false }] }] : []),
                   ...(rest.length ? [{ kind: "body" as const, x: 0.6, y: 1.6, w: w - 1.2, h: Math.max(1, h - 2.1), paragraphs: rest.map((b) => ({ text: b.text, level: b.level, bullet: !!b.text.trim() })) }] : []),
                 ],
-                ...(s.notes.filter(Boolean).length ? { notes: s.notes.filter(Boolean).join("\n") } : {}),
+                ...notes,
+                ...bg,
               };
             }),
           },
           title,
         );
         fonts = r.fonts;
-        if (r.pictures) notes.push("Tệp có ảnh — ảnh không được chuyển.");
+        if (r.skippedImages) notes.push(`${r.skippedImages} ảnh không chuyển được (định dạng EMF/WMF/PICT, hỏng hoặc vượt giới hạn dung lượng).`);
+        if (r.slides.length && drawn < r.slides.length) notes.push(`${r.slides.length - drawn}/${r.slides.length} slide không đọc được bố cục — chữ được dàn lại theo tiêu đề/nội dung.`);
         if (r.truncated) notes.push("Tệp có quá nhiều chữ hoặc tham chiếu lặp — chỉ chuyển phần đầu.");
         break;
       }
@@ -344,7 +401,7 @@ export async function convertLegacy(bytes: Uint8Array, name: string): Promise<Co
   const all = cleanFonts(fonts);
   const legacyVnFonts = all.filter((f) => VN_LEGACY_FONT.test(f));
   if (legacyVnFonts.length) notes.push(`Tài liệu dùng phông cũ ${legacyVnFonts.join(", ")} (TCVN3/VNI) — chữ có thể hiện sai dấu. Dùng Công cụ tiếng Việt để chuyển sang Unicode.`);
-  return { kind, format, bytes: out, notes, fonts: all, legacyVnFonts, engine: "builtin" };
+  return { kind, format, bytes: out, notes, fonts: all, legacyVnFonts, engine: "builtin", ...(cfbOverride ? { decrypted: true, ...(passwordUsed ? { passwordUsed } : {}) } : {}) };
 }
 
 export type { TextDoc, Workbook, Deck } from "./model";

@@ -1,3 +1,5 @@
+import type { TableStyleDef } from "./tablestyles";
+import type { SlideAnimation } from "./animations";
 /** Mô hình bản trình chiếu dùng cho editor (đơn vị EMU; 914400 EMU = 1 inch). */
 export const EMU_PER_INCH = 914400;
 export const EMU_PER_PX = 9525; // 96 dpi
@@ -73,6 +75,9 @@ export interface TableCell {
   /** Chữ mặc định do kiểu bảng (hàng tiêu đề): chỉ hiển thị, không ghi vào run. */
   styleColor?: string;
   styleBold?: boolean;
+  styleItalic?: boolean;
+  /** Viền do kiểu bảng tạo ra (chỉ hiển thị; viền đặt trực tiếp ưu tiên hơn). */
+  styleBorders?: Partial<Record<"l" | "r" | "t" | "b", CellBorder>>;
   span?: number;
   rowSpan?: number;
   /** Ô bị gộp vào ô khác (không vẽ). */
@@ -97,7 +102,21 @@ export interface TableModel {
   /** Khóa cột gốc (c{chỉ số}) song song với cols. */
   colKeys?: (string | undefined)[];
   /** Kiểu bảng gốc (tableStyleId + cờ hàng tiêu đề/xen kẽ): chỉ để tính màu hiển thị theo vị trí, không ghi. */
-  styleInfo?: { firstRow: boolean; bandRow: boolean; accent: string; styleId?: string };
+  styleInfo?: {
+    firstRow: boolean;
+    bandRow: boolean;
+    firstCol?: boolean;
+    lastRow?: boolean;
+    lastCol?: boolean;
+    bandCol?: boolean;
+    /** accent1 của theme lúc tính (giữ tương thích). */
+    accent: string;
+    styleId?: string;
+    /** Định nghĩa kiểu (đọc từ tableStyles.xml hoặc danh mục dựng sẵn) — để tính màu hiển thị. */
+    def?: TableStyleDef;
+    /** Bảng màu theme dùng để tính màu kiểu. */
+    colors?: Record<string, string>;
+  };
 }
 
 export interface MediaRef {
@@ -183,8 +202,8 @@ export interface Slide {
   /** Ảnh nền (data URI); có thì ưu tiên hơn màu nền. */
   backgroundImage?: { dataUri: string; target?: string };
   transition?: Transition;
-  /** Hoạt ảnh có sẵn (chỉ xem; giữ nguyên khi lưu). */
-  animations?: AnimationInfo[];
+  /** Hoạt ảnh đối tượng (chuỗi chính p:timing) theo thứ tự chạy. */
+  anims?: SlideAnimation[];
   shapes: Shape[];
   /** Đối tượng trang trí từ master/layout (chỉ hiển thị, không lưu). */
   underlay?: Shape[];

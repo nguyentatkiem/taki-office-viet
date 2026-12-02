@@ -2,7 +2,7 @@
  * DOC-05: dựng dữ liệu PDF theo từng section cho Main (khổ trang, lề, đầu/chân trang theo loại trang, đánh số).
  * Hàm thuần — không phụ thuộc trình soạn — để kiểm thử.
  */
-import { applyPrintNumbering, DEFAULT_FONT, effectivePart, endnotesBlock, footnotesBlock, NOTES_CSS, PAGE_SIZES, partHeightPt, partHtml, resolveRevisions, splitSections, type HeaderFooterModel, type HFKind, type HFPart, type PrintInfo, type SectionPage } from "@taki/docx-engine";
+import { applyPrintNumbering, DEFAULT_FONT, effectivePart, endnotesBlock, linkFootnotes, NOTES_CSS, PAGE_SIZES, partHeightPt, partHtml, resolveRevisions, splitSections, type HeaderFooterModel, type HFKind, type HFPart, type PageFootnote, type PrintInfo, type SectionPage } from "@taki/docx-engine";
 import { printDocument, type PdfSectionPayload } from "@taki/ui";
 
 export interface EditorPageSetup {
@@ -42,7 +42,8 @@ function fromSetup(s: EditorPageSetup, pg?: SectionPage): Geometry {
 
 /** Mẫu một phần đầu/chân trang cho lớp phủ: phông tài liệu, số trang là chỗ giữ `span.pageNumber` / `span.totalPages`. */
 export function hfTemplate(part: HFPart | undefined): string | undefined {
-  if (!part || !part.paragraphs.length) return undefined;
+  // Phần chỉ có bảng/ảnh (không có đoạn cấp trên) vẫn có HTML hiển thị đầy đủ (printHtml).
+  if (!part || (!part.paragraphs.length && !(part.printHtml && !part.dirty))) return undefined;
   return `<div style="font-family:'${DEFAULT_FONT}','Noto Serif','DejaVu Serif',serif;font-size:10pt;line-height:1.2;color:#000">${partHtml(part, { fields: "chromium" })}</div>`;
 }
 
@@ -76,15 +77,25 @@ function samePage(a: SectionPage | undefined, b: SectionPage | undefined): boole
 export function buildPdfSections(opts: { html: string; model: HeaderFooterModel; prefix?: string; setup: EditorPageSetup; setupChanged?: boolean; initialSetup?: EditorPageSetup; print?: PrintInfo; title: string; css: string; final: boolean }): PdfSectionPayload[] {
   const { model: m } = opts;
   const ends = m.sections.map((s) => s.page?.endBlock);
+  // Bản cuối: chấp nhận thay đổi trước khi đánh số (tham chiếu chú thích trong đoạn bị xóa không in, không chiếm số).
+  const accepted = opts.final ? resolveRevisions(opts.html, "accept") : opts.html;
   // Đánh số danh sách theo numbering.xml và số chú thích theo thứ tự xuất hiện (trên cả tài liệu, trước khi tách).
-  const full = opts.print ? applyPrintNumbering(opts.html, opts.prefix, opts.print) : opts.html;
+  const full = opts.print ? applyPrintNumbering(accepted, opts.prefix, opts.print) : accepted;
   const raw = splitSections(full, ends, opts.prefix);
-  const merged: { section: number; html: string }[] = [];
+  // Chú thích cuối trang: tham chiếu thành liên kết đánh dấu; Main tìm trang của từng tham chiếu trong bản dựng và in
+  // chú thích ở chân đúng trang đó. Đánh số lại mỗi section theo section GỐC (kể cả section liền mạch gộp chung trang).
+  const fnSeq = { n: 1 };
+  const merged: { section: number; html: string; notes: PageFootnote[] }[] = [];
   for (const c of raw) {
+    let html = c.html;
+    let notes: PageFootnote[] = [];
+    if (opts.print) ({ html, notes } = linkFootnotes(c.html, opts.print, fnSeq, opts.print.footnoteRestart === "eachSect"));
     const prev = merged[merged.length - 1];
     const page = m.sections[c.section]?.page;
-    if (prev && page?.start === "continuous" && samePage(m.sections[prev.section]?.page, page)) prev.html += c.html;
-    else merged.push({ ...c });
+    if (prev && page?.start === "continuous" && samePage(m.sections[prev.section]?.page, page)) {
+      prev.html += html;
+      prev.notes.push(...notes);
+    } else merged.push({ section: c.section, html, notes });
   }
   const chunks = merged;
   const last = m.sections.length - 1;
@@ -100,6 +111,8 @@ export function buildPdfSections(opts: { html: string; model: HeaderFooterModel;
     footer: PdfSectionPayload["footer"];
     /** Section này bắt đầu trang mới (không phải liền mạch). */
     newPage: boolean;
+    /** Chú thích cuối trang của phần này (Main đặt ở chân trang chứa tham chiếu). */
+    notes: PageFootnote[];
   }
   const parts: Part[] = chunks.map((c, ci) => {
     const sec = m.sections[c.section];
@@ -120,13 +133,14 @@ export function buildPdfSections(opts: { html: string; model: HeaderFooterModel;
     const tallest = (kind: HFKind) => Math.max(0, ...(["default", "first", "even"] as const).map((t) => partHeightPt(effectivePart(m, c.section, kind, t))));
     const hh = tallest("header");
     const fh = tallest("footer");
-    if (hh > 0 && g.hd + hh + 2 > g.mt) g = { ...g, mt: g.hd + hh + 2 };
-    if (fh > 0 && g.fd + fh + 2 > g.mb) g = { ...g, mb: g.fd + fh + 2 };
+    // Giới hạn: lề trên + lề dưới luôn chừa ít nhất 72 pt cho nội dung (đầu trang quá cao không đẩy thân ra khỏi trang).
+    const room = (other: number) => Math.max(g.h * 0.1, g.h - other - 72);
+    if (hh > 0 && g.hd + hh + 2 > g.mt) g = { ...g, mt: Math.min(room(g.mb), g.hd + hh + 2) };
+    if (fh > 0 && g.fd + fh + 2 > g.mb) g = { ...g, mb: Math.min(room(g.mt), g.fd + fh + 2) };
     let body = c.html.replace(/\sdata-tk-(?:id|table)="[^"]*"/g, "");
-    // Chú thích cuối trang: in cuối section chứa tham chiếu; chú thích cuối tài liệu: sau nội dung cuối cùng.
-    if (opts.print) body += footnotesBlock(body, opts.print);
+    const notes = c.notes;
+    // Chú thích cuối tài liệu: sau nội dung cuối cùng.
     if (ci === chunks.length - 1) body += endnotes;
-    if (opts.final) body = resolveRevisions(body, "accept");
     const titlePg = !!sec?.titlePg;
     const start = pg?.start === "evenPage" || pg?.start === "oddPage" ? pg.start : undefined;
     return {
@@ -139,6 +153,7 @@ export function buildPdfSections(opts: { html: string; model: HeaderFooterModel;
       header: variants(m, c.section, "header", titlePg),
       footer: variants(m, c.section, "footer", titlePg),
       newPage: pg?.start !== "continuous",
+      notes,
     };
   });
   // Section liền kề tương thích (cùng khổ/lề, cùng đầu/chân trang, không trang đầu riêng, không đánh số lại, không
@@ -150,14 +165,19 @@ export function buildPdfSections(opts: { html: string; model: HeaderFooterModel;
   const joined: Part[] = [];
   for (const p of parts) {
     const prev = joined[joined.length - 1];
-    if (prev && compatible(prev, p)) prev.body += `${p.newPage ? '<div class="dx-sect-break" style="break-before:page"></div>' : ""}${p.body}`;
-    else joined.push({ ...p });
+    // Đánh số chú thích lại mỗi section: không gộp section có chú thích (số trên trang phải khớp section).
+    const restartSect = opts.print?.footnoteRestart === "eachSect" && (p.notes.length > 0 || (prev?.notes.length ?? 0) > 0);
+    if (prev && !restartSect && compatible(prev, p)) {
+      prev.body += `${p.newPage ? '<div class="dx-sect-break" style="break-before:page"></div>' : ""}${p.body}`;
+      prev.notes = [...prev.notes, ...p.notes];
+    } else joined.push({ ...p, notes: [...p.notes] });
   }
   // Vẫn quá nhiều section khác nhau: gộp phần đuôi vào section trước (giữ ngắt trang) — bản in giữ nội dung,
   // đầu/chân trang của phần gộp theo section đứng trước.
   while (joined.length > MAX_PDF_SECTIONS) {
     const p = joined.pop()!;
     joined[joined.length - 1].body += `<div class="dx-sect-break" style="break-before:page"></div>${p.body}`;
+    joined[joined.length - 1].notes.push(...p.notes);
   }
   const f = (n: number) => n.toFixed(2);
   return joined.map((p) => ({
@@ -170,6 +190,8 @@ export function buildPdfSections(opts: { html: string; model: HeaderFooterModel;
     heightPt: p.g.h,
     marginLeftPt: p.g.ml,
     marginRightPt: p.g.mr,
+    marginTopPt: p.g.mt,
+    marginBottomPt: p.g.mb,
     headerPt: p.g.hd,
     footerPt: p.g.fd,
     titlePg: p.titlePg,
@@ -178,6 +200,7 @@ export function buildPdfSections(opts: { html: string; model: HeaderFooterModel;
     ...(p.start ? { start: p.start } : {}),
     header: p.header,
     footer: p.footer,
+    ...(p.notes.length ? { footnotes: p.notes, ...(opts.print?.footnoteRestart === "eachPage" ? { footnoteRestartPage: true, footnoteFmt: opts.print.footnoteFmt } : {}) } : {}),
   }));
 }
 

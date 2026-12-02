@@ -1,3 +1,4 @@
 # Tài sản của @taki/pdf-ops
 
 - `JetBrainsMono-Regular.ttf` — JetBrains Mono 2.304, © 2020 The JetBrains Mono Project Authors, giấy phép SIL Open Font License 1.1 (`OFL-JetBrainsMono.txt`). Dùng làm phông (nhúng dạng subset) cho **lớp chữ vô hình** của PDF tìm kiếm được sau OCR: phông có đủ chữ tiếng Việt dựng sẵn nên bảng ToUnicode trả đúng chữ khi sao chép; là phông đơn cách nên dễ co giãn theo hộp bao của từng từ. Chữ không hiển thị (Tr 3) nên hình dáng glyph không ảnh hưởng hình ảnh trang.
+- `LiberationSans-Regular.ttf` — Liberation Sans 2.1.5 (Regular), © 2012 Red Hat, Inc. (Reserved Font Name Liberation), dữ liệu số hóa © 2010 Google Corporation; giấy phép SIL Open Font License 1.1 (`OFL-LiberationSans.txt`). Phông tỉ lệ, cùng số đo với Arial, có đủ chữ tiếng Việt dựng sẵn. Dùng (nhúng dạng subset) làm **phông thay thế khi sửa chữ trong PDF** (PDF-04) khi phông gốc của tệp không có đủ glyph cho chữ mới.

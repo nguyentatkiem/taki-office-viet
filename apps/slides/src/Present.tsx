@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Deck, Shape, Slide } from "@taki/pptx-engine";
 import { Icon } from "@taki/ui";
 import { px, SlideView } from "./render";
+import { hiddenShapes, playStep, stepInfo, type AnimView } from "./animPlay";
 
 /** Đọc dữ liệu media trong gói (đường dẫn part) — trả null nếu không có. */
 export type MediaLoader = (partPath: string) => Promise<Uint8Array | null>;
@@ -62,13 +63,25 @@ export function transitionStyle(slide: Slide | undefined): { className: string; 
   return { className: `ps-tr ps-tr-${t.type}${dir}`, style: { animationDuration: `${Math.max(100, t.duration)}ms` } };
 }
 
-function ScaledSlide({ slide, deck, width, loader, animate, media }: { slide: Slide; deck: Deck; width: number; loader?: MediaLoader; animate?: boolean; media?: boolean }) {
+function ScaledSlide({ slide, deck, width, loader, animate, media, anim }: { slide: Slide; deck: Deck; width: number; loader?: MediaLoader; animate?: boolean; media?: boolean; anim?: AnimView }) {
   const sw = px(deck.size.cx);
   const sh = px(deck.size.cy);
   const scale = width / sw;
   const tr = animate ? transitionStyle(slide) : { className: "", style: {} };
+  const host = useRef<HTMLDivElement>(null);
+  const scope = useId();
+  const hidden = anim?.anims.length ? hiddenShapes(anim) : null;
+  const latest = useRef({ anim, slide, size: deck.size });
+  latest.current = { anim, slide, size: deck.size };
+  // Chạy hiệu ứng của bước vừa bấm; đổi bước/slide thì hủy hiệu ứng cũ. Không chạy lại khi chỉ vẽ lại (đồng hồ…).
+  useLayoutEffect(() => {
+    const l = latest.current;
+    if (!l.anim || l.anim.play === null || !host.current) return;
+    return playStep(host.current, l.anim, l.slide.shapes, l.size);
+  }, [anim?.play, anim?.step, slide.key]);
   return (
-    <div style={{ width: sw * scale, height: sh * scale, position: "relative", overflow: "hidden", background: "#000" }}>
+    <div ref={host} data-anim-scope={scope} style={{ width: sw * scale, height: sh * scale, position: "relative", overflow: "hidden", background: "#000" }}>
+      {hidden && hidden.size > 0 && <style>{[...hidden].map((id) => `[data-anim-scope="${scope}"] [data-shape="${CSS.escape(id)}"]{visibility:hidden}`).join("")}</style>}
       <div key={slide.key} className={tr.className} style={{ ...tr.style, position: "absolute", inset: 0 }}>
         <div style={{ transform: `scale(${scale})`, transformOrigin: "0 0", position: "absolute", width: sw, height: sh }}>
           <SlideView slide={slide} deck={deck} />
@@ -93,7 +106,14 @@ function fmtTime(sec: number) {
 export function Present({ deck, startIndex, onExit, presenter: presenterInit = false, loadMedia }: { deck: Deck; startIndex: number; onExit: (lastIndex: number) => void; presenter?: boolean; loadMedia?: MediaLoader }) {
   const visible = useMemo(() => deck.slides.map((s, i) => ({ s, i })).filter((x) => !x.s.hidden), [deck.slides]);
   const startPos = Math.max(0, visible.findIndex((x) => x.i >= startIndex));
-  const [pos, setPos] = useState(startPos);
+  // Vị trí trình chiếu: slide (pos), số bước hoạt ảnh đã chạy (step), bước đang chạy hiệu ứng (play).
+  const enterAt = useCallback((p: number) => {
+    const { auto } = stepInfo(visible[p]?.s.anims);
+    return { pos: p, step: auto, play: auto ? 0 : null } as { pos: number; step: number; play: number | null };
+  }, [visible]);
+  const [nav, setNav] = useState(() => enterAt(startPos));
+  const pos = nav.pos;
+  const setPos = useCallback((p: number) => setNav(enterAt(p)), [enterAt]);
   const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight });
   const [controls, setControls] = useState(true);
   const [presenter, setPresenter] = useState(presenterInit);
@@ -116,7 +136,17 @@ export function Present({ deck, startIndex, onExit, presenter: presenterInit = f
     l.onExit(l.visible[l.pos]?.i ?? l.startIndex);
   }, []);
 
-  const go = useCallback((d: number) => setPos((p) => Math.min(visible.length - 1, Math.max(0, p + d))), [visible.length]);
+  // Tiến: chạy bước hoạt ảnh kế tiếp của slide, hết bước mới sang slide sau. Lùi: bỏ bước vừa chạy, hết thì về slide trước (trạng thái cuối).
+  const go = useCallback((d: number) => setNav((n) => {
+    const { total, auto } = stepInfo(visible[n.pos]?.s.anims);
+    if (d > 0) {
+      if (n.step < total) return { pos: n.pos, step: n.step + 1, play: n.step };
+      return n.pos < visible.length - 1 ? enterAt(n.pos + 1) : n;
+    }
+    if (n.step > auto) return { pos: n.pos, step: n.step - 1, play: null };
+    if (n.pos <= 0) return n;
+    return { pos: n.pos - 1, step: stepInfo(visible[n.pos - 1].s.anims).total, play: null };
+  }), [visible, enterAt]);
 
   const poke = useCallback(() => {
     setControls(true);
@@ -173,6 +203,14 @@ export function Present({ deck, startIndex, onExit, presenter: presenterInit = f
 
   const cur = visible[pos];
   const next = visible[pos + 1];
+  const curInfo = stepInfo(cur?.s.anims);
+  const curAnim: AnimView | undefined = cur?.s.anims?.length ? { anims: cur.s.anims, step: nav.step, play: nav.play } : undefined;
+  // Xem trước trong chế độ người thuyết trình: bước hoạt ảnh kế tiếp của slide hiện tại, nếu hết thì slide sau.
+  const preview = cur && nav.step < curInfo.total
+    ? { slide: cur.s, anim: { anims: cur.s.anims!, step: nav.step + 1, play: null } as AnimView, label: `Bước hoạt ảnh kế tiếp (${nav.step + 1}/${curInfo.total})` }
+    : next
+      ? { slide: next.s, anim: next.s.anims?.length ? ({ anims: next.s.anims, step: stepInfo(next.s.anims).auto, play: null } as AnimView) : undefined, label: "Slide kế tiếp" }
+      : null;
   const sw = px(deck.size.cx);
   const sh = px(deck.size.cy);
   const scale = Math.min(size.w / sw, size.h / sh);
@@ -194,8 +232,8 @@ export function Present({ deck, startIndex, onExit, presenter: presenterInit = f
         // Cùng một cây cho cả hai chế độ: bật/tắt P không gắn lại slide hiện tại → video/âm thanh tiếp tục phát.
         <div className={presenter ? "ps-presenter" : "ps-single"}>
           <div className={presenter ? "ps-presenter-main" : "ps-single"}>
-            {presenter && <div className="ps-presenter-label">Slide hiện tại · {pos + 1} / {visible.length}</div>}
-            <ScaledSlide slide={cur.s} deck={deck} width={presenter ? Math.min(size.w * 0.62, (size.h - 120) * (sw / sh)) : sw * scale} loader={loadMedia} animate media />
+            {presenter && <div className="ps-presenter-label">Slide hiện tại · {pos + 1} / {visible.length}{curInfo.total ? ` · hoạt ảnh ${nav.step}/${curInfo.total}` : ""}</div>}
+            <ScaledSlide slide={cur.s} deck={deck} width={presenter ? Math.min(size.w * 0.62, (size.h - 120) * (sw / sh)) : sw * scale} loader={loadMedia} animate media anim={curAnim} />
           </div>
           {presenter && (
             <div className="ps-presenter-side">
@@ -203,8 +241,8 @@ export function Present({ deck, startIndex, onExit, presenter: presenterInit = f
                 <Icon name="clock" size={18} /> {fmtTime(elapsed)}
                 <span className="ps-presenter-clock">{new Date(now).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}</span>
               </div>
-              <div className="ps-presenter-label">Slide kế tiếp</div>
-              {next ? <ScaledSlide slide={next.s} deck={deck} width={Math.min(size.w * 0.3, 420)} /> : <div className="ps-presenter-none">Hết bài trình chiếu</div>}
+              <div className="ps-presenter-label">{preview?.label ?? "Slide kế tiếp"}</div>
+              {preview ? <ScaledSlide key={`pv-${preview.slide.key}`} slide={preview.slide} deck={deck} width={Math.min(size.w * 0.3, 420)} anim={preview.anim} /> : <div className="ps-presenter-none">Hết bài trình chiếu</div>}
               <div className="ps-presenter-label">Ghi chú</div>
               <div className="ps-presenter-notes">{cur.s.notesText?.trim() ? cur.s.notesText : <em>(Slide này không có ghi chú)</em>}</div>
               <div className="ps-presenter-hint">P: tắt chế độ người thuyết trình · ←/→: chuyển slide · Esc: thoát</div>
@@ -213,9 +251,9 @@ export function Present({ deck, startIndex, onExit, presenter: presenterInit = f
         </div>
       )}
       <div className="ps-present-pill" role="toolbar" aria-label="Điều khiển trình chiếu">
-        <button type="button" aria-label="Slide trước" onClick={() => go(-1)} disabled={pos === 0}><Icon name="chevronLeft" size={18} /></button>
+        <button type="button" aria-label="Slide trước" onClick={() => go(-1)} disabled={pos === 0 && nav.step <= curInfo.auto}><Icon name="chevronLeft" size={18} /></button>
         <span aria-live="polite">{visible.length ? pos + 1 : 0} / {visible.length}</span>
-        <button type="button" aria-label="Slide sau" onClick={() => go(1)} disabled={pos >= visible.length - 1}><Icon name="chevronRight" size={18} /></button>
+        <button type="button" aria-label="Slide sau" onClick={() => go(1)} disabled={pos >= visible.length - 1 && nav.step >= curInfo.total}><Icon name="chevronRight" size={18} /></button>
         <span className="ps-present-sep" />
         <button type="button" aria-pressed={presenter} aria-label="Chế độ người thuyết trình (P)" title="Chế độ người thuyết trình (P)" onClick={() => setPresenter((v) => !v)}><Icon name="note" size={18} /></button>
         <button type="button" aria-label="Thoát trình chiếu (Esc)" title="Thoát trình chiếu (Esc)" onClick={exit}><Icon name="slide" size={18} /></button>

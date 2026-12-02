@@ -4,7 +4,7 @@ import { formatValue } from "./format";
 import { recalc } from "./formula";
 import { injectCharts, readCharts, sheetPathsOf } from "./charts";
 import { readCondFormats, writeCondFormats } from "./condfmt";
-import { DEFAULT_COL_PX, key, newSheet, parseKey, parseRangeA1, typeOf, usedExtent, type BorderLine, type CellBorder, type CellModel, type CellStyle, type CellValue, type FilterColumnModel, type SheetModel, type WorkbookModel } from "./model";
+import { DEFAULT_COL_PX, key, newSheet, parseKey, parseRangeA1, typeOf, usedExtent, type BorderLine, type CellBorder, type CellModel, type CellStyle, type CellValue, type CfRule, type CfValue, type FilterColumnModel, type SheetModel, type WorkbookModel } from "./model";
 import { readValidations, writeValidations } from "./validation";
 import { alignPivotFieldsToHeaders, injectPivots, readPivots } from "./pivot";
 
@@ -202,6 +202,211 @@ function readDefinedNames(wb: ExcelJS.Workbook): Record<string, string> {
   return out;
 }
 
+interface CfBlock {
+  sqref: string;
+  type: string;
+  priority: number;
+  vals: (string | undefined)[];
+  gte: (boolean | undefined)[];
+  showValue?: boolean;
+  /** Kiểu mốc ở khối x14 (thanh dữ liệu). */
+  types?: string[];
+}
+const unXml = (v: string) => v.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+
+/** Khối cfRule (thanh dữ liệu / biểu tượng / thang màu) trong XML sheet, cả phần thường và phần mở rộng x14. */
+function cfBlocks(xml: string): CfBlock[] {
+  const out: CfBlock[] = [];
+  const keep = (type: string) => ["dataBar", "iconSet", "colorScale"].includes(type);
+  for (const cf of xml.matchAll(/<conditionalFormatting\b[^>]*sqref="([^"]+)"[^>]*>([\s\S]*?)<\/conditionalFormatting>/g)) {
+    for (const r of cf[2].matchAll(/<cfRule\b([^>]*)>([\s\S]*?)<\/cfRule>/g)) {
+      const type = /\btype="([^"]+)"/.exec(r[1])?.[1] ?? "";
+      if (!keep(type)) continue;
+      const cfvos = [...r[2].matchAll(/<cfvo\b([^>]*?)\/?>/g)].map((m) => m[1]);
+      const sv = /<(?:dataBar|iconSet)\b[^>]*\bshowValue="(0|1|false|true)"/.exec(r[2])?.[1];
+      // Thanh dữ liệu: kiểu mốc thật (autoMin/autoMax) nằm ở khối x14 tương ứng.
+      const xid = type === "dataBar" ? /<x14:id>([^<]+)<\/x14:id>/.exec(r[2])?.[1] : undefined;
+      const xr = xid ? new RegExp(`<x14:cfRule\\b[^>]*\\bid="${xid.replace(/[{}-]/g, "\\$&")}"[^>]*>([\\s\\S]*?)<\/x14:cfRule>`).exec(xml) : null;
+      const xtypes = xr ? [...xr[1].matchAll(/<x14:cfvo\b[^>]*\btype="([^"]+)"/g)].map((m) => m[1]) : undefined;
+      out.push({
+        ...(xtypes?.length ? { types: xtypes } : {}),
+        sqref: cf[1],
+        type,
+        priority: Number(/\bpriority="(\d+)"/.exec(r[1])?.[1] ?? 0),
+        vals: cfvos.map((a) => { const v = /\bval="([^"]*)"/.exec(a)?.[1]; return v === undefined ? undefined : unXml(v); }),
+        gte: cfvos.map((a) => { const g = /\bgte="(0|1|false|true)"/.exec(a)?.[1]; return g === undefined ? undefined : g === "1" || g === "true"; }),
+        ...(sv !== undefined ? { showValue: sv === "1" || sv === "true" } : {}),
+      });
+    }
+  }
+  for (const cf of xml.matchAll(/<x14:conditionalFormatting\b[^>]*>([\s\S]*?)<\/x14:conditionalFormatting>/g)) {
+    const sqref = /<xm:sqref>([^<]+)<\/xm:sqref>/.exec(cf[1])?.[1] ?? "";
+    for (const r of cf[1].matchAll(/<x14:cfRule\b([^>]*)>([\s\S]*?)<\/x14:cfRule>/g)) {
+      const type = /\btype="([^"]+)"/.exec(r[1])?.[1] ?? "";
+      if (type !== "iconSet") continue; // thanh dữ liệu x14 đi kèm khối thường (đã đọc ở trên)
+      const cfvos = [...r[2].matchAll(/<x14:cfvo\b([^>]*?)(?:\/>|>([\s\S]*?)<\/x14:cfvo>)/g)];
+      const sv = /<x14:iconSet\b[^>]*\bshowValue="(0|1|false|true)"/.exec(r[2])?.[1];
+      out.push({
+        sqref,
+        type,
+        priority: Number(/\bpriority="(\d+)"/.exec(r[1])?.[1] ?? 0),
+        vals: cfvos.map((m) => { const f = /<xm:f>([\s\S]*?)<\/xm:f>/.exec(m[2] ?? "")?.[1]; return f === undefined ? undefined : unXml(f); }),
+        gte: cfvos.map((m) => { const g = /\bgte="(0|1|false|true)"/.exec(m[1])?.[1]; return g === undefined ? undefined : g === "1" || g === "true"; }),
+        ...(sv !== undefined ? { showValue: sv === "1" || sv === "true" } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+/** ExcelJS ép mốc cfvo thành số (mất công thức như $B$1), bỏ gte và showValue của dataBar — bù lại từ XML gốc. */
+function patchCfFromXml(s: SheetModel, xml: string) {
+  const blocks = cfBlocks(xml);
+  const used = new Set<number>();
+  for (const rule of s.condFormats ?? []) {
+    const type = rule.kind === "dataBar" ? "dataBar" : rule.kind === "iconSet" ? "iconSet" : rule.scaleCfvo ? "colorScale" : "";
+    if (!type) continue;
+    const i = blocks.findIndex((b, j) => !used.has(j) && b.type === type && b.sqref.replace(/\$/g, "") === rule.ref.replace(/\$/g, ""));
+    if (i < 0) continue;
+    used.add(i);
+    const b = blocks[i];
+    const fix = (list: CfValue[]) =>
+      list.map((cv, k) => {
+        const raw = b.vals[k];
+        let out: CfValue = cv;
+        if (raw !== undefined) {
+          const n = Number(raw);
+          out = { ...out, value: raw.trim() !== "" && Number.isFinite(n) ? n : raw };
+        }
+        if (b.gte[k] === false) out = { ...out, gte: false };
+        return out;
+      });
+    if (rule.kind === "dataBar" && rule.bar) {
+      let [min, max] = fix([rule.bar.min, rule.bar.max]);
+      if (b.types?.[0] === "autoMin") min = { type: "autoMin" };
+      if (b.types?.[1] === "autoMax") max = { type: "autoMax" };
+      rule.bar = { ...rule.bar, min, max, ...(b.showValue === false ? { hideValue: true } : {}) };
+    } else if (rule.kind === "iconSet" && rule.icons) rule.icons = { ...rule.icons, cfvo: fix(rule.icons.cfvo), ...(b.showValue === false ? { hideValue: true } : {}) };
+    else if (rule.scaleCfvo) rule.scaleCfvo = fix(rule.scaleCfvo);
+  }
+}
+
+/** Thêm gte="0" vào cfvo thứ k của một khối cfRule (thường hoặc x14). */
+function setGteInRule(block: string, cfvoTag: "cfvo" | "x14:cfvo", flags: (boolean | undefined)[]): string {
+  let k = 0;
+  const re = new RegExp(`<${cfvoTag}\\b([^>]*?)(\\/?)>`, "g");
+  return block.replace(re, (m, attrs: string, slash: string) => {
+    const off = flags[k++] === false;
+    if (!off || /\bgte=/.test(attrs)) return m;
+    return `<${cfvoTag}${attrs} gte="0"${slash}>`;
+  });
+}
+
+/** Ghi lại những gì ExcelJS không ghi: showValue="0" (thanh dữ liệu) và gte="0" (mốc biểu tượng). Quy tắc của sheet có ưu tiên 1..n theo thứ tự. */
+const X14_NS = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+const XM_NS = "http://schemas.microsoft.com/office/excel/2006/main";
+const argbOf = (hex: string) => "FF" + hex.replace(/^#/, "").toUpperCase();
+
+/** Khối x14:conditionalFormatting cho thanh dữ liệu (Excel 2010+: số âm, trục, tô đặc, viền, autoMin/autoMax). */
+function x14DataBarBlock(r: CfRule, id: string): string {
+  const b = r.bar!;
+  const cfvo = (c: CfValue) => `<x14:cfvo type="${c.type}"${c.gte === false ? ' gte="0"' : ""}${c.value !== undefined ? `><xm:f>${xmlAttr(String(c.value))}</xm:f></x14:cfvo>` : "/>"}`;
+  const attrs = [
+    'minLength="0" maxLength="100"',
+    b.border ? 'border="1"' : "",
+    b.gradient ? "" : 'gradient="0"',
+    b.direction === "rightToLeft" ? 'direction="rightToLeft"' : "",
+    b.negColor ? 'negativeBarColorSameAsPositive="0"' : "",
+    b.axis !== "auto" ? `axisPosition="${b.axis === "middle" ? "middle" : "none"}"` : "",
+  ].filter(Boolean).join(" ");
+  const kids = [
+    cfvo(b.min),
+    cfvo(b.max),
+    b.border ? `<x14:borderColor rgb="${argbOf(b.borderColor ?? b.color)}"/>` : "",
+    b.negColor ? `<x14:negativeFillColor rgb="${argbOf(b.negColor)}"/>` : "",
+    b.axis !== "none" ? `<x14:axisColor rgb="${argbOf(b.axisColor ?? "#000000")}"/>` : "",
+  ].join("");
+  return `<x14:conditionalFormatting xmlns:xm="${XM_NS}"><x14:cfRule type="dataBar" id="${id}"><x14:dataBar ${attrs}>${kids}</x14:dataBar></x14:cfRule><xm:sqref>${xmlAttr(r.ref)}</xm:sqref></x14:conditionalFormatting>`;
+}
+
+/**
+ * Bù phần ExcelJS không ghi: showValue="0" (chỉ hiện thanh/biểu tượng), gte="0" của mốc bộ biểu tượng,
+ * và khối x14 của thanh dữ liệu (ExcelJS chỉ ghi khi tô đặc → thanh chuyển màu mất màu số âm/trục).
+ */
+async function writeCfExtras(bytes: Uint8Array, model: WorkbookModel): Promise<Uint8Array> {
+  const needs = (r: CfRule) => r.kind === "dataBar" || !!r.stopIfTrue || (r.kind === "iconSet" && (r.icons?.cfvo.some((c) => c.gte === false) || r.icons?.hideValue));
+  const targets = model.sheets.filter((s) => s.condFormats?.some(needs));
+  if (!targets.length) return bytes;
+  const zip = await JSZip.loadAsync(bytes);
+  const paths = await sheetPathsOf(zip);
+  for (const s of targets) {
+    const p = paths.get(s.name);
+    if (!p) continue;
+    let xml = await zip.file(p)!.async("string");
+    const before = xml;
+    const blocks: string[] = [];
+    const seen = new Map<string, number>();
+    s.condFormats!.forEach((r, i) => {
+      if (!needs(r)) return;
+      // Ưu tiên thật đã ghi (giữ ưu tiên gốc khi không sửa — không nhất thiết là 1..n).
+      const pr = r.priority ?? i + 1;
+      if (r.stopIfTrue) {
+        const re = new RegExp(`(<(?:x14:)?cfRule\\b(?![^>]*stopIfTrue)[^>]*\\bpriority="${pr}")`, "g");
+        xml = xml.replace(re, '$1 stopIfTrue="1"');
+      }
+      if (r.kind === "iconSet" && r.icons?.hideValue) {
+        xml = xml.replace(new RegExp(`(<cfRule\\b[^>]*\\btype="iconSet"[^>]*\\bpriority="${pr}"[^>]*>\\s*<iconSet)(?![^>]*showValue)`), '$1 showValue="0"');
+        xml = xml.replace(new RegExp(`(<x14:cfRule\\b[^>]*\\btype="iconSet"[^>]*\\bpriority="${pr}"[^>]*>\\s*<x14:iconSet)(?![^>]*showValue)`), '$1 showValue="0"');
+      }
+      if (r.kind === "dataBar") {
+        if (r.bar?.hideValue) {
+          const re = new RegExp(`(<cfRule\\b[^>]*\\btype="dataBar"[^>]*\\bpriority="${pr}"[^>]*>\\s*<dataBar)(?![^>]*showValue)`);
+          xml = xml.replace(re, '$1 showValue="0"');
+        }
+        if (!r.bar) return;
+        // Quy tắc thanh dữ liệu thứ n của vùng này trong XML cổ điển.
+        const nth = seen.get(r.ref) ?? 0;
+        seen.set(r.ref, nth + 1);
+        const cfRe = new RegExp(`(<conditionalFormatting\\b[^>]*\\bsqref="${xmlAttr(r.ref).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"[^>]*>)([\\s\\S]*?)(<\\/conditionalFormatting>)`);
+        xml = xml.replace(cfRe, (_m, open: string, body: string, close: string) => {
+          let k = -1;
+          const nb = body.replace(/<cfRule\b[^>]*\btype="dataBar"[^>]*>[\s\S]*?<\/cfRule>/g, (rule) => {
+            if (++k !== nth) return rule;
+            // Mốc autoMin/autoMax không hợp lệ ở phần cổ điển.
+            let out = rule.replace(/<cfvo type="autoMin"/g, '<cfvo type="min"').replace(/<cfvo type="autoMax"/g, '<cfvo type="max"');
+            const idm = /<x14:id>([^<]+)<\/x14:id>/.exec(out);
+            if (idm && xml.includes(`<x14:cfRule type="dataBar" id="${idm[1]}"`)) return out;
+            // Đúng MỘT extLst: bỏ extLst ExcelJS ghi (id rỗng/không có khối) rồi ghi lại.
+            const id = idm?.[1] ?? `{${globalThis.crypto.randomUUID().toUpperCase()}}`;
+            out = out.replace(/<extLst>[\s\S]*?<\/extLst>/g, "").replace(/<\/cfRule>$/, `<extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" xmlns:x14="${X14_NS}"><x14:id>${id}</x14:id></ext></extLst></cfRule>`);
+            blocks.push(x14DataBarBlock(r, id));
+            return out;
+          });
+          return open + nb + close;
+        });
+        return;
+      }
+      if (r.kind !== "iconSet" || !r.icons?.cfvo.some((c) => c.gte === false)) return;
+      const flags = r.icons.cfvo.map((c) => c.gte);
+      xml = xml.replace(new RegExp(`<cfRule\\b[^>]*\\btype="iconSet"[^>]*\\bpriority="${pr}"[^>]*>[\\s\\S]*?<\\/cfRule>`), (m) => setGteInRule(m, "cfvo", flags));
+      xml = xml.replace(new RegExp(`<x14:cfRule\\b[^>]*\\btype="iconSet"[^>]*\\bpriority="${pr}"[^>]*>[\\s\\S]*?<\\/x14:cfRule>`), (m) => setGteInRule(m, "x14:cfvo", flags));
+    });
+    if (blocks.length) {
+      const all = blocks.join("");
+      const tail = /<extLst>((?:(?!<extLst>)[\s\S])*)<\/extLst>(\s*<\/worksheet>)$/.exec(xml);
+      if (tail && tail[1].includes("</x14:conditionalFormattings>")) {
+        const inner = tail[1].replace("</x14:conditionalFormattings>", all + "</x14:conditionalFormattings>");
+        xml = xml.slice(0, tail.index) + `<extLst>${inner}</extLst>` + tail[2];
+      } else {
+        const ext = `<ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="${X14_NS}"><x14:conditionalFormattings>${all}</x14:conditionalFormattings></ext>`;
+        xml = tail ? xml.slice(0, tail.index) + `<extLst>${ext}${tail[1]}</extLst>` + tail[2] : xml.replace(/<\/worksheet>\s*$/, `<extLst>${ext}</extLst></worksheet>`);
+      }
+    }
+    if (xml !== before) zip.file(p, xml);
+  }
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}
+
 /** Điều kiện lọc (filterColumn) của AutoFilter trong XML sheet — ExcelJS không đọc phần này. */
 async function readFilterColumns(zip: JSZip, sheetPath: string): Promise<Record<number, FilterColumnModel> | undefined> {
   const xml = await zip.file(sheetPath)?.async("string");
@@ -277,6 +482,12 @@ export async function loadXlsx(bytes: Uint8Array): Promise<LoadResult> {
         if (fc && Object.keys(fc).length) s.filterCols = fc;
       }
       const x = await zip.file(p)?.async("string");
+      if (x && s.condFormats?.some((r) => r.kind === "dataBar" || r.kind === "iconSet" || r.scaleCfvo)) patchCfFromXml(s, x);
+      if (x && s.condFormats?.length && /stopIfTrue="(1|true)"/.test(x)) {
+        // ExcelJS không đọc stopIfTrue: lấy theo ưu tiên (duy nhất trong sheet).
+        const stop = new Set([...x.matchAll(/<(?:x14:)?cfRule\b[^>]*>/g)].map((m) => m[0]).filter((t) => /\bstopIfTrue="(1|true)"/.test(t)).map((t) => Number(/\bpriority="(\d+)"/.exec(t)?.[1])));
+        for (const r of s.condFormats) if (r.priority !== undefined && stop.has(r.priority)) r.stopIfTrue = true;
+      }
       if (x) cfXml += (x.match(/<cfRule\b/g) ?? []).length + (x.match(/<x14:cfRule\b/g) ?? []).length;
     }
     const cfLoaded = sheets.reduce((n, s) => n + (s.condFormats?.length ?? 0), 0);
@@ -487,6 +698,7 @@ export async function saveXlsx(model: WorkbookModel, handle?: XlsxHandle): Promi
   const buf = await wb.xlsx.writeBuffer();
   let out = new Uint8Array(buf as ArrayBuffer);
   out = await writeFilterColumns(out, model);
+  out = await writeCfExtras(out, model);
   out = await injectCharts(out, model);
   out = await injectPivots(out, model);
   return out;

@@ -3,7 +3,9 @@ import { TakiError, stripExt } from "@taki/core";
 import { exportDocx } from "@taki/docx-engine";
 import {
   addOcrTextLayer,
-  bboxToOriginal,
+  bboxThrough,
+  shouldDeskew,
+  skewToOriginal,
   composeAffine,
   invertAffine,
   rotatedToOriginal,
@@ -25,7 +27,7 @@ import {
   type TextItem,
 } from "@taki/pdf-ops";
 import { Banner, Button, Icon, ToolButton, escapeHtml, type EditorHost } from "@taki/ui";
-import { OcrSession, detectOrientation, ocrLayerFont, rotateCanvas } from "./ocr";
+import { OcrSession, detectOrientation, estimateSkewOf, ocrLayerFont, rotateArbitrary, rotateCanvas } from "./ocr";
 import { rasterize, type PDFDocumentProxy, type PageSize, type PdfPermissions } from "./pdfjs";
 
 type Mode = "ocr" | "convert";
@@ -35,6 +37,13 @@ type Out = "docx" | "md" | "txt" | "pdf";
 const OCR_DPI = 200;
 /** Ảnh OCR tối đa ~40 triệu điểm ảnh: trang khổ lớn (ảnh chụp, bản vẽ) được dựng ở dpi thấp hơn. */
 const OCR_MAX_PIXELS = 40_000_000;
+/** Ảnh trang làm thẳng → JPEG (chất lượng 0,9) để thay ảnh trong bản sao. */
+function canvasToJpeg(c: HTMLCanvasElement): Promise<Uint8Array> {
+  return new Promise((resolve, reject) =>
+    c.toBlob((b) => (b ? b.arrayBuffer().then((ab) => resolve(new Uint8Array(ab)), reject) : reject(new Error("toBlob"))), "image/jpeg", 0.9),
+  );
+}
+
 export function ocrDpi(size: { width: number; height: number } | undefined): number {
   if (!size || !(size.width > 0) || !(size.height > 0)) return OCR_DPI;
   const px = (size.width / 72) * (size.height / 72) * OCR_DPI * OCR_DPI;
@@ -88,7 +97,31 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
   /** Ma trận ảnh OCR → không gian PDF của từng trang (nghịch đảo viewport của pdf.js lúc dựng ảnh). */
   const xforms = useRef<Record<number, Affine>>({});
   /** Hướng chữ đã dò của từng trang (góc xoay ảnh theo chiều kim đồng hồ) và kích thước ảnh OCR gốc. */
-  const orient = useRef<Record<number, { deg: Orientation; w: number; h: number; dpi: number }>>({});
+  const orient = useRef<
+    Record<
+      number,
+      {
+        deg: Orientation;
+        w: number;
+        h: number;
+        dpi: number;
+        /** Góc chỉnh nghiêng (độ, chiều kim đồng hồ) đã áp lên ảnh trước OCR; 0 = không chỉnh. */
+        skew: number;
+        /** Ảnh đã đưa vào OCR → ảnh trang như hiển thị (điểm ảnh). */
+        toOrig: Affine;
+        /** Ảnh trang (điểm ảnh) → không gian PDF. */
+        pxToPdf: Affine;
+        /** Kích thước ảnh sau xoay 90° (trước chỉnh nghiêng) và ảnh đã chỉnh nghiêng (mở rộng khung). */
+        baseW: number;
+        baseH: number;
+        imgW: number;
+        imgH: number;
+      }
+    >
+  >({});
+  const [deskew, setDeskew] = useState(true);
+  const [straightenSaved, setStraightenSaved] = useState(false);
+  const [deskewedCount, setDeskewedCount] = useState(0);
   const [autoOrient, setAutoOrient] = useState(true);
   const [rotateSaved, setRotateSaved] = useState(false);
   const [rotatedCount, setRotatedCount] = useState(0);
@@ -124,6 +157,7 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
     xforms.current = {};
     orient.current = {};
     setRotatedCount(0);
+    setDeskewedCount(0);
     setStale(true);
   }, [pdf]);
   useEffect(() => {
@@ -162,8 +196,10 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
     setStale(false);
     setView(0);
     setRotatedCount(0);
+    setDeskewedCount(0);
     orient.current = {};
     let rotated = 0;
+    let deskewed = 0;
     const s = new OcrSession(lang, (p) => setProgress((cur) => ({ label: cur?.label.startsWith("Trang") ? cur.label : statusLabel(p.status), value: p.progress })));
     session.current = s;
     const done: OcrPage[] = [];
@@ -176,27 +212,45 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
         // Dựng ảnh không kèm chú thích/giá trị biểu mẫu: chỉ nội dung trang được nhận dạng vào lớp chữ.
         const dpi = ocrDpi(sizes[pages[k]]);
         const { canvas, viewport } = await rasterize(pdf, pages[k], dpi, { annotations: false });
+        // Chỉnh nghiêng nhỏ (±15°, ước lượng trong Web Worker) TRƯỚC khi nhận dạng — chữ nghiêng làm OCR đọc kém.
+        const straighten = async (base: HTMLCanvasElement): Promise<{ img: HTMLCanvasElement; skew: number }> => {
+          if (!deskew) return { img: base, skew: 0 };
+          setProgress({ label: `Trang ${pages[k] + 1}: đang dò độ nghiêng…`, value: k / pages.length });
+          const e = await estimateSkewOf(base);
+          if (s.isCancelled) throw new TakiError("CANCELED");
+          return shouldDeskew(e) ? { img: rotateArbitrary(base, e.angle), skew: e.angle } : { img: base, skew: 0 };
+        };
+        let base = canvas;
+        let { img, skew } = await straighten(base);
         // recognize() tự ném CANCELED nếu đã hủy trong lúc dựng ảnh trang.
-        let r = await s.recognize(pages[k], canvas);
+        let r = await s.recognize(pages[k], img);
         let deg: Orientation = 0;
         // Trang scan nằm ngang/ngược (không có /Rotate): kết quả 0° kém → dò hướng trên ảnh thu nhỏ rồi nhận dạng lại.
         if (autoOrient && !uprightLooksGood(r)) {
           setProgress({ label: `Trang ${pages[k] + 1}: đang dò hướng chữ…`, value: k / pages.length });
           deg = (await detectOrientation(s, pages[k], canvas, r)).deg;
           if (deg) {
+            base = rotateCanvas(canvas, deg);
+            ({ img, skew } = await straighten(base));
             setProgress({ label: `Trang ${pages[k] + 1}: nhận dạng lại sau khi xoay ${deg}°`, value: k / pages.length });
-            r = await s.recognize(pages[k], rotateCanvas(canvas, deg));
+            r = await s.recognize(pages[k], img);
             rotated++;
           }
         }
-        // Ảnh đã xoay → ảnh gốc → không gian PDF: lớp chữ khớp trang đúng như đang hiển thị.
-        xforms.current[pages[k]] = composeAffine(invertAffine(viewport.transform as Affine), rotatedToOriginal(deg, canvas.width, canvas.height));
-        orient.current[pages[k]] = { deg, w: canvas.width, h: canvas.height, dpi };
+        if (skew) deskewed++;
+        // Ảnh đã chỉnh nghiêng → ảnh đã xoay 90° → ảnh gốc → không gian PDF: lớp chữ khớp trang đúng như đang hiển thị.
+        const toBase: Affine = skew ? skewToOriginal(skew, base.width, base.height, img.width, img.height) : [1, 0, 0, 1, 0, 0];
+        const toOrig = composeAffine(rotatedToOriginal(deg, canvas.width, canvas.height), toBase);
+        const pxToPdf = invertAffine(viewport.transform as Affine);
+        xforms.current[pages[k]] = composeAffine(pxToPdf, toOrig);
+        orient.current[pages[k]] = { deg, w: canvas.width, h: canvas.height, dpi, skew, toOrig, pxToPdf, baseW: base.width, baseH: base.height, imgW: img.width, imgH: img.height };
         done.push(r);
         setResults([...done]);
       }
       setRotatedCount(rotated);
-      host.notify(`Đã nhận dạng ${done.length} trang${rotated ? ` (${rotated} trang nằm ngang/ngược đã được tự xoay để đọc)` : ""}. Hãy kiểm tra các từ được đánh dấu trước khi lưu.`, "success");
+      setDeskewedCount(deskewed);
+      const notes = [rotated ? `${rotated} trang nằm ngang/ngược đã được tự xoay để đọc` : "", deskewed ? `${deskewed} trang nghiêng đã được chỉnh thẳng trước khi nhận dạng` : ""].filter(Boolean);
+      host.notify(`Đã nhận dạng ${done.length} trang${notes.length ? ` (${notes.join("; ")})` : ""}. Hãy kiểm tra các từ được đánh dấu trước khi lưu.`, "success");
     } catch (e) {
       const code = s.isCancelled ? "CANCELED" : (e as { code?: string }).code;
       if (code === "CANCELED") {
@@ -279,7 +333,22 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
       const lw = ocrLayerWords(r, edited[r.page]);
       if (lw.editIgnored) partial++;
       kept += lw.kept;
-      const deg = orient.current[r.page]?.deg ?? 0;
+      const o = orient.current[r.page];
+      const deg = o?.deg ?? 0;
+      if (straightenSaved && o && o.skew) {
+        // Bản sao làm thẳng: dựng lại ảnh trang, chỉnh nghiêng (giữ khung), xoay về hướng hiển thị → thay ảnh trang.
+        setProgress({ label: `Trang ${r.page + 1}: đang làm thẳng ảnh…`, value: 0.3 });
+        const { canvas } = await rasterize(pdf, r.page, o.dpi, { annotations: false });
+        const base = deg ? rotateCanvas(canvas, deg) : canvas;
+        const flat = rotateArbitrary(base, o.skew, false);
+        const shown = deg ? rotateCanvas(flat, ((360 - deg) % 360) as Orientation) : flat;
+        const jpeg = await canvasToJpeg(shown);
+        // Ảnh OCR (khung mở rộng) → ảnh làm thẳng (khung gốc): chỉ tịnh tiến.
+        const shift: Affine = [1, 0, 0, 1, -(o.imgW - o.baseW) / 2, -(o.imgH - o.baseH) / 2];
+        const imageToPdf = composeAffine(o.pxToPdf, composeAffine(rotatedToOriginal(deg, o.w, o.h), shift));
+        layer.push({ page: r.page, words: lw.words, imageToPdf, rotateBy: rotateSaved ? deg : 0, replaceImage: { bytes: jpeg, pixelToPdf: o.pxToPdf } });
+        continue;
+      }
       layer.push({ page: r.page, words: lw.words, imageToPdf: m, rotateBy: rotateSaved ? deg : 0 });
     }
     setProgress({ label: "Đang tạo PDF tìm kiếm được…", value: 0.5 });
@@ -297,6 +366,8 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
     if (res.truncatedPages.length) warn.push(`Trang ${res.truncatedPages.map((i) => i + 1).join(", ")} có quá nhiều từ — chỉ ${MAX_WORDS_PER_PAGE.toLocaleString("vi-VN")} từ đầu được thêm.`);
     const turned = res.rotatedPages.length;
     if (turned) warn.push(`${turned} trang được xoay lại cho thẳng chữ trên bản sao.`);
+    if (res.straightenedPages.length) warn.push(`${res.straightenedPages.length} trang scan được làm thẳng ảnh trên bản sao.`);
+    if (res.straightenSkipped.length) warn.push(`Trang ${res.straightenSkipped.map((i) => i + 1).join(", ")} không phải ảnh scan thuần (có chữ/hình vẽ) — giữ nguyên ảnh, chỉ thêm lớp chữ.`);
     if (res.droppedChars.length) warn.push(`Bỏ ${res.droppedChars.length} loại ký tự phông không hỗ trợ (${res.droppedChars.slice(0, 5).join(" ")}).`);
     host.notify(`Đã thêm lớp chữ cho ${res.pagesWritten} trang (${res.wordsWritten} từ).${warn.length ? " " + warn.join(" ") : ""}`, warn.length ? "warning" : "success");
   };
@@ -368,6 +439,12 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
           </label>
         )}
         {mode === "ocr" && (
+          <label className="pf-ocr-check" title="Trang scan bị nghiêng nhẹ (đến ±15°) được dò góc và xoay thẳng trước khi nhận dạng — đọc chính xác hơn.">
+            <input type="checkbox" checked={deskew} onChange={(e) => setDeskew(e.target.checked)} disabled={running} />
+            Chỉnh nghiêng{deskewedCount ? ` (${deskewedCount} trang)` : ""}
+          </label>
+        )}
+        {mode === "ocr" && (
           <label className="pf-ocr-check" title="Trang scan nằm ngang hoặc lộn ngược (không có thông tin xoay) được dò hướng chữ và xoay trước khi nhận dạng.">
             <input type="checkbox" checked={autoOrient} onChange={(e) => setAutoOrient(e.target.checked)} disabled={running} />
             Tự nhận hướng trang
@@ -406,6 +483,12 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
           <label className="pf-ocr-check" title="Đặt lại hướng hiển thị của trang trên bản sao để chữ đứng thẳng (tệp gốc không đổi).">
             <input type="checkbox" checked={rotateSaved} onChange={(e) => setRotateSaved(e.target.checked)} disabled={running} />
             Tự xoay trang theo chữ{rotatedCount ? ` (${rotatedCount} trang)` : ""}
+          </label>
+        )}
+        {mode === "ocr" && out === "pdf" && (
+          <label className="pf-ocr-check" title="Thay ảnh của trang scan nghiêng bằng ảnh đã làm thẳng trên bản sao (chỉ trang là ảnh scan thuần; tệp gốc không đổi).">
+            <input type="checkbox" checked={straightenSaved} onChange={(e) => setStraightenSaved(e.target.checked)} disabled={running || !deskew} />
+            Làm thẳng trang trong bản sao
           </label>
         )}
         <span className="pf-spacer" />
@@ -450,7 +533,7 @@ export function OcrView({ pdf, sizes, current, fileName, noTextPages, perms, hos
               {cur &&
                 cur.lowConfidence.map((w0, i) => {
                   const o = orient.current[cur.page];
-                  const w = o && w0.bbox ? { ...w0, bbox: bboxToOriginal(w0.bbox, o.deg, o.w, o.h) } : w0;
+                  const w = o && w0.bbox ? { ...w0, bbox: bboxThrough(o.toOrig, w0.bbox) } : w0;
                   const k = (o?.dpi ?? OCR_DPI) / 72;
                   return w.bbox ? (
                     <div

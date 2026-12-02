@@ -1,16 +1,23 @@
 /**
  * PowerPoint 97–2003 (.ppt/.pot): trích CHỮ theo từng slide, đúng thứ tự slide ([MS-PPT]:
- * CurrentUser → UserEditAtom → PersistDirectory → DocumentContainer → SlideListWithText).
- * Ảnh, hình vẽ, bố cục, hiệu ứng không được chuyển.
+ * CurrentUser → UserEditAtom → PersistDirectory → DocumentContainer → SlideListWithText), cùng hình vẽ trên slide
+ * (vị trí, chữ có định dạng, tô màu, ảnh, màu nền — xem pptdraw.ts). Hiệu ứng, chuyển cảnh, biểu đồ, hình của slide
+ * master không được chuyển.
  */
 import { Cfb } from "./cfb";
+import { pptIsEncrypted } from "./decrypt";
+import { pictureStore, readDrawing, readMasterStyles, readScheme, type DrawCtx, type MasterStyles, type PptShape, type TextSrc } from "./pptdraw";
+import { children, header, PptError, type Rec } from "./pptrec";
 
-export class PptError extends Error {}
+export { PptError };
 
 export interface PptSlideText {
   title: string[];
   body: { text: string; level: number }[];
   notes: string[];
+  /** Hình vẽ đọc được từ PPDrawing (rỗng → dựng bố cục từ chữ). */
+  shapes?: PptShape[];
+  background?: string;
 }
 
 export interface PptResult {
@@ -24,6 +31,8 @@ export interface PptResult {
   widthIn: number;
   heightIn: number;
   fonts: string[];
+  /** Số ảnh không chuyển được (EMF/WMF/PICT, hỏng hoặc vượt ngân sách). */
+  skippedImages?: number;
 }
 
 const RT = {
@@ -43,33 +52,6 @@ const RT = {
   Environment: 0x03f2,
   FontCollection: 0x07d5,
 };
-
-interface Rec {
-  ver: number;
-  inst: number;
-  type: number;
-  start: number;
-  len: number;
-}
-
-function header(dv: DataView, off: number): Rec {
-  if (off + 8 > dv.byteLength) throw new PptError("truncated");
-  const vi = dv.getUint16(off, true);
-  const len = dv.getUint32(off + 4, true);
-  if (off + 8 + len > dv.byteLength) throw new PptError("truncated");
-  return { ver: vi & 0x0f, inst: vi >> 4, type: dv.getUint16(off + 2, true), start: off + 8, len };
-}
-
-function* children(dv: DataView, parent: Rec): Generator<Rec> {
-  let p = parent.start;
-  const end = parent.start + parent.len;
-  let guard = 0;
-  while (p + 8 <= end && guard++ < 1_000_000) {
-    const r = header(dv, p);
-    yield r;
-    p = r.start + r.len;
-  }
-}
 
 function textOf(bytes: Uint8Array, dv: DataView, r: Rec): string {
   if (r.type === RT.TextCharsAtom) {
@@ -99,7 +81,13 @@ function collectText(bytes: Uint8Array, dv: DataView, root: Rec, out: PptSlideTe
   }
 }
 
-export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes)): PptResult {
+/** Ngân sách ảnh: tổng byte ảnh giải ra và tổng byte các lần đặt ảnh (ảnh lặp trên nhiều slide được nhúng lại mỗi lần). */
+const IMAGE_BUDGET = 100 * 1024 * 1024;
+const PLACED_BUDGET = 200 * 1024 * 1024;
+const MAX_IMAGE = 20 * 1024 * 1024;
+
+/** `opts.pictures = false`: bỏ luồng Pictures (tệp mã hóa — luồng ảnh không được giải mã). */
+export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes), opts: { pictures?: boolean } = {}): PptResult {
   const stream = cfb.read("PowerPoint Document");
   if (!stream) throw new PptError("noStream");
   const doc = stream.slice();
@@ -107,7 +95,8 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes)): PptResult {
   const macros = cfb.has("VBA") || cfb.has("_VBA_PROJECT");
   const pictures = cfb.has("Pictures") && (cfb.find("Pictures")?.size ?? 0) > 64;
   const base = { encrypted: false, macros, pictures, widthIn: 10, heightIn: 7.5, fonts: [] as string[] };
-  if (cfb.has("EncryptedSummary")) return { ...base, encrypted: true, slides: [] };
+  // Tệp mã hóa phải được giải mã trước (decryptPpt); đến đây vẫn mã hóa → báo, không dựng bản trình chiếu rỗng.
+  if (pptIsEncrypted(cfb)) return { ...base, encrypted: true, slides: [] };
 
   // CurrentUser → offsetToCurrentEdit.
   const cu = cfb.read("Current User");
@@ -123,9 +112,6 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes)): PptResult {
     seen.add(editOff);
     const ue = header(dv, editOff);
     if (ue.type !== RT.UserEditAtom) throw new PptError("badUserEdit");
-    if (ue.len >= 32 && ue.inst === 0 && dv.getUint32(ue.start + 28, true) !== 0) {
-      /* encryptSessionPersistIdRef ở byte 28 khi có */
-    }
     if (!docRef) docRef = dv.getUint32(ue.start + 16, true);
     const lastEdit = dv.getUint32(ue.start + 8, true);
     const dirOff = dv.getUint32(ue.start + 12, true);
@@ -169,6 +155,12 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes)): PptResult {
   /** slideId (SlidePersistAtom) → chỉ số slide; ghi chú nối vào slide qua NotesAtom.slideIdRef. */
   const slideIndex = new Map<number, number>();
   const notesRefs: number[] = [];
+  /** Theo từng slide: vị trí container Slide và chữ trong SLWT (đánh số cho OutlineTextRefAtom). */
+  const slideOff: (number | undefined)[] = [];
+  const slideSrc: TextSrc[][] = [];
+  const masterRefs = new Map<number, number>();
+  const rawFonts: string[] = [];
+  let masterStyles: MasterStyles = new Map();
   for (const r of children(dv, docRec)) {
     if (r.type === RT.DocumentAtom && r.len >= 8) {
       // Kích thước slide: master units (576/inch).
@@ -186,9 +178,19 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes)): PptResult {
             if (!c) break;
             name += String.fromCharCode(c);
           }
+          rawFonts.push(name);
           if (name) base.fonts.push(name);
         }
       }
+      try {
+        masterStyles = readMasterStyles(dv, r);
+      } catch {
+        /* kiểu master hỏng: dùng mặc định */
+      }
+    }
+    if (r.type === RT.SlideListWithText && r.inst === 1) {
+      for (const c of children(dv, r)) if (c.type === RT.SlidePersistAtom && c.len >= 16) masterRefs.set(dv.getUint32(c.start + 12, true), dv.getUint32(c.start, true));
+      continue;
     }
     if (r.type === RT.SlideListWithText && r.inst === 2) {
       for (const c of children(dv, r)) if (c.type === RT.SlidePersistAtom && c.len >= 4) notesRefs.push(dv.getUint32(c.start, true));
@@ -204,9 +206,11 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes)): PptResult {
         if (truncated) break;
         current = { title: [], body: [], notes: [] };
         slides.push(current);
+        slideSrc.push([]);
         if (c.len >= 16) slideIndex.set(dv.getUint32(c.start + 12, true), slides.length - 1);
         const ref = dv.getUint32(c.start, true);
         const off = persist.get(ref);
+        slideOff.push(off);
         if (off !== undefined && off + 8 <= doc.length) {
           try {
             const t = textAt(off, RT.Slide);
@@ -215,6 +219,8 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes)): PptResult {
               if (chars > MAX_CHARS) {
                 truncated = true;
                 slides.pop();
+                slideSrc.pop();
+                slideOff.pop();
                 break;
               }
               current.title.push(...t.title);
@@ -227,10 +233,16 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes)): PptResult {
         }
         kind = 1;
       } else if (current && c.type === RT.TextHeaderAtom && c.len >= 4) kind = dv.getUint32(c.start, true);
+      else if (current && c.type === 0x0fa1) {
+        const list = slideSrc[slides.length - 1];
+        const last = list[list.length - 1];
+        if (last && !last.style) last.style = c;
+      }
       else if (current && (c.type === RT.TextCharsAtom || c.type === RT.TextBytesAtom)) {
         // Chữ trong SLWT trùng với chữ trong slide ở tệp PowerPoint gốc → chỉ dùng khi slide chưa có chữ.
         const tmp: PptSlideText = { title: [], body: [], notes: [] };
         const raw = textOf(doc, dv, c);
+        slideSrc[slides.length - 1].push({ kind, text: raw });
         chars += raw.length;
         if (chars > MAX_CHARS) {
           truncated = true;
@@ -268,6 +280,85 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes)): PptResult {
       /* ghi chú hỏng: bỏ qua */
     }
   }
+  // Hình vẽ từng slide (vị trí, định dạng, ảnh, nền). Slide trỏ cùng container → đọc một lần; ký tự tính mỗi lần dùng.
+  const budget = { left: IMAGE_BUDGET };
+  let placed = 0;
+  let skippedImages = 0;
+  const pics = opts.pictures === false ? null : cfb.read("Pictures");
+  const lookup = pictureStore(dv, docRec, pics, budget, MAX_IMAGE);
+  const drawMemo = new Map<number, ReturnType<typeof readDrawing> | null>();
+  const masterBg = new Map<number, string | undefined>();
+  const schemeOf = (off: number | undefined) => {
+    if (off === undefined) return undefined;
+    try {
+      return readScheme(dv, header(dv, off));
+    } catch {
+      return undefined;
+    }
+  };
+  for (let i = 0; i < slides.length && !truncated; i++) {
+    const off = slideOff[i];
+    if (off === undefined) continue;
+    try {
+      const rec = header(dv, off);
+      if (rec.type !== RT.Slide) continue;
+      // SlideAtom: masterIdRef (byte 12), slideFlags (byte 20): 0x2 theo bảng màu master, 0x4 theo nền master.
+      let masterOff: number | undefined;
+      let flags = 0;
+      for (const c of children(dv, rec)) {
+        if (c.type === 0x03ef && c.len >= 22) {
+          const mref = masterRefs.get(dv.getUint32(c.start + 12, true));
+          masterOff = mref !== undefined ? persist.get(mref) : undefined;
+          flags = dv.getUint16(c.start + 20, true);
+          break;
+        }
+      }
+      const scheme = (flags & 0x2 ? schemeOf(masterOff) : schemeOf(off)) ?? schemeOf(off) ?? schemeOf(masterOff) ?? [];
+      const ctx: DrawCtx = { dv, fonts: rawFonts, master: masterStyles, scheme, pictures: lookup };
+      let d = drawMemo.get(off);
+      if (d === undefined) {
+        try {
+          d = readDrawing(ctx, rec, slideSrc[i], MAX_CHARS - chars);
+        } catch {
+          d = null;
+        }
+        drawMemo.set(off, d);
+        skippedImages += d?.skippedImages ?? 0;
+      }
+      if (!d) continue;
+      if (chars + d.chars > MAX_CHARS) {
+        truncated = true;
+        break;
+      }
+      chars += d.chars;
+      if (d.truncated) truncated = true;
+      let shapes = d.shapes;
+      const imgBytes = shapes.reduce((n, sh) => n + (sh.image?.data.length ?? 0), 0);
+      if (placed + imgBytes > PLACED_BUDGET) {
+        shapes = shapes.filter((sh) => !sh.image);
+        skippedImages += d.shapes.length - shapes.length;
+      } else placed += imgBytes;
+      // Chỉ thay bố cục khi đọc được chữ trên hình (nếu không, dựng từ chữ như trước và giữ ảnh/hình).
+      slides[i].shapes = shapes;
+      let bg = d.background;
+      if (flags & 0x4 && masterOff !== undefined) {
+        if (!masterBg.has(masterOff)) {
+          let mbg: string | undefined;
+          try {
+            const mrec = header(dv, masterOff);
+            mbg = readDrawing({ ...ctx, scheme: schemeOf(masterOff) ?? scheme, pictures: () => null }, mrec, []).background;
+          } catch {
+            mbg = undefined;
+          }
+          masterBg.set(masterOff, mbg);
+        }
+        bg = masterBg.get(masterOff);
+      }
+      if (bg) slides[i].background = bg;
+    } catch {
+      /* slide hỏng: giữ chữ */
+    }
+  }
   for (const s of slides) {
     const extra = (s as PptSlideText & { slwt?: PptSlideText[] }).slwt;
     if (extra && !s.title.length && !s.body.length) for (const e of extra) (s.title.push(...e.title), s.body.push(...e.body));
@@ -275,5 +366,5 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes)): PptResult {
     s.body = s.body.filter((b, i, arr) => b.text.trim() || (i > 0 && arr[i - 1].text.trim()));
   }
   base.fonts = [...new Set(base.fonts)].filter((f) => !f.startsWith("+"));
-  return { ...base, slides, truncated };
+  return { ...base, slides, truncated, ...(skippedImages ? { skippedImages } : {}) };
 }

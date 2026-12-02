@@ -1,5 +1,5 @@
-import type { AnimationInfo, Shape, Transition, TransitionType } from "./model";
-import { attr, child, els, el, findAll, type XEl } from "./xml";
+import type { Transition, TransitionType } from "./model";
+import { attr, child, els, el, type XEl } from "./xml";
 
 const SPEED_MS: Record<string, number> = { fast: 500, med: 750, slow: 1000 };
 
@@ -63,22 +63,4 @@ export function writeTransition(root: XEl, t: Transition | undefined) {
   const after = els(root).find((c) => c.name === "p:clrMapOvr") ?? els(root).find((c) => c.name === "p:cSld");
   const idx = after ? root.children.indexOf(after) + 1 : root.children.length;
   root.children.splice(idx, 0, node);
-}
-
-const CLASS_VI: Record<string, string> = { entr: "Xuất hiện", exit: "Biến mất", emph: "Nhấn mạnh", path: "Đường chuyển động", mediacall: "Điều khiển media", verb: "Hành động" };
-
-/** Danh sách hoạt ảnh có sẵn (chỉ xem). */
-export function readAnimations(root: XEl, shapes: Shape[]): AnimationInfo[] {
-  const timing = child(root, "p:timing");
-  if (!timing) return [];
-  const out: AnimationInfo[] = [];
-  for (const ctn of findAll(timing, "p:cTn")) {
-    const cls = attr(ctn, "presetClass");
-    if (!cls) continue;
-    const tgt = findAll(ctn, "p:spTgt")[0];
-    const spid = attr(tgt, "spid");
-    const shape = shapes.find((s) => String(s.spId) === spid);
-    out.push({ kind: CLASS_VI[cls] ?? cls, target: shape?.name || (spid ? `Đối tượng ${spid}` : "Slide") });
-  }
-  return out;
 }

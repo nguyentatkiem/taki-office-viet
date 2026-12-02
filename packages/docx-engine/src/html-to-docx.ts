@@ -106,6 +106,8 @@ interface DocState {
   usedStarts: Set<number>;
   /** Tham chiếu chú thích đã xuất (chống trùng khi dán bản sao). */
   opaqueSeen: Set<string>;
+  /** Tiền tố khóa ô trường/công thức của tài liệu gốc (`op:<tiền tố>:`); ô khác tiền tố là dán từ tài liệu khác. */
+  opPrefix: string | null;
   instanceCounter: number;
   /** Ảnh có thay đổi theo dõi (chèn/xóa) — bọc w:ins/w:del quanh run ảnh ở bước hậu xử lý. */
   trackedImgs: { kind: "ins" | "del"; author: string; date: string; id: number; name: string }[];
@@ -383,11 +385,20 @@ function inlines(nodes: Node[], s: RunStyle, ctx: Ctx, pre = false): ParagraphCh
     if (tag === "script" || tag === "style" || tag === "colgroup" || tag === "col") continue;
     const opaque = n.getAttribute("data-tk-opaque");
     if (opaque) {
+      // Trường/công thức: ô của chính tài liệu này (kể cả bản sao trong tài liệu) ghi lại XML gốc — sao chép trường
+      // như Word; ô dán từ tài liệu khác (khóa khác tiền tố) hoặc lưu không có gói gốc: ghi chữ hiển thị.
+      if (opaque.startsWith("op:")) {
+        const own = ctx.st.decisions && ctx.st.opPrefix !== null && opaque.startsWith(`op:${ctx.st.opPrefix}:`);
+        out.push(new TextRun({ text: own ? `${OPAQUE_OPEN}${opaque}${OPAQUE_CLOSE}` : n.getAttribute("data-label") ?? "" }));
+        continue;
+      }
       // Một chú thích chỉ có một tham chiếu (bản sao dán thêm bỏ tham chiếu — Word không cho trùng).
       if (ctx.st.opaqueSeen.has(opaque)) continue;
       ctx.st.opaqueSeen.add(opaque);
       // Tham chiếu chú thích cuối trang… giữ chỗ; khi ghép vào gói gốc được thay bằng run gốc.
-      out.push(new TextRun({ text: ctx.st.decisions ? `${OPAQUE_OPEN}${opaque}${OPAQUE_CLOSE}` : `[${n.getAttribute("data-label") ?? ""}]`, superScript: !ctx.st.decisions }));
+      // Trong vùng bị xóa/chèn (theo dõi thay đổi): run giữ chỗ cũng nằm trong w:del/w:ins như run gốc.
+      const fnText = ctx.st.decisions ? `${OPAQUE_OPEN}${opaque}${OPAQUE_CLOSE}` : `[${n.getAttribute("data-label") ?? ""}]`;
+      out.push(s.rev ? textRun(ctx, fnText, { rev: s.rev, superScript: !ctx.st.decisions } as RunStyle) : new TextRun({ text: fnText, superScript: !ctx.st.decisions }));
       continue;
     }
     if (BLOCK_TAGS.has(tag)) continue; // khối lồng xử lý ở cấp block
@@ -748,7 +759,7 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
   }
   const review = prepareReview(body, opts.comments ?? [], !!source, srcCommentMax);
   if (source) review.revCounter = maxAnnotationId(srcDocXml) + 1;
-  const st: DocState = { review, usedStarts: new Set(), opaqueSeen: new Set(), instanceCounter: 0, trackedImgs: [], decisions: source ? decideBlocks(body, source.prefix, opts.snapshot!) : null };
+  const st: DocState = { review, usedStarts: new Set(), opaqueSeen: new Set(), opPrefix: source?.prefix ?? null, instanceCounter: 0, trackedImgs: [], decisions: source ? decideBlocks(body, source.prefix, opts.snapshot!) : null };
   const ctx: Ctx = { listDepth: 0, listRef: null, listInstance: 0, blockquote: 0, contentWidthPx, st };
   let children = blocks(body.childNodes, ctx);
   if (!children.length || !(children[children.length - 1] instanceof Paragraph)) children = [...children, new Paragraph({ children: [] })];

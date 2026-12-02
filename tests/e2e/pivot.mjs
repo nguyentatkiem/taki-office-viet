@@ -188,6 +188,53 @@ await step("Mở lại tệp → PivotTable sửa được (Sửa PivotTable…)
   await dlg.getByRole("button", { name: "Hủy" }).click();
 });
 
+await step("Trường tính toán + Hiển thị giá trị dạng % tổng chung → lưu → đọc lại", async () => {
+  await gotoCell("A6");
+  await ribbon("Chèn", "PivotTable — tạo hoặc sửa bảng tổng hợp");
+  const dlg = page.getByRole("dialog");
+  await dlg.waitFor();
+  await dlg.getByLabel("Tên trường tính toán").fill("Có VAT");
+  await dlg.getByLabel("Công thức trường tính toán").fill("'Doanh thu' / ");
+  check("Công thức sai báo lỗi ngay", (await dlg.innerText()).includes("Công thức chưa kết thúc"));
+  await dlg.getByLabel("Công thức trường tính toán").fill("'Doanh thu'*1,1");
+  await dlg.getByRole("button", { name: "Thêm trường" }).click();
+  await dlg.getByLabel("Hiển thị giá trị dạng cho Doanh thu").selectOption("percentOfTotal");
+  await page.waitForTimeout(500);
+  const prev = await dlg.locator(".xs-pv-table").innerText();
+  check("Xem trước có cột trường tính toán", prev.includes("Tổng Có VAT"), prev.slice(0, 200));
+  await page.screenshot({ path: path.join(shots, "truong-tinh-toan.png") });
+  await dlg.getByRole("button", { name: "Cập nhật" }).click();
+  await page.waitForTimeout(500);
+  await savedPivotSheet();
+  const zip = await JSZip.loadAsync(readFileSync(file));
+  const cache = await zip.file(Object.keys(zip.files).find((n) => /pivotCacheDefinition\d*\.xml$/.test(n))).async("string");
+  const table = await zip.file(Object.keys(zip.files).find((n) => /pivotTables\/pivotTable\d*\.xml$/.test(n))).async("string");
+  check("pivotCache có cacheField công thức (databaseField=0)", /<cacheField name="Có VAT"[^>]*formula="(?:'|&apos;)Doanh thu(?:'|&apos;)\*1.1"[^>]*databaseField="0"/.test(cache), (cache.match(/<cacheField name="Có VAT"[^>]*>/) ?? [""])[0]);
+  check("dataField Doanh thu showDataAs=percentOfTotal", /<dataField [^>]*showDataAs="percentOfTotal"/.test(table));
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.readFile(file);
+  const ws = wb.getWorksheet("Bảng tổng hợp");
+  const hn = rowOf(ws, "Hà Nội");
+  const vals = hn ? hn.values.filter((v) => typeof v === "number") : [];
+  // Nguồn đã sửa ở bước trước (D4: 300.000 → 1.000.000).
+  const hnTotal = totalOf("Hà Nội") + 700000;
+  const grand = 46500000 + 700000;
+  check("Giá trị % tổng chung của Hà Nội đúng", vals.some((v) => Math.abs(v - hnTotal / grand) < 1e-9), JSON.stringify(vals));
+  check("Giá trị trường tính toán (Hà Nội) = tổng × 1,1", vals.some((v) => Math.abs(v - hnTotal * 1.1) < 1e-6), JSON.stringify(vals));
+  // Mở lại: PivotTable có trường tính toán vẫn sửa được.
+  await send({ type: "menu", command: "close-tab" });
+  await page.waitForTimeout(800);
+  await send({ type: "open-paths", paths: [file] });
+  await view().locator(".xs-scroller").waitFor({ timeout: 20000 });
+  await view().locator(".xs-sheettab", { hasText: "Bảng tổng hợp" }).click();
+  await gotoCell("A6");
+  await ribbon("Chèn", "PivotTable — tạo hoặc sửa bảng tổng hợp");
+  await dlg.waitFor();
+  check("Mở lại: hộp thoại sửa có trường tính toán", (await dlg.innerText()).includes("Có VAT"));
+  check("Mở lại: giữ % tổng chung", (await dlg.getByLabel("Hiển thị giá trị dạng cho Doanh thu").inputValue()) === "percentOfTotal");
+  await dlg.getByRole("button", { name: "Hủy" }).click();
+});
+
 check("Không có lỗi JavaScript", errors.length === 0, errors.join(" | "));
 await app.close();
 console.log(failed ? `\n${failed} kiểm tra THẤT BẠI` : "\nPivotTable E2E đạt");

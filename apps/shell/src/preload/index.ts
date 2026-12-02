@@ -41,6 +41,10 @@ const bridge: TakiBridge = {
     list: () => inv(IPC.templatesList),
     read: (id) => inv(IPC.templatesRead, id),
   },
+  kv: {
+    get: (ns) => inv(IPC.kvGet, ns),
+    set: (ns, value) => inv(IPC.kvSet, ns, value),
+  },
   integrations: {
     status: () => inv(IPC.integrationsStatus),
     launch: () => inv(IPC.integrationsLaunch),

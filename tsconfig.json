@@ -32,8 +32,14 @@
       "@taki/app-pdf": ["apps/pdf/src/index.ts"],
       "@taki/app-html": ["apps/html/src/index.ts"],
       "@taki/app-markdown": ["apps/markdown/src/index.ts"],
+      "@taki/vn-encoding": ["packages/vn-encoding/src/index.ts"],
+      "@taki/template-fill": ["packages/template-fill/src/index.ts"],
+      "@taki/recon": ["packages/recon/src/index.ts"],
+      "@taki/tool-vntext": ["apps/tools/vntext/src/index.ts"],
+      "@taki/tool-profile": ["apps/tools/profile/src/index.ts"],
+      "@taki/tool-recon": ["apps/tools/recon/src/index.ts"],
       "@shell/*": ["apps/shell/src/*"]
     }
   },
-  "include": ["apps/*/src", "packages/*/src", "packages/*/test", "tests", "scripts/*.ts", "aliases.ts"]
+  "include": ["apps/*/src", "apps/tools/*/src", "apps/tools/*/test", "packages/*/src", "packages/*/test", "tests", "scripts/*.ts", "aliases.ts"]
 }

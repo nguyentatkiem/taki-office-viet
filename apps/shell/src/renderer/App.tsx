@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NATIVE_SAVE, replaceExt, type DocFormat, type ErrorPayload, type ExportFormat, type RecoverySnapshotMeta, type UserSettings } from "@taki/core";
 import { setLocale, t } from "@taki/i18n";
-import { Icon, isComposing, mod, type EditorHandle, type EditorHost } from "@taki/ui";
+import { Icon, isComposing, mod, type EditorHandle, type EditorHost, type ToolHost } from "@taki/ui";
 import type { ClassifiedFile, MenuCommand, OpenedDocument, Result, SaveMode } from "../shared/api";
 import { taki } from "./bridge";
 import { CommandBar } from "./CommandBar";
@@ -9,6 +9,8 @@ import { ConfirmDialog, ConflictDialog, ExportDialog, OpenFilesDialog, QuitDialo
 import { EditorPane } from "./EditorPane";
 import { Home, type HomePage } from "./Home";
 import { SettingsPage } from "./Settings";
+import { ToolPane } from "./ToolPane";
+import { TOOLS } from "./tools";
 import { isDirty, makeTab, type Tab } from "./state";
 import { TabBar } from "./TabBar";
 import { Toasts, toast } from "./toasts";
@@ -35,6 +37,7 @@ export function App() {
   const [exportFor, setExportFor] = useState<string | null>(null);
   const [exportPreview, setExportPreview] = useState<string | null>(null);
   const [jobs, setJobs] = useState<ExportJob[]>([]);
+  const [toolTabs, setToolTabs] = useState<{ id: string; toolId: string; title: string; icon: string; status: string }[]>([]);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [recoveryList, setRecoveryList] = useState<RecoverySnapshotMeta[]>([]);
   const [conflict, setConflict] = useState<{ tabId: string; mode: SaveMode } | null>(null);
@@ -44,6 +47,8 @@ export function App() {
   const handles = useRef(new Map<string, EditorHandle>());
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
+  const toolTabsRef = useRef(toolTabs);
+  toolTabsRef.current = toolTabs;
   const activeRef = useRef(active);
   activeRef.current = active;
   const savingRef = useRef(new Set<string>());
@@ -132,6 +137,19 @@ export function App() {
     },
     [openDialog],
   );
+
+  const openTool = useCallback((toolId: string) => {
+    const e = TOOLS.find((t) => t.id === toolId);
+    if (!e) return;
+    const id = `tool:${toolId}`;
+    setToolTabs((l) => (l.some((x) => x.id === id) ? l : [...l, { id, toolId, title: e.title, icon: e.icon, status: "" }]));
+    setActive(id);
+  }, []);
+
+  const closeToolTab = useCallback((id: string) => {
+    setToolTabs((l) => l.filter((x) => x.id !== id));
+    if (activeRef.current === id) setActive("home");
+  }, []);
 
   const openTemplate = useCallback(
     async (id: string) => {
@@ -346,7 +364,7 @@ export function App() {
           return setActive("home");
         case "next-tab":
         case "prev-tab": {
-          const ids = ["home", ...tabsRef.current.map((x) => x.id)];
+          const ids = ["home", ...tabsRef.current.map((x) => x.id), ...toolTabsRef.current.map((x) => x.id)];
           const i = ids.indexOf(id);
           return setActive(ids[(i + (command === "next-tab" ? 1 : -1) + ids.length) % ids.length]);
         }
@@ -367,6 +385,7 @@ export function App() {
         case "print":
           return void printTab(id);
         case "close-tab":
+          if (id.startsWith("tool:")) return closeToolTab(id);
           return void closeTab(id);
         case "undo":
           return h?.undo();
@@ -386,7 +405,7 @@ export function App() {
           if (command.startsWith("export-")) return void exportTab(id, command.slice(7) as ExportFormat);
       }
     },
-    [closeTab, exportTab, newDoc, openDialog, printTab, saveTab],
+    [closeTab, closeToolTab, exportTab, newDoc, openDialog, printTab, saveTab],
   );
 
   // ---------- Shell events ----------
@@ -532,6 +551,40 @@ export function App() {
     [confirm, runCommand, update],
   );
   const hosts = useMemo(() => new Map<string, EditorHost>(), []);
+  const toolHosts = useMemo(() => new Map<string, ToolHost>(), []);
+  const getToolHost = (id: string): ToolHost => {
+    let h = toolHosts.get(id);
+    if (!h) {
+      h = {
+        openDocument: (format, bytes, name) => newDoc(format, bytes, name),
+        saveOutput: async (format, bytes, suggestedName) => {
+          const r = await taki.exportDoc({ docId: null, format: format as ExportFormat, suggestedName, bytes });
+          if (!r.ok) {
+            toast(t("toast.exportFailed", { reason: errorText(r.error) }), "error");
+            return false;
+          }
+          if (r.value) {
+            const out = r.value;
+            toast(t("toast.exported", { name: out.name }), "success", [
+              { label: t("actions.openFile"), run: () => void taki.shell.openExternalFile(out.path) },
+              { label: t("actions.showInFolder"), run: () => void taki.shell.showInFolder(out.path) },
+            ]);
+          }
+          return !!r.value;
+        },
+        notify: (m, k) => toast(m, k),
+        confirm: async (message, opts) =>
+          (await confirm({ title: opts?.title ?? "Xác nhận", message, buttons: [{ id: "ok", label: opts?.okLabel ?? t("actions.ok"), primary: !opts?.danger, danger: opts?.danger }] })) === "ok",
+        kv: {
+          get: async <T,>(ns: string) => (await taki.kv.get(ns)) as T | null,
+          set: (ns, value) => taki.kv.set(ns, value),
+        },
+        setStatus: (s) => setToolTabs((l) => l.map((x) => (x.id === id && x.status !== s ? { ...x, status: s } : x))),
+      };
+      toolHosts.set(id, h);
+    }
+    return h;
+  };
   const getHost = (id: string) => {
     let h = hosts.get(id);
     if (!h) {
@@ -579,6 +632,8 @@ export function App() {
           })
         }
         onNew={(f) => void newDoc(f)}
+        toolTabs={toolTabs}
+        onCloseTool={closeToolTab}
       />
       <CommandBar
         onHome={active === "home"}
@@ -606,6 +661,7 @@ export function App() {
             onTemplate={(id) => void openTemplate(id)}
             onOpenResult={(r) => handleOpenResults([r], [""])}
             onStatus={setHomeStatus}
+            onTool={openTool}
             settingsSlot={
               settings && (
                 <SettingsPage
@@ -634,8 +690,13 @@ export function App() {
             />
           </section>
         ))}
+        {toolTabs.map((tt) => (
+          <section key={tt.id} className="sh-view" hidden={tt.id !== active} aria-label={tt.title}>
+            <ToolPane toolId={tt.toolId} host={getToolHost(tt.id)} active={tt.id === active} />
+          </section>
+        ))}
       </main>
-      <StatusBar tab={activeTab} homeStatus={homeStatus} onZoom={(d) => handles.current.get(active)?.zoom?.(d)} />
+      <StatusBar tab={activeTab} homeStatus={toolTabs.find((x) => x.id === active)?.status || homeStatus} onZoom={(d) => handles.current.get(active)?.zoom?.(d)} />
       {dragOver && (
         <div className="sh-drop" aria-hidden="true">
           <Icon name="folder" size={40} />

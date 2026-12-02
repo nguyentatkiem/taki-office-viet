@@ -6,7 +6,9 @@ import { NewMenu } from "./CommandBar";
 import { FormatTag } from "./FileBadge";
 import { isDirty, type Tab } from "./state";
 
-export function TabBar({ tabs, active, onActivate, onClose, onReorder, onNew }: {
+export function TabBar({ tabs, active, onActivate, onClose, onReorder, onNew, toolTabs, onCloseTool }: {
+  toolTabs: { id: string; title: string; icon: string }[];
+  onCloseTool: (id: string) => void;
   tabs: Tab[];
   active: string;
   onActivate: (id: string) => void;
@@ -83,6 +85,34 @@ export function TabBar({ tabs, active, onActivate, onClose, onReorder, onNew }: 
             </div>
           );
         })}
+        {toolTabs.map((tt) => (
+          <div
+            key={tt.id}
+            role="tab"
+            tabIndex={0}
+            aria-selected={active === tt.id}
+            className={`sh-tab sh-tab-tool ${active === tt.id ? "is-active" : ""}`}
+            onClick={() => onActivate(tt.id)}
+            onAuxClick={(e) => e.button === 1 && onCloseTool(tt.id)}
+            onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onActivate(tt.id)}
+          >
+            <span className="sh-tab-icon">
+              <Icon name={tt.icon} size={15} />
+            </span>
+            <span className="sh-tab-name">{tt.title}</span>
+            <button
+              type="button"
+              className="sh-tab-close"
+              aria-label={`${t("actions.close")} ${tt.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCloseTool(tt.id);
+              }}
+            >
+              <Icon name="close" size={13} />
+            </button>
+          </div>
+        ))}
       </div>
       <NewMenu onNew={onNew} compact />
     </header>

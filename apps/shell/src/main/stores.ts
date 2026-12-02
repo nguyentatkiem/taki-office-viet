@@ -154,6 +154,27 @@ export class RecoveryStore {
   }
 }
 
+/** Kho JSON theo không gian tên, ghi nguyên tử, mỗi namespace một tệp trong userData/kv. */
+export class KvStore {
+  constructor(private dir: string) {}
+  private file(ns: string) {
+    if (!/^[a-z0-9][a-z0-9.-]{0,63}$/.test(ns)) throw new TakiError("PERMISSION_DENIED", "kvNamespace");
+    return path.join(this.dir, `${ns}.json`);
+  }
+  async get(ns: string): Promise<unknown> {
+    try {
+      return JSON.parse(await fsp.readFile(this.file(ns), "utf8"));
+    } catch {
+      return null;
+    }
+  }
+  async set(ns: string, value: unknown): Promise<void> {
+    const f = this.file(ns);
+    await fsp.mkdir(this.dir, { recursive: true });
+    await withFileLock(f, () => atomicWrite(f, new TextEncoder().encode(JSON.stringify(value ?? null))));
+  }
+}
+
 export class TemplateStore {
   constructor(private dir: string) {}
   async list(): Promise<TemplateRecord[]> {

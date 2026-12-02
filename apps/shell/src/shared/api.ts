@@ -140,6 +140,11 @@ export interface TakiBridge {
     list(): Promise<TemplateRecord[]>;
     read(id: string): Promise<Result<{ record: TemplateRecord; bytes: Uint8Array }>>;
   };
+  /** Kho JSON cục bộ cho công cụ (hồ sơ doanh nghiệp, cấu hình đối soát…). */
+  kv: {
+    get(ns: string): Promise<unknown>;
+    set(ns: string, value: unknown): Promise<void>;
+  };
   integrations: {
     status(): Promise<IntegrationStatus[]>;
     launch(): Promise<McpLaunch>;
@@ -158,6 +163,8 @@ export interface TakiBridge {
 export const IPC = {
   info: "taki:info",
   pickFiles: "taki:pick-files",
+  kvGet: "taki:kv-get",
+  kvSet: "taki:kv-set",
   classify: "taki:classify",
   integrationsStatus: "taki:integrations-status",
   integrationsLaunch: "taki:integrations-launch",

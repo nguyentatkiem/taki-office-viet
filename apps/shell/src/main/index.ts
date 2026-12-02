@@ -3,11 +3,11 @@ import { existsSync, promises as fsp, statSync } from "node:fs";
 import path from "node:path";
 import { EXTENSIONS, formatFromName, fromSystemError, LEGACY_EXTENSIONS, replaceExt, TakiError, type DocFormat, type ExportFormat } from "@taki/core";
 import { IPC, type ExportRequest, type MenuCommand, type Result, type SaveRequest, type ShellEvent } from "../shared/api";
-import { DocIdSchema, ExportRequestSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema } from "../shared/schemas";
+import { DocIdSchema, ExportRequestSchema, KV_MAX_BYTES, KvNamespaceSchema, PathsSchema, RecoveryMetaSchema, SaveRequestSchema, SessionTabsSchema, SettingsPatchSchema } from "../shared/schemas";
 import { sniff } from "@taki/zip-gate";
 import { FileService, MAX_OPEN_BYTES } from "./file-service";
 import { integrationStatus, mcpLaunch, registerIntegration } from "./integrations";
-import { RecentStore, RecoveryStore, SessionStore, SettingsStore, TemplateStore } from "./stores";
+import { KvStore, RecentStore, RecoveryStore, SessionStore, SettingsStore, TemplateStore } from "./stores";
 
 const isDev = !!process.env.TAKI_DEV_URL;
 if (process.env.TAKI_USER_DATA) app.setPath("userData", process.env.TAKI_USER_DATA);
@@ -19,6 +19,7 @@ const session = new SessionStore(userData);
 const recovery = new RecoveryStore(path.join(userData, "recovery"));
 const templatesDir = app.isPackaged ? path.join(process.resourcesPath, "templates") : path.join(app.getAppPath(), "taki/templates");
 const templates = new TemplateStore(templatesDir);
+const kv = new KvStore(path.join(userData, "kv"));
 
 let win: BrowserWindow | null = null;
 let dirtyCount = 0;
@@ -128,6 +129,13 @@ function registerIpc() {
     userData,
     cliHint: "node taki/office.mjs cli --help",
   }));
+
+  handle(IPC.kvGet, (ns: unknown) => kv.get(KvNamespaceSchema.parse(ns)));
+  handle(IPC.kvSet, async (ns: unknown, value: unknown) => {
+    const json = JSON.stringify(value ?? null);
+    if (json.length > KV_MAX_BYTES) throw new TakiError("STORAGE_FULL", "kvTooLarge");
+    await kv.set(KvNamespaceSchema.parse(ns), JSON.parse(json));
+  });
 
   handle(IPC.pickFiles, async () => {
     const r = await dialog.showOpenDialog(win!, {

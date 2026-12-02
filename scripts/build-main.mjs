@@ -15,6 +15,9 @@ const alias = {
   "@taki/pdf-ops": "packages/pdf-ops/src/index.ts",
   "@taki/markup": "packages/markup/src/index.ts",
   "@taki/agent-core": "packages/agent-core/src/index.ts",
+  "@taki/vn-encoding": "packages/vn-encoding/src/index.ts",
+  "@taki/template-fill": "packages/template-fill/src/index.ts",
+  "@taki/recon": "packages/recon/src/index.ts",
 };
 const resolved = Object.fromEntries(Object.entries(alias).map(([k, v]) => [k, path.join(root, v)]));
 const only = process.argv[2];

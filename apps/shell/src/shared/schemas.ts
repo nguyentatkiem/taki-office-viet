@@ -54,4 +54,8 @@ export const RecoveryMetaSchema = z.object({
     .nullable(),
 });
 
+/** Không gian tên KV: chữ thường, số, gạch nối, dấu chấm. */
+export const KvNamespaceSchema = z.string().regex(/^[a-z0-9][a-z0-9.-]{0,63}$/);
+export const KV_MAX_BYTES = 8 * 1024 * 1024;
+
 export const SessionTabsSchema = z.array(z.object({ path: z.string().min(1).max(4096) })).max(100);

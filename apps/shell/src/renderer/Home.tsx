@@ -7,6 +7,7 @@ import type { OpenedDocument, Result } from "../shared/api";
 import { taki } from "./bridge";
 import { FileBadge, FormatTag } from "./FileBadge";
 import { NEW_FORMATS } from "./state";
+import { TOOLS as TOOL_ENTRIES } from "./tools";
 
 export type HomePage = "home" | "recent" | "pinned" | "templates" | "tools" | "settings";
 
@@ -46,7 +47,8 @@ function dirOf(p: string) {
   return i > 0 ? p.slice(0, i) : p;
 }
 
-export function Home({ page, setPage, version, onNew, onOpen, onOpenPath, onTemplate, onOpenResult, query, settingsSlot, onStatus }: {
+export function Home({ page, setPage, version, onNew, onOpen, onOpenPath, onTemplate, onOpenResult, query, settingsSlot, onStatus, onTool }: {
+  onTool: (id: string) => void;
   page: HomePage;
   setPage: (p: HomePage) => void;
   version: number;
@@ -157,7 +159,7 @@ export function Home({ page, setPage, version, onNew, onOpen, onOpenPath, onTemp
         )}
         {(page === "recent" || page === "pinned") && <RecentPage page={page} recent={recent} onOpenPath={onOpenPath} actions={actions} initialQuery={query} />}
         {page === "templates" && <TemplatesPage templates={templates} onTemplate={onTemplate} />}
-        {page === "tools" && <ToolsPage />}
+        {page === "tools" && <ToolsPage onTool={onTool} />}
         {page === "settings" && settingsSlot}
       </div>
     </div>
@@ -337,22 +339,35 @@ function TemplatesPage({ templates, onTemplate }: { templates: TemplateRecord[];
   );
 }
 
-const TOOLS: { id: string; icon: string; title: string; desc: string }[] = [
-  { id: "VN-05", icon: "text", title: "Công cụ tiếng Việt", desc: "Kiểm tra phông, chuyển TCVN3/VNI sang Unicode trên bản sao." },
-  { id: "VN-04", icon: "template", title: "Hồ sơ và điền mẫu", desc: "Lưu hồ sơ doanh nghiệp (tên, MST, logo) để điền vào mẫu." },
-  { id: "VN-06", icon: "sheet", title: "Đối soát và báo cáo", desc: "Đối soát Shopee/TikTok Shop, xuất báo cáo 4 sheet." },
+const PLANNED: { id: string; icon: string; title: string; desc: string }[] = [
   { id: "PDF-05", icon: "pdf", title: "OCR và chuyển đổi PDF", desc: "Nhận dạng chữ trang scan, chuyển PDF sang DOCX/XLSX." },
   { id: "DOC-07", icon: "doc", title: "Nhận xét và theo dõi thay đổi", desc: "Comment, Track Changes, So sánh tài liệu." },
   { id: "AG-05", icon: "spark", title: "Trợ lý AI có duyệt", desc: "Đề xuất theo vùng chọn, có diff, Áp dụng/Bỏ qua và Hoàn tác." },
 ];
 
-function ToolsPage() {
+function ToolsPage({ onTool }: { onTool: (id: string) => void }) {
   return (
     <div className="hm-page">
       <h1>Công cụ</h1>
-      <p className="hm-sub">Các công cụ nâng cao thuộc bản P1. Mỗi công cụ chỉ được bật khi engine, giao diện và các trường hợp lỗi đã được kiểm thử — bản này hiển thị rõ trạng thái thay vì nút giả.</p>
+      <p className="hm-sub">Công cụ chạy hoàn toàn trên máy, luôn làm việc trên bản sao — tệp gốc không bị thay đổi.</p>
       <div className="hm-tools">
-        {TOOLS.map((x) => (
+        {TOOL_ENTRIES.map((x) => (
+          <button key={x.id} type="button" className="hm-tool is-live" onClick={() => onTool(x.id)}>
+            <span className="hm-tool-icon">
+              <Icon name={x.icon} size={22} />
+            </span>
+            <div>
+              <strong>{x.title}</strong>
+              <p>{x.description}</p>
+              <span className="hm-badge is-live">{x.capabilityIds.join(" · ")} · Mở công cụ</span>
+            </div>
+          </button>
+        ))}
+      </div>
+      <h2 className="hm-h2">Sắp có</h2>
+      <p className="hm-sub">Chỉ được bật khi engine, giao diện và các trường hợp lỗi đã được kiểm thử — bản này hiển thị rõ trạng thái thay vì nút giả.</p>
+      <div className="hm-tools">
+        {PLANNED.map((x) => (
           <div key={x.id} className="hm-tool" aria-disabled="true">
             <span className="hm-tool-icon">
               <Icon name={x.icon} size={22} />

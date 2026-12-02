@@ -290,3 +290,10 @@
 .sh-fatal { max-width: 640px; margin: 12vh auto; padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
 .sh-fatal h1 { margin: 0 0 8px; font-size: 22px; }
 .sh-fatal pre { white-space: pre-wrap; background: var(--surface-2); padding: 10px; border-radius: 6px; font-size: 12px; }
+
+.sh-tool { height: 100%; min-height: 0; overflow: auto; background: var(--chrome); }
+.sh-tab-tool .sh-tab-icon { display: inline-grid; place-items: center; color: var(--accent); }
+.hm-tool.is-live { opacity: 1; cursor: pointer; text-align: left; font: inherit; color: inherit; }
+.hm-tool.is-live:hover { border-color: var(--accent); box-shadow: var(--shadow); }
+.hm-tool.is-live .hm-tool-icon { background: var(--nav-active); color: var(--nav-active-text); }
+.hm-badge.is-live { background: var(--nav-active); color: var(--nav-active-text); }

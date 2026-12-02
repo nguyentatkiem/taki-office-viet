@@ -143,7 +143,12 @@ export function applyReviewMarkers(html: string, revisions: RevisionMeta[]): str
   for (const tok of html.split(/(<[^>]+>)/)) {
     if (!tok) continue;
     if (tok.startsWith("<")) {
-      out += tok;
+      // Ảnh nằm trong w:del/w:ins → giữ là ảnh có thay đổi theo dõi (không lặng lẽ chấp nhận).
+      const r = del !== null ? revisions[del] : ins !== null ? revisions[ins] : undefined;
+      if (r && /^<img\b/i.test(tok)) {
+        const kind = del !== null ? "del" : "ins";
+        out += tok.replace(/^<img\b/i, `<img data-tracked-${kind}="${escapeAttr(r.author || "Không rõ")}" data-tracked-date="${escapeAttr(r.date)}"`);
+      } else out += tok;
       continue;
     }
     let last = 0;

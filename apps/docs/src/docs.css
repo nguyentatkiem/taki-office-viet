@@ -153,6 +153,9 @@
 .dx-prose ins.dx-ins { color: #1e6b3a; text-decoration: underline; text-decoration-color: #2e9d57; background: #e9f7ee; }
 .dx-prose del.dx-del { color: #b3261e; text-decoration: line-through; background: #fdecea; }
 .dx-prose.dx-final del.dx-del { display: none; }
+.dx-prose img[data-tracked-del] { opacity: 0.4; outline: 2px dashed #b3261e; outline-offset: 1px; }
+.dx-prose .dx-merge[data-tracked-del] { text-decoration: line-through; color: #b3261e; background: #fdecea; opacity: 0.7; }
+.dx-prose.dx-final [data-tracked-del] { display: none; }
 .dx-prose.dx-final ins.dx-ins { color: inherit; text-decoration: none; background: none; }
 .dx-prose .dx-spell { text-decoration: underline wavy #d93025; text-decoration-skip-ink: none; text-underline-offset: 3px; cursor: context-menu; }
 .dx-prose .dx-merge { background: #e8f0fe; color: #1a5fd6; border-radius: 3px; padding: 0 2px; font-family: inherit; }

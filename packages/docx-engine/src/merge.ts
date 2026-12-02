@@ -1,4 +1,6 @@
 import JSZip from "jszip";
+import { parse, NodeType, type HTMLElement } from "node-html-parser";
+import { safeFileName } from "@taki/vn-tools";
 import { exportDocx, type ExportOptions } from "./html-to-docx";
 
 /**
@@ -49,18 +51,68 @@ export function recordsFromTable(header: string[], rows: string[][]): MergeRecor
     .map((r) => Object.fromEntries(header.map((h, i) => [h, String(r[i] ?? "")])));
 }
 
-/** Tên tệp an toàn từ mẫu tên, ví dụ "Thư mời - {Tên}". */
+/** Tên tệp an toàn từ mẫu tên, ví dụ "Thư mời - {Tên}" (bỏ ký tự cấm, dấu chấm/cách cuối, tên dành riêng CON/NUL…). */
 export function fileNameFor(pattern: string, record: MergeRecord, index: number): string {
   const base = pattern.replace(/\{([^}]+)\}/g, (_, k: string) => record[k] ?? "").trim() || `Ban-ghi-${index + 1}`;
-  return base.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-").slice(0, 120);
+  const safe = safeFileName(base, 120);
+  return safe === "_tai-lieu" ? `Ban-ghi-${index + 1}` : safe;
+}
+
+/** Tên không trùng (không phân biệt hoa thường): "An", "An-2", "An-3"… — hậu tố không chồng lên nhau. */
+export function uniqueName(name: string, used: Set<string>): string {
+  let out = name;
+  for (let k = 2; used.has(out.toLowerCase()); k++) out = `${name}-${k}`;
+  used.add(out.toLowerCase());
+  return out;
+}
+
+/**
+ * Chấp nhận mọi thay đổi theo dõi trong mẫu trước khi trộn: bỏ phần đã xóa (<del>, ảnh/trường
+ * data-tracked-del), giữ phần chèn và gỡ đánh dấu. Nếu không, mỗi thư sẽ mang theo lịch sử sửa của mẫu.
+ */
+export function acceptAllChanges(html: string): { html: string; count: number } {
+  if (!/<(ins|del)\b|data-tracked-(del|ins)/i.test(html)) return { html, count: 0 };
+  const root = parse(html, { comment: false });
+  let count = 0;
+  const walk = (el: HTMLElement) => {
+    for (const n of [...el.childNodes]) {
+      if (n.nodeType !== NodeType.ELEMENT_NODE) continue;
+      const c = n as HTMLElement;
+      const tag = c.rawTagName?.toLowerCase();
+      if (tag === "del" && c.getAttribute("data-author") !== undefined) {
+        count++;
+        c.remove();
+        continue;
+      }
+      if (c.getAttribute("data-tracked-del") !== undefined) {
+        count++;
+        c.remove();
+        continue;
+      }
+      if (c.getAttribute("data-tracked-ins") !== undefined) {
+        count++;
+        c.removeAttribute("data-tracked-ins");
+        c.removeAttribute("data-tracked-date");
+      }
+      walk(c);
+      if (tag === "ins" && c.getAttribute("data-author") !== undefined) {
+        count++;
+        c.replaceWith(c.innerHTML);
+      }
+    }
+  };
+  walk(root);
+  return { html: root.toString(), count };
 }
 
 export async function mergeDocx(
   templateHtml: string,
   records: MergeRecord[],
   opts: ExportOptions & { mode?: "single" | "multiple"; fileNamePattern?: string } = {},
-): Promise<{ bytes: Uint8Array; kind: "docx" | "zip"; missing: { index: number; fields: string[] }[] }> {
+): Promise<{ bytes: Uint8Array; kind: "docx" | "zip"; missing: { index: number; fields: string[] }[]; acceptedChanges: number }> {
   const missing: { index: number; fields: string[] }[] = [];
+  const accepted = acceptAllChanges(templateHtml);
+  templateHtml = accepted.html;
   const filled = records.map((r, i) => {
     const f = fillMergeFields(templateHtml, r);
     if (f.missing.length) missing.push({ index: i, fields: f.missing });
@@ -68,16 +120,13 @@ export async function mergeDocx(
   });
   if ((opts.mode ?? "single") === "single") {
     const html = filled.map((h, i) => (i === 0 ? h : `<p data-page-break="true"></p>${h}`)).join("");
-    return { bytes: await exportDocx(html || "<p></p>", opts), kind: "docx", missing };
+    return { bytes: await exportDocx(html || "<p></p>", opts), kind: "docx", missing, acceptedChanges: accepted.count };
   }
   const zip = new JSZip();
   const used = new Set<string>();
   for (let i = 0; i < filled.length; i++) {
-    let name = fileNameFor(opts.fileNamePattern ?? "Ban-ghi-{#}", { ...records[i], "#": String(i + 1) }, i);
-    let k = 2;
-    while (used.has(name.toLowerCase())) name = `${name}-${k++}`;
-    used.add(name.toLowerCase());
+    const name = uniqueName(fileNameFor(opts.fileNamePattern ?? "Ban-ghi-{#}", { ...records[i], "#": String(i + 1) }, i), used);
     zip.file(`${name}.docx`, await exportDocx(filled[i], opts));
   }
-  return { bytes: await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }), kind: "zip", missing };
+  return { bytes: await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }), kind: "zip", missing, acceptedChanges: accepted.count };
 }

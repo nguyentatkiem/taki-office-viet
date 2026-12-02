@@ -6,8 +6,8 @@ import { Extension, Mark, Node, type Editor } from "@tiptap/react";
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { ReplaceStep } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import { Fragment, Slice, type Mark as PMMark, type Node as PMNode } from "@tiptap/pm/model";
-import { checkText } from "./spell";
+import { type Slice, type Node as PMNode } from "@tiptap/pm/model";
+import { checkText, type SpellIssue } from "./spell";
 
 /* ------------------------------------------------------------------ */
 /*                              Marks                                 */
@@ -46,6 +46,27 @@ const revAttrs = {
     renderHTML: (a: Record<string, unknown>) => ({ "data-date": a.date }),
   },
 };
+
+/**
+ * Thuộc tính "bị xóa khi theo dõi thay đổi" cho nút nguyên khối (ảnh, trường trộn): mark không áp lên
+ * được mọi nút atom một cách an toàn trong Word, nên dùng thuộc tính → HTML data-tracked-del/date.
+ */
+export const trackDelAttrs = {
+  trackDel: {
+    default: null as string | null,
+    parseHTML: (el: HTMLElement) => el.getAttribute("data-tracked-del"),
+    renderHTML: (a: Record<string, unknown>) => (a.trackDel != null ? { "data-tracked-del": a.trackDel, "data-tracked-date": a.trackDate ?? "" } : {}),
+  },
+  trackDate: {
+    default: null as string | null,
+    parseHTML: (el: HTMLElement) => el.getAttribute("data-tracked-date"),
+    renderHTML: () => ({}),
+  },
+};
+
+function hasTrackDel(n: PMNode): boolean {
+  return !!n.type.spec.attrs && "trackDel" in n.type.spec.attrs;
+}
 
 export const InsertionMark = Mark.create({
   name: "insertion",
@@ -209,6 +230,7 @@ export const MergeField = Node.create({
         parseHTML: (el) => (el as HTMLElement).getAttribute("data-merge") ?? "",
         renderHTML: (a) => ({ "data-merge": a.name }),
       },
+      ...trackDelAttrs,
     };
   },
   parseHTML() {
@@ -244,26 +266,40 @@ function stamp(): string {
   return d.toISOString();
 }
 
-function inSameTextblock(doc: PMNode, from: number, to: number): boolean {
-  const a = doc.resolve(from);
-  const b = doc.resolve(to);
-  return a.parent.isTextblock && a.sameParent(b);
-}
-
-/** Bỏ khỏi slice những đoạn đang là "chèn" của chính người này (xóa chữ mình vừa chèn thì xóa hẳn). */
-function keepForDeletion(slice: Slice, insType: PMMark["type"], author: string): Fragment {
-  const nodes: PMNode[] = [];
-  slice.content.forEach((n) => {
-    if (n.isText && n.marks.some((m) => m.type === insType && m.attrs.author === author)) return;
-    nodes.push(n);
+/**
+ * Đánh dấu "xóa" cho mọi nội dung nội dòng trong [from, to) của tr.doc (đệ quy qua đoạn, bảng, danh sách):
+ * chữ → mark deletion; ảnh/trường → thuộc tính trackDel. Phần do chính người này vừa chèn thì xóa hẳn.
+ */
+function markDeleted(tr: Transaction, from: number, to: number, author: string, meta: { author: string; date: string }) {
+  const { insertion: ins, deletion: del } = tr.doc.type.schema.marks;
+  const own: [number, number][] = [];
+  tr.doc.nodesBetween(from, to, (n, pos) => {
+    if (!n.isInline) return true;
+    const s = Math.max(from, pos);
+    const e = Math.min(to, pos + n.nodeSize);
+    if (e <= s) return false;
+    if (n.marks.some((m) => m.type === ins && m.attrs.author === author)) {
+      own.push([s, e]);
+      return false;
+    }
+    if (n.isText) {
+      // Mark xóa loại trừ mark chèn (excludes) → chèn của người khác thành xóa.
+      if (!n.marks.some((m) => m.type === del)) tr.addMark(s, e, del.create(meta));
+    } else if (hasTrackDel(n) && !n.attrs.trackDel) {
+      tr.setNodeMarkup(pos, undefined, { ...n.attrs, trackDel: meta.author, trackDate: meta.date });
+      if (n.marks.some((m) => m.type === ins)) tr.removeNodeMark(pos, ins);
+    }
+    return false;
   });
-  return Fragment.fromArray(nodes);
+  for (const [s, e] of own.reverse()) tr.delete(s, e);
 }
 
-export const TrackChanges = Extension.create<{ author: string }>({
+export const TRACK_JOIN_BLOCKED = "Không thể nối đoạn khi đang theo dõi thay đổi — hãy tắt theo dõi hoặc dùng Chấp nhận";
+
+export const TrackChanges = Extension.create<{ author: string; onBlocked?: (message: string) => void }>({
   name: "trackChanges",
   addOptions() {
-    return { author: "Tôi" };
+    return { author: "Tôi", onBlocked: undefined };
   },
   addProseMirrorPlugins() {
     const opts = this.options;
@@ -280,6 +316,20 @@ export const TrackChanges = Extension.create<{ author: string }>({
           },
         },
         props: {
+          handleKeyDown(view, event) {
+            if (event.isComposing || (event.key !== "Backspace" && event.key !== "Delete")) return false;
+            const st = trackKey.getState(view.state);
+            const sel = view.state.selection;
+            if (!st?.enabled || !sel.empty || !sel.$from.parent.isTextblock) return false;
+            const $p = sel.$from;
+            const join =
+              event.key === "Backspace"
+                ? $p.parentOffset === 0 && $p.before() > 0
+                : $p.parentOffset === $p.parent.content.size && $p.after() < view.state.doc.content.size;
+            if (!join) return false;
+            opts.onBlocked?.(TRACK_JOIN_BLOCKED);
+            return true;
+          },
           attributes(state): Record<string, string> {
             const st = trackKey.getState(state);
             return st?.final ? { class: "dx-final" } : {};
@@ -324,21 +374,24 @@ export const TrackChanges = Extension.create<{ author: string }>({
                 tr.addMark(a, b, ins.create(meta));
                 touched = true;
               }
-              if (to > from && inSameTextblock(before, from, to)) {
-                const kept = keepForDeletion(before.slice(from, to), ins, st.author);
-                if (kept.size) {
-                  const marked: PMNode[] = [];
-                  kept.forEach((n) => {
-                    if (n.isText) marked.push(n.mark(del.create(n.marks.find((m) => m.type === del)?.attrs ?? meta).addToSet(n.marks.filter((m) => m.type !== ins))));
-                    else marked.push(n);
-                  });
-                  tr.insert(a, Fragment.fromArray(marked));
-                  touched = true;
-                  // Backspace: con trỏ về trước chữ vừa "xóa"; Delete/gõ đè: sau chữ.
-                  const wasBackspace = oldState.selection.empty && oldState.selection.head === to && slice.size === 0;
-                  cursor = wasBackspace ? a : a + kept.size + Math.max(0, b - a);
-                }
+              if (to <= from) return;
+              // Khôi phục nội dung bị xóa (kể cả khi xóa xuyên nhiều đoạn/khối, hoặc nối đoạn) ngay trước
+              // phần vừa chèn, rồi đánh dấu xóa — tài liệu giữ nguyên cấu trúc, phần chèn nằm ở cuối.
+              const m0 = tr.mapping.maps.length;
+              try {
+                tr.replace(a, a, before.slice(from, to));
+              } catch {
+                return; // không dựng lại được (trường hợp cấu trúc lạ) — để nguyên thao tác
               }
+              const restStart = tr.mapping.slice(m0).map(a, -1);
+              const restEnd = tr.mapping.slice(m0).map(a, 1);
+              const m1 = tr.mapping.maps.length;
+              markDeleted(tr, restStart, restEnd, st.author, meta);
+              touched = true;
+              // Backspace: con trỏ về trước chữ vừa "xóa"; Delete/gõ đè: sau chữ (và sau phần chèn).
+              const wasBackspace = oldState.selection.empty && oldState.selection.head === to && slice.size === 0;
+              const after1 = tr.mapping.slice(m1);
+              cursor = wasBackspace ? after1.map(restStart, -1) : after1.map(restEnd + Math.max(0, b - a), 1);
             });
           }
           if (!touched) return null;
@@ -364,31 +417,63 @@ export interface ChangeItem {
   to: number;
 }
 
-/** Liệt kê thay đổi (gộp đoạn liền kề cùng loại, tác giả, thời điểm). */
+function atomLabel(n: PMNode): string {
+  return n.type.name === "mergeField" ? `«${n.attrs.name as string}»` : n.type.name === "image" ? "[Ảnh]" : `[${n.type.name}]`;
+}
+
+/** Liệt kê thay đổi (gộp đoạn liền kề cùng loại, tác giả, thời điểm). Ảnh/trường bị xóa cũng được liệt kê. */
 export function listChanges(doc: PMNode): ChangeItem[] {
   const out: ChangeItem[] = [];
   doc.descendants((n, pos) => {
-    if (!n.isText) return true;
-    const m = n.marks.find((x) => x.type.name === "insertion" || x.type.name === "deletion");
-    if (!m) return false;
-    const kind = m.type.name as ChangeItem["kind"];
+    if (!n.isInline) return true;
+    let kind: ChangeItem["kind"] | null = null;
+    let author = "";
+    let date = "";
+    if (!n.isText && n.attrs.trackDel != null) {
+      kind = "deletion";
+      author = String(n.attrs.trackDel);
+      date = String(n.attrs.trackDate ?? "");
+    } else {
+      const m = n.marks.find((x) => x.type.name === "insertion" || x.type.name === "deletion");
+      if (m) {
+        kind = m.type.name as ChangeItem["kind"];
+        author = m.attrs.author as string;
+        date = m.attrs.date as string;
+      }
+    }
+    if (!kind) return false;
+    const text = n.isText ? (n.text ?? "") : atomLabel(n);
     const last = out[out.length - 1];
-    if (last && last.kind === kind && last.author === m.attrs.author && last.date === m.attrs.date && last.to === pos) {
+    if (last && last.kind === kind && last.author === author && last.date === date && last.to === pos) {
       last.to = pos + n.nodeSize;
-      last.text += n.text ?? "";
-    } else out.push({ kind, author: m.attrs.author as string, date: m.attrs.date as string, text: n.text ?? "", from: pos, to: pos + n.nodeSize });
+      last.text += text;
+    } else out.push({ kind, author, date, text, from: pos, to: pos + n.nodeSize });
     return false;
   });
   return out;
 }
 
-/** Chấp nhận / từ chối các thay đổi (một bước hoàn tác). */
+/**
+ * Chấp nhận / từ chối các thay đổi (một bước hoàn tác). Chấp nhận phần xóa phủ trọn một đoạn thì bỏ cả
+ * đoạn (không để lại đoạn rỗng); từ chối phần xóa thì gỡ mark và thuộc tính trackDel của ảnh/trường.
+ */
 export function resolveChanges(editor: Editor, items: ChangeItem[], action: "accept" | "reject") {
   const { schema } = editor.state;
   const tr = editor.state.tr;
   for (const it of [...items].sort((x, y) => y.from - x.from)) {
     const keep = (it.kind === "insertion") === (action === "accept");
-    if (keep) tr.removeMark(it.from, it.to, it.kind === "insertion" ? schema.marks.insertion : schema.marks.deletion);
+    if (keep) {
+      tr.removeMark(it.from, it.to, it.kind === "insertion" ? schema.marks.insertion : schema.marks.deletion);
+      if (it.kind === "deletion")
+        tr.doc.nodesBetween(it.from, it.to, (n, pos) => {
+          if (n.isInline && !n.isText && n.attrs.trackDel != null) tr.setNodeMarkup(pos, undefined, { ...n.attrs, trackDel: null, trackDate: null });
+          return !n.isInline;
+        });
+      continue;
+    }
+    const $a = tr.doc.resolve(it.from);
+    const whole = $a.parent.isTextblock && $a.parentOffset === 0 && it.to === $a.end() && $a.depth > 0 && tr.doc.childCount + $a.depth > 2;
+    if (whole && it.kind === "deletion") tr.deleteRange($a.before(), $a.after());
     else tr.delete(it.from, it.to);
   }
   if (tr.docChanged) editor.view.dispatch(tr.setMeta(trackKey, { skip: true }));
@@ -473,17 +558,48 @@ export interface SpellState {
   enabled: boolean;
   ignore: Set<string>;
   decos: DecorationSet;
+  /** Tăng mỗi khi cần kiểm lại toàn bộ (bật/tắt, đổi danh sách bỏ qua, yêu cầu tính lại). */
+  rev: number;
 }
 
 export const spellKey = new PluginKey<SpellState>("taki-spell");
 
-function computeSpell(doc: PMNode, ignore: Set<string>): DecorationSet {
-  const decos: Decoration[] = [];
+/** Bộ nhớ đệm kết quả theo nội dung từng đoạn: gõ trong một đoạn chỉ phải kiểm lại đoạn đó. */
+export class SpellCache {
+  map = new Map<string, SpellIssue[]>();
+  get(text: string, ignore: Set<string>): SpellIssue[] {
+    let r = this.map.get(text);
+    if (!r) {
+      r = checkText(text, { ignore });
+      this.map.set(text, r);
+    }
+    return r;
+  }
+}
+
+/**
+ * Kiểm chính tả theo từng lát nhỏ (mỗi lát ≤ budgetMs) để không chặn luồng giao diện: generator
+ * `yield` giữa các lát; giá trị trả về cuối cùng là DecorationSet cho `doc`.
+ */
+export function* spellSlices(doc: PMNode, ignore: Set<string>, cache: SpellCache, budgetMs = 8, now: () => number = () => performance.now()): Generator<void, DecorationSet, void> {
+  const blocks: { node: PMNode; pos: number }[] = [];
   doc.descendants((n, pos) => {
     if (!n.isTextblock) return true;
-    if (n.type.name === "codeBlock") return false;
+    if (n.type.name !== "codeBlock") blocks.push({ node: n, pos });
+    return false;
+  });
+  const decos: Decoration[] = [];
+  const seen = new Map<string, SpellIssue[]>();
+  let t0 = now();
+  for (const { node: n, pos } of blocks) {
+    if (now() - t0 > budgetMs) {
+      yield;
+      t0 = now();
+    }
     const text = n.textBetween(0, n.content.size, undefined, "￼");
-    for (const issue of checkText(text, { ignore })) {
+    const issues = cache.get(text, ignore);
+    seen.set(text, issues);
+    for (const issue of issues) {
       const from = pos + 1 + issue.from;
       const to = pos + 1 + issue.to;
       // Bỏ qua chữ đã đánh dấu xóa.
@@ -491,11 +607,20 @@ function computeSpell(doc: PMNode, ignore: Set<string>): DecorationSet {
       doc.nodesBetween(from, to, (t) => {
         if (t.isText && t.marks.some((m) => m.type.name === "deletion")) deleted = true;
       });
-      if (!deleted) decos.push(Decoration.inline(from, to, { class: "dx-spell", "data-spell": issue.word }));
+      if (!deleted) decos.push(Decoration.inline(from, to, { class: "dx-spell", "data-spell": issue.word }, { word: issue.word }));
     }
-    return false;
-  });
+  }
+  // Chỉ giữ trong bộ đệm các đoạn còn tồn tại (bộ nhớ không phình theo thời gian).
+  cache.map = seen;
   return DecorationSet.create(doc, decos);
+}
+
+/** Kiểm toàn bộ ngay (đồng bộ) — dùng cho kiểm thử/xuất. */
+export function computeSpell(doc: PMNode, ignore: Set<string>, cache = new SpellCache()): DecorationSet {
+  const g = spellSlices(doc, ignore, cache, Infinity);
+  let r = g.next();
+  while (!r.done) r = g.next();
+  return r.value;
 }
 
 export function loadDictionary(): Set<string> {
@@ -516,26 +641,45 @@ export function addToDictionary(word: string) {
   }
 }
 
+type IdleHandle = { cancel: () => void };
+function onIdle(fn: () => void): IdleHandle {
+  const w = globalThis as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number; cancelIdleCallback?: (h: number) => void };
+  if (w.requestIdleCallback && w.cancelIdleCallback) {
+    const h = w.requestIdleCallback(fn, { timeout: 200 });
+    return { cancel: () => w.cancelIdleCallback!(h) };
+  }
+  const h = setTimeout(fn, 0);
+  return { cancel: () => clearTimeout(h) };
+}
+
+/** Độ trễ sau lần gõ cuối trước khi kiểm lại (ms). */
+export const SPELL_DEBOUNCE_MS = 400;
+
 export const SpellCheck = Extension.create({
   name: "spellCheck",
   addProseMirrorPlugins() {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cache = new SpellCache();
+    let cacheIgnore: Set<string> | null = null;
     return [
       new Plugin<SpellState>({
         key: spellKey,
         state: {
-          init: (_c, state) => {
-            const ignore = loadDictionary();
-            return { enabled: true, ignore, decos: computeSpell(state.doc, ignore) };
-          },
+          // Không kiểm đồng bộ lúc mở (tài liệu dài sẽ chặn giao diện) — lần kiểm đầu chạy nền ngay sau đó.
+          init: () => ({ enabled: true, ignore: loadDictionary(), decos: DecorationSet.empty, rev: 0 }),
           apply(tr, prev) {
-            const m = tr.getMeta(spellKey) as Partial<SpellState> | { recompute: true } | undefined;
+            const m = tr.getMeta(spellKey) as (Partial<SpellState> & { recompute?: true; result?: DecorationSet }) | undefined;
             let next = prev;
-            if (m && "recompute" in m) next = { ...prev, decos: prev.enabled ? computeSpell(tr.doc, prev.ignore) : DecorationSet.empty };
-            else if (m) {
-              next = { ...prev, ...(m as Partial<SpellState>) };
-              next.decos = next.enabled ? computeSpell(tr.doc, next.ignore) : DecorationSet.empty;
-            } else if (tr.docChanged) next = { ...prev, decos: prev.decos.map(tr.mapping, tr.doc) };
+            if (tr.docChanged) next = { ...next, decos: next.decos.map(tr.mapping, tr.doc) };
+            if (!m) return next;
+            if (m.result) return { ...next, decos: next.enabled ? m.result : DecorationSet.empty };
+            const { recompute: _r, result: _x, ...patch } = m;
+            next = { ...next, ...patch, rev: next.rev + 1 };
+            if (!next.enabled) next.decos = DecorationSet.empty;
+            else if (patch.ignore) {
+              // Phản hồi tức thì: gỡ gạch chân của từ vừa bỏ qua, phần còn lại kiểm lại ở nền.
+              const ig = patch.ignore;
+              next.decos = next.decos.remove(next.decos.find(undefined, undefined, (spec) => ig.has(String(spec.word ?? "").normalize("NFC").toLocaleLowerCase("vi"))));
+            }
             return next;
           },
         },
@@ -544,18 +688,49 @@ export const SpellCheck = Extension.create({
             return spellKey.getState(state)?.decos ?? null;
           },
         },
-        view() {
+        view(view) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          let job: IdleHandle | undefined;
+          const cancel = () => {
+            clearTimeout(timer);
+            job?.cancel();
+            job = undefined;
+          };
+          const start = () => {
+            if (view.isDestroyed) return;
+            const st = spellKey.getState(view.state);
+            if (!st?.enabled) return;
+            // Đang gõ dấu (IME/Unikey): đợi gõ xong.
+            if (view.composing) return schedule(SPELL_DEBOUNCE_MS);
+            if (cacheIgnore !== st.ignore) {
+              cache.map.clear();
+              cacheIgnore = st.ignore;
+            }
+            const doc = view.state.doc;
+            const gen = spellSlices(doc, st.ignore, cache);
+            const step = () => {
+              job = undefined;
+              if (view.isDestroyed || view.state.doc !== doc) return; // tài liệu đã đổi: update() đã hẹn lần mới
+              const r = gen.next();
+              if (r.done) view.dispatch(view.state.tr.setMeta(spellKey, { result: r.value }).setMeta("addToHistory", false));
+              else job = onIdle(step);
+            };
+            job = onIdle(step);
+          };
+          const schedule = (delay: number) => {
+            cancel();
+            timer = setTimeout(start, delay);
+          };
+          schedule(0);
           return {
-            update(view, prevState) {
-              if (view.state.doc === prevState.doc) return;
-              clearTimeout(timer);
-              // Tính lại khi người dùng tạm ngừng gõ (không chạy giữa lúc gõ dấu).
-              timer = setTimeout(() => {
-                if (!view.isDestroyed && !view.composing) view.dispatch(view.state.tr.setMeta(spellKey, { recompute: true }).setMeta("addToHistory", false));
-              }, 500);
+            update(v, prevState) {
+              const a = spellKey.getState(v.state);
+              const b = spellKey.getState(prevState);
+              if (a && b && a.rev !== b.rev) schedule(0);
+              else if (v.state.doc !== prevState.doc) schedule(SPELL_DEBOUNCE_MS);
             },
             destroy() {
-              clearTimeout(timer);
+              cancel();
             },
           };
         },

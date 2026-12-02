@@ -88,6 +88,8 @@ export function strictValid(word: string): boolean {
   if (!isValidVietnameseSyllable(w)) return false;
   const { plain, tone } = stripTone(w);
   if (/(p|t|c|ch)$/.test(plain) && tone !== 1 && tone !== 5) return false;
+  // "uơ" chỉ đứng cuối âm tiết (thuở, huơ); có âm/vần theo sau thì phải là "ươ" (trường, người, nước).
+  if (/uơ./.test(plain)) return false;
   // Không quá một dấu thanh (isValid đã kiểm), dấu đặt đúng chỗ
   return placeTone(plain, tone) === w || placeToneOldStyle(plain, tone) === w;
 }
@@ -162,6 +164,27 @@ export interface SpellIssue {
 const SKIP_SPANS = /(https?:\/\/\S+|www\.\S+|[\w.+-]+@[\w-]+\.[\w.-]+|\S*\d\S*)/giu;
 const WORD = /[\p{L}\p{M}]+/gu;
 
+const VI_LETTER = /^[a-zàáảãạăằắẳẵặâầấẩẫậbcdđèéẻẽẹêềếểễệghìíỉĩịklmnòóỏõọôồốổỗộơờớởỡợpqrstùúủũụưừứửữựvxỳýỷỹỵ]$/u;
+const VI_VOWEL = /[aàáảãạăằắẳẵặâầấẩẫậeèéẻẽẹêềếểễệiìíỉĩịoòóỏõọôồốổỗộơờớởỡợuùúủũụưừứửữựyỳýỷỹỵ]/u;
+
+/**
+ * Từ có dấu nhưng rõ là tiếng nước ngoài: có chữ không thuộc bảng chữ Việt (f, j, w, z, ç, ñ, ü, ë…)
+ * hoặc có từ hai cụm nguyên âm tách rời (âm tiết tiếng Việt chỉ có một cụm nguyên âm), ví dụ "café", "résumé".
+ */
+export function looksForeign(lowerWord: string): boolean {
+  const chars = [...lowerWord.normalize("NFC")];
+  if (chars.some((c) => c === "f" || c === "j" || c === "w" || c === "z" || !VI_LETTER.test(c))) return true;
+  let clusters = 0;
+  let inV = false;
+  for (const c of chars) {
+    const v = VI_VOWEL.test(c);
+    if (v && !inV) clusters++;
+    inV = v;
+  }
+  // "gi"/"qu" + nguyên âm vẫn là một cụm liền nên không bị đếm hai lần.
+  return clusters >= 2;
+}
+
 /** Tìm từ nghi sai trong một đoạn văn bản (chỉ số theo chuỗi `text`). */
 export function checkText(text: string, opts: SpellOptions = {}): SpellIssue[] {
   const skipProper = opts.skipProperNames ?? true;
@@ -173,6 +196,7 @@ export function checkText(text: string, opts: SpellOptions = {}): SpellIssue[] {
     const key = word.normalize("NFC").toLocaleLowerCase("vi");
     if (opts.ignore?.has(key)) continue;
     const accented = hasVietnameseDiacritics(word);
+    if (accented && looksForeign(key)) continue; // café, résumé, naïve… không phải âm tiết tiếng Việt
     if (!accented) {
       if (word.length <= 5 && word === word.toUpperCase() && word.length > 1) continue; // viết tắt
       if (!opts.checkUnaccented) continue;

@@ -1,4 +1,5 @@
 import JSZip from "jszip";
+import { sectionList } from "./headerfooter";
 import mammoth from "mammoth";
 import type { PageSetup } from "./html-to-docx";
 import { applyReviewMarkers, parseComments, preprocessReviewXml, type CommentInfo } from "./review";
@@ -75,7 +76,8 @@ export async function inspectDocx(bytes: Uint8Array): Promise<{ warnings: Import
 
   // Thiết lập trang của section cuối.
   let page: ImportResult["page"];
-  const sect = /<w:sectPr\b[\s\S]*?<\/w:sectPr>(?![\s\S]*<w:sectPr\b)/.exec(docXml)?.[0];
+  // Section cuối = sectPr cấp thân cuối cùng (không lấy sectPr lồng trong w:sectPrChange, không bắt từ sectPr đầu).
+  const sect = sectionList(docXml).at(-1)?.xml;
   if (sect) {
     const pg = /<w:pgSz\b([^>]*)\/?>/.exec(sect)?.[1] ?? "";
     const mar = /<w:pgMar\b([^>]*)\/?>/.exec(sect)?.[1] ?? "";

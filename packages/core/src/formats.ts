@@ -75,6 +75,17 @@ export function formatFromName(name: string): DocFormat | null {
  */
 export const LEGACY_EXTENSIONS = [".doc", ".dot", ".xls", ".xlt", ".ppt", ".pot", ".pps", ".odt", ".ott", ".ods", ".ots", ".odp", ".otp", ".docm", ".dotm", ".xlsm", ".xltm", ".pptm", ".potm", ".rtf"];
 
+/**
+ * Ảnh mở được như tài liệu PDF (PDF-05): ghép thành PDF mới chưa đặt tên, một ảnh một trang, để OCR/chú thích.
+ * TIFF được nhận ra để báo rõ là chưa hỗ trợ (Chromium không giải mã TIFF).
+ */
+export const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".gif", ".bmp", ".tif", ".tiff"];
+
+export function isImageName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return IMAGE_EXTENSIONS.some((e) => lower.endsWith(e));
+}
+
 export function baseName(p: string): string {
   const parts = p.split(/[\\/]/);
   return parts[parts.length - 1] || p;

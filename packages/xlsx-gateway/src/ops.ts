@@ -1,6 +1,7 @@
 import { offsetFormula, renameSheetInFormula, shiftFormula, shiftSpan } from "./formula";
-import { cloneChart, newChartId, transformChartXmlRefs } from "./charts";
-import { cloneCell, key, parseKey, parseRangeA1, rangeA1, type CellModel, type Range, type SheetModel, type WorkbookModel } from "./model";
+import { cloneChart, newChartId, parseSourceRef, transformChartXmlRefs } from "./charts";
+import { clonePivot, transformPivotLocation, transformPivotSource, type PivotModel } from "./pivot";
+import { cloneCell, key, parseKey, parseRangeA1, quoteSheet, rangeA1, type CellModel, type Range, type SheetModel, type WorkbookModel } from "./model";
 
 /** So sánh kiểu Excel: số < chuỗi < logic; ô trống luôn cuối. Chuỗi so theo vi. */
 const collator = new Intl.Collator("vi", { sensitivity: "base", numeric: true });
@@ -68,10 +69,73 @@ function shiftAllFormulas(model: WorkbookModel, target: SheetModel, kind: "rows"
       if (ch.srcXml) ch.srcXml = transformChartXmlRefs(ch.srcXml, (ref) => shiftFormula(ref, { ...opts, formulaSheet: "" }));
     }
   }
+  // Nguồn PivotTable (ở mọi sheet) trỏ vào sheet bị chèn/xóa.
+  for (const s of model.sheets)
+    for (const p of s.pivots ?? []) {
+      const opts = { formulaSheet: s.name, targetSheet: target.name, kind, at, delta };
+      const ref0 = p.source ? parseSourceRef(p.source, s.name) : null;
+      if (kind === "cols" && ref0 && ref0.sheet.toLowerCase() === target.name.toLowerCase()) remapPivotFields(p, ref0.range.c1, ref0.range.c2, at, delta);
+      if (p.source) {
+        const next = shiftFormula(p.source, opts);
+        if (next !== p.source && !next.includes("#REF!")) {
+          p.source = next;
+          if (!p.src) p.dirty = true;
+        }
+      }
+      if (p.src)
+        p.src = {
+          ...p.src,
+          cacheXml: transformPivotSource(p.src.cacheXml, (sh, ref) => {
+            const n = shiftFormula(`${quoteSheet(sh)}!${ref}`, { ...opts, formulaSheet: "" });
+            const r = parseSourceRef(n, sh);
+            return r && !n.includes("#REF!") ? { sheet: r.sheet, ref: rangeA1(r.range) } : { sheet: sh, ref };
+          }),
+        };
+    }
   // Công thức trong định dạng có điều kiện / xác thực dữ liệu (ở mọi sheet).
   for (const s of model.sheets) mapRuleFormulas(s, (f) => shiftFormula(f, { formulaSheet: s.name, targetSheet: target.name, kind, at, delta }));
   // Tên định nghĩa luôn có tiền tố sheet → dời như tham chiếu tuyệt đối (ExcelJS cũng dời khi ghi).
   if (model.names) for (const [n, ref] of Object.entries(model.names)) model.names[n] = shiftFormula(ref, { formulaSheet: "", targetSheet: target.name, kind, at, delta });
+}
+
+/**
+ * Chèn/xóa cột trong vùng nguồn PivotTable: đánh lại chỉ số trường (Hàng/Cột/Giá trị/Bộ lọc/nhóm ngày).
+ * Trường nằm trong cột bị xóa thì bỏ và ghi `notice` để giao diện báo.
+ */
+function remapPivotFields(p: PivotModel, c1: number, c2: number, at: number, delta: number) {
+  // Chèn ở/trước cột đầu: cả vùng dời, chỉ số giữ nguyên. Chèn/xóa sau cột cuối: không ảnh hưởng.
+  if (delta > 0 && (at <= c1 || at > c2)) return;
+  if (delta < 0 && (at > c2 || at - delta <= c1)) return;
+  const dropped = new Set<number>();
+  const n = -delta;
+  // Cột mới của một cột cũ (null = bị xóa) và cột đầu mới của vùng nguồn.
+  const newCol = (col: number): number | null => (delta > 0 ? (col >= at ? col + delta : col) : col < at ? col : col >= at + n ? col - n : null);
+  const newC1 = delta > 0 ? c1 : c1 < at ? c1 : c1 >= at + n ? c1 - n : at;
+  const map = (f: number): number | null => {
+    const nc = newCol(c1 + f);
+    if (nc === null) {
+      dropped.add(f);
+      return null;
+    }
+    return nc - newC1;
+  };
+  const keep = <T,>(list: T[], get: (x: T) => number, set: (x: T, f: number) => T) => list.flatMap((x) => {
+    const n = map(get(x));
+    return n === null ? [] : [set(x, n)];
+  });
+  p.rows = keep(p.rows, (f) => f, (_, f) => f);
+  p.cols = keep(p.cols, (f) => f, (_, f) => f);
+  p.values = keep(p.values, (v) => v.field, (v, f) => ({ ...v, field: f }));
+  p.filters = keep(p.filters, (x) => x.field, (x, f) => ({ ...x, field: f }));
+  if (p.dateGroups) {
+    const dg: NonNullable<PivotModel["dateGroups"]> = {};
+    for (const [f, g] of Object.entries(p.dateGroups)) {
+      const n = map(Number(f));
+      if (n !== null && g) dg[n] = g;
+    }
+    p.dateGroups = Object.keys(dg).length ? dg : undefined;
+  }
+  if (dropped.size) p.notice = `PivotTable “${p.name}”: ${dropped.size} trường nằm trong cột nguồn bị xóa đã được bỏ — hãy Sửa/Làm mới PivotTable.`;
 }
 
 /** Áp phép biến đổi lên công thức của quy tắc CF (gốc) và DV; chỉ thay mảng/đối tượng khi có đổi (không sửa ảnh chụp hoàn tác). */
@@ -164,6 +228,36 @@ function moveCells(sheet: SheetModel, kind: "rows" | "cols", at: number, delta: 
       ch.moved = true;
     }
   }
+  // PivotTable bị xóa trọn theo hàng/cột thì bỏ luôn định nghĩa.
+  if (sheet.pivots?.length && delta < 0) {
+    sheet.pivots = sheet.pivots.filter((p) => {
+      const e = p.extent;
+      if (!e) return true;
+      const [a, b] = kind === "rows" ? [e.r1, e.r2] : [e.c1, e.c2];
+      return !(at <= a && at - delta - 1 >= b);
+    });
+    if (!sheet.pivots.length) sheet.pivots = undefined;
+  }
+  for (const p of sheet.pivots ?? []) {
+    const ar = kind === "rows" ? shiftIdx(p.anchor.r) : p.anchor.r;
+    const ac = kind === "cols" ? shiftIdx(p.anchor.c) : p.anchor.c;
+    if (p.extent) {
+      const e = p.extent;
+      const sp = kind === "rows" ? shiftSpan(e.r1, e.r2, at, delta) : shiftSpan(e.c1, e.c2, at, delta);
+      p.extent = sp ? (kind === "rows" ? { ...e, r1: sp[0], r2: sp[1] } : { ...e, c1: sp[0], c2: sp[1] }) : undefined;
+    }
+    if (ar !== p.anchor.r || ac !== p.anchor.c) p.anchor = { r: ar, c: ac };
+    if (p.src)
+      p.src = {
+        ...p.src,
+        tableXml: transformPivotLocation(p.src.tableXml, (ref) => {
+          const r = parseRangeA1(ref.replace(/\$/g, ""));
+          if (!r) return ref;
+          const sp = kind === "rows" ? shiftSpan(r.r1, r.r2, at, delta) : shiftSpan(r.c1, r.c2, at, delta);
+          return sp ? rangeA1(kind === "rows" ? { ...r, r1: sp[0], r2: sp[1] } : { ...r, c1: sp[0], c2: sp[1] }) : ref;
+        }),
+      };
+  }
   const shiftRef = (ref: string): string =>
     ref
       .split(/\s+/)
@@ -221,6 +315,11 @@ export function renameSheet(model: WorkbookModel, sheet: SheetModel, newName: st
       if (ch.srcXml) ch.srcXml = transformChartXmlRefs(ch.srcXml, (ref) => renameSheetInFormula(ref, old, newName));
     }
   for (const s of model.sheets) mapRuleFormulas(s, (f) => renameSheetInFormula(f, old, newName));
+  for (const s of model.sheets)
+    for (const p of s.pivots ?? []) {
+      if (p.source) p.source = renameSheetInFormula(p.source, old, newName);
+      if (p.src) p.src = { ...p.src, cacheXml: transformPivotSource(p.src.cacheXml, (sh, ref) => ({ sheet: sh.toLowerCase() === old.toLowerCase() ? newName : sh, ref })) };
+    }
   sheet.name = newName;
 }
 
@@ -241,6 +340,7 @@ export function snapshotSheet(sheet: SheetModel): SheetModel {
     validations: sheet.validations?.map((r) => ({ ...r, formulae: [...r.formulae] })),
     filterCols: sheet.filterCols ? Object.fromEntries(Object.entries(sheet.filterCols).map(([k, v]) => [k, { ...v, values: v.values ? [...v.values] : null }])) : undefined,
     filterHidden: sheet.filterHidden ? [...sheet.filterHidden] : undefined,
+    pivots: sheet.pivots?.map(clonePivot),
   };
 }
 
@@ -269,6 +369,8 @@ export function cloneSheet(s: SheetModel, name: string): SheetModel {
     sourceMerges: [],
     colWidthsChanged: true,
     charts,
+    // PivotTable không được nhân bản cùng trang tính: ô kết quả giữ dạng giá trị tĩnh.
+    pivots: undefined,
     cfChanged: !!snap.condFormats?.length,
     dvChanged: !!snap.validations?.length,
     autoFilterChanged: !!snap.autoFilter,

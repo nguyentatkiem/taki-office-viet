@@ -11,7 +11,7 @@ import Table from "@tiptap/extension-table";
 import TableRow from "@tiptap/extension-table-row";
 import TableCell from "@tiptap/extension-table-cell";
 import TableHeader from "@tiptap/extension-table-header";
-import { AiPanel, Banner, orgOff, Button, Field, FindBar, Modal, escapeHtml, isComposing, printDocument, type AiStatus, type EditorHandle, type EditorHost, type EditorProps, type ExportPayload } from "@taki/ui";
+import { AiPanel, Banner, orgOff, Button, Field, FindBar, Modal, escapeHtml, isComposing, type AiStatus, type EditorHandle, type EditorHost, type EditorProps, type ExportPayload } from "@taki/ui";
 import {
   DEFAULT_MARGINS,
   emptyHeaderFooter,
@@ -33,6 +33,7 @@ import {
   type PageSetup,
 } from "@taki/docx-engine";
 import { HeaderFooterDialog } from "./HeaderFooter";
+import { buildPdfSections } from "./pdfSections";
 import { CompareDialog } from "./CompareDialog";
 import { MailMergeDialog, MergeSourceDialog, type MergeData } from "./MailMerge";
 import {
@@ -193,28 +194,6 @@ function storedAuthor(): string | null {
   } catch {
     return null;
   }
-}
-
-/** Các section có đầu/chân trang hiệu lực khác section 1 (bản PDF chỉ dùng của section 1). */
-function sectionsDiffer(m: HeaderFooterModel): boolean {
-  if (m.sections.length < 2) return false;
-  const sig = (i: number) =>
-    (["header", "footer"] as HFKind[]).map((k) => [1, 2, 3].map((pg) => partHtml(partForPage(m, k, pg, i), { fields: "chromium" })).join("|")).join("#");
-  const first = sig(0);
-  return m.sections.some((_, i) => i > 0 && sig(i) !== first);
-}
-
-/** Mẫu đầu/chân trang cho printToPDF: căn theo lề trang, phông tài liệu. */
-function pdfHeaderFooter(m: HeaderFooterModel, s: FullSetup) {
-  const any = m.sections[0]?.parts.length || m.sections.some((x) => x.parts.length);
-  if (!any) return undefined;
-  const cm = (t: number) => `${(t / 567).toFixed(2)}cm`;
-  const wrap = (part: HFPart | undefined) =>
-    part
-      ? `<div style="width:100%;box-sizing:border-box;padding:0 ${cm(s.margins.right)} 0 ${cm(s.margins.left)};font-family:'${DEFAULT_FONT}','Noto Serif','DejaVu Serif',serif;font-size:10pt;color:#000">${partHtml(part, { fields: "chromium" })}</div>`
-      : "<span></span>";
-  const pair = (page: number) => ({ header: wrap(partForPage(m, "header", page)), footer: wrap(partForPage(m, "footer", page)) });
-  return { default: pair(3), first: m.sections[0]?.titlePg ? pair(1) : undefined, even: m.evenAndOdd ? pair(2) : undefined };
 }
 
 const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml, initialWarnings, initialSetup, initialComments, source, initialHf }: InnerProps, ref: ForwardedRef<EditorHandle>) {
@@ -813,12 +792,25 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
         const title = doc.displayName.replace(/\.[^.]+$/, "");
         if (format === "pdf") {
           warnMissingFonts();
-          if (sectionsDiffer(hfRef.current)) host.notify("Tài liệu có nhiều section với đầu/chân trang khác nhau; bản PDF dùng đầu/chân trang của section 1 cho mọi trang.", "warning");
           const s = setupRef.current;
-          return {
-            printHtml: printDocument(`<div class="dx-doc">${exportHtml()}</div>`, { title, css: `${DOC_TYPO}${pageCss()}`, page: `${s.pageSize} ${s.landscape ? "landscape" : "portrait"}` }),
-            pdfOptions: { pageSize: s.pageSize, landscape: s.landscape, headerFooter: pdfHeaderFooter(hfRef.current, s) },
-          };
+          const m = hfRef.current;
+          // DOC-05: mỗi section dựng riêng (khổ/hướng trang, đầu/chân trang, đánh số của nó). Tài liệu một section,
+          // không đầu/chân trang → một section duy nhất, kết quả như trước.
+          const sections = buildPdfSections({
+            html: contentHtml(),
+            model: m,
+            prefix: source?.prefix,
+            setup: s,
+            setupChanged: JSON.stringify(s) !== JSON.stringify(initialSetup),
+            title,
+            css: DOC_TYPO,
+            final: editor ? !!trackKey.getState(editor.state)?.final : false,
+          });
+          // Đầu/chân trang có ảnh/bảng/hình (chỉ đọc): bản PDF/in chỉ có phần chữ của chúng.
+          if (m.sections.some((x) => x.parts.some((p) => !p.editable && (p.reason === "image" || p.reason === "table" || p.reason === "shape"))))
+            host.notify("Đầu/chân trang có ảnh, bảng hoặc hình: bản PDF/in chỉ in phần chữ của chúng (tệp DOCX vẫn giữ nguyên).", "warning");
+          // Nội dung đã nằm trong từng section — không gửi thêm bản HTML cả tài liệu (đỡ gấp đôi dữ liệu).
+          return { pdfOptions: { pageSize: s.pageSize, landscape: s.landscape, sections, evenAndOdd: m.evenAndOdd } };
         }
         if (format === "html") return { bytes: new TextEncoder().encode(standaloneHtml(title)) };
         if (format === "md") return { bytes: new TextEncoder().encode(htmlToMarkdown(resolveRevisions(exportHtml(), "accept"))) };
@@ -832,7 +824,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       zoom: (dir) => zoomBy(dir),
       focus: () => editor?.commands.focus(),
     }),
-    [editor, contentHtml, exportHtml, doc.displayName, pageCss, standaloneHtml, saveWarnings, warnMissingFonts, zoomBy, readOnly, source],
+    [editor, contentHtml, exportHtml, doc.displayName, pageCss, standaloneHtml, saveWarnings, warnMissingFonts, zoomBy, readOnly, source, initialSetup, host],
   );
 
   const changeSetup = (next: FullSetup) => {

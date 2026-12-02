@@ -4,6 +4,7 @@ import { isComposing } from "@taki/ui";
 import { snapBox, type Guide } from "./ops";
 import { domToParagraphs, paragraphsToHtml, sameParagraphs } from "./richtext";
 import { px, ShapeView, SlideView } from "./render";
+import { nextCell, stepCell, TableEdit, type TableSel } from "./TableEdit";
 
 type Geo = { x: number; y: number; w: number; h: number; rot: number };
 type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
@@ -40,6 +41,14 @@ export interface CanvasProps {
   onKeyCommand: (cmd: "delete" | "duplicate" | "copy" | "paste" | "cut" | "selectAll") => void;
   editorRef: React.MutableRefObject<HTMLDivElement | null>;
   readOnly: boolean;
+  /** Ô bảng đang chọn/sửa (null = không). */
+  tableSel: TableSel | null;
+  setTableSel: (s: TableSel | null) => void;
+  onCellText: (id: string, r: number, c: number, paras: Para[]) => void;
+  onTableResize: (id: string, kind: "col" | "row", index: number, size: number) => void;
+  onTableAppendRow: (id: string) => void;
+  /** Xóa chữ trong các ô đang chọn (Delete khi chọn ô). */
+  onTableClear: (id: string) => void;
 }
 
 export function Canvas(p: CanvasProps) {
@@ -49,6 +58,8 @@ export function Canvas(p: CanvasProps) {
   const [guides, setGuides] = useState<Guide[]>([]);
   const drag = useRef<Drag | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  /** Chiều cao thật của bảng đang chọn (hàng tự giãn theo chữ) để khung chọn bao trọn bảng. */
+  const [tableH, setTableH] = useState<Record<string, number>>({});
 
   const shapes = slide?.shapes ?? [];
   const geo = (s: Shape): Geo => preview?.get(s.id) ?? { x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot };
@@ -166,6 +177,42 @@ export function Canvas(p: CanvasProps) {
   const onKey = (e: React.KeyboardEvent) => {
     if (editingId || isComposing(e) || p.readOnly) return;
     const mod = e.ctrlKey || e.metaKey;
+    const ts = p.tableSel;
+    const tShape = ts && !ts.editing && ts.ar >= 0 ? shapes.find((x) => x.id === ts.id && x.kind === "table" && x.table) : undefined;
+    if (ts && tShape?.table) {
+      const t = tShape.table;
+      const dirs: Record<string, [number, number]> = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
+      const d = dirs[e.key];
+      if (d) {
+        e.preventDefault();
+        const n = stepCell(t, ts.fr, ts.fc, d[0], d[1]);
+        p.setTableSel(e.shiftKey ? { ...ts, fr: n.r, fc: n.c } : { ...ts, ar: n.r, ac: n.c, fr: n.r, fc: n.c });
+        return;
+      }
+      if (e.key === "Tab") {
+        const n = nextCell(t, ts.fr, ts.fc, e.shiftKey ? -1 : 1);
+        // Ô cuối/đầu: để Tab đưa tiêu điểm ra khỏi bảng (không bẫy người dùng bàn phím).
+        if (!n) return;
+        e.preventDefault();
+        p.setTableSel({ ...ts, ar: n.r, ac: n.c, fr: n.r, fc: n.c });
+        return;
+      }
+      if (e.key === "Enter" || e.key === "F2") {
+        e.preventDefault();
+        p.setTableSel({ ...ts, ar: ts.fr, ac: ts.fc, editing: true });
+        return;
+      }
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        p.onTableClear(ts.id);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        p.setTableSel(null);
+        return;
+      }
+    }
     if ((e.key === "Delete" || e.key === "Backspace") && selection.size) {
       e.preventDefault();
       p.onKeyCommand("delete");
@@ -219,6 +266,17 @@ export function Canvas(p: CanvasProps) {
     }
   };
 
+  useLayoutEffect(() => {
+    const next: Record<string, number> = {};
+    for (const s of shapes) {
+      if (s.kind !== "table" || !selection.has(s.id)) continue;
+      const el = stageRef.current?.querySelector<HTMLElement>(`[data-shape="${CSS.escape(s.id)}"] table`);
+      if (el) next[s.id] = el.offsetHeight;
+    }
+    const same = Object.keys(next).length === Object.keys(tableH).length && Object.entries(next).every(([k, v]) => tableH[k] === v);
+    if (!same) setTableH(next);
+  });
+
   if (!slide) return <div className="tk-empty">Bản trình chiếu chưa có slide.</div>;
   const W = px(deck.size.cx);
   const H = px(deck.size.cy);
@@ -255,6 +313,27 @@ export function Canvas(p: CanvasProps) {
             renderShape={(s) => {
               const g = geo(s);
               const shown = { ...s, ...g };
+              const tableActive = s.kind === "table" && !!s.table && s.editable && selection.size === 1 && selection.has(s.id) && !preview;
+              if (tableActive) {
+                const sel = p.tableSel?.id === s.id ? p.tableSel : { id: s.id, ar: -1, ac: -1, fr: -1, fc: -1, editing: false };
+                return (
+                  <TableEdit
+                    key={s.id}
+                    shape={shown}
+                    sel={sel}
+                    zoom={zoom}
+                    readOnly={p.readOnly}
+                    editorRef={p.editorRef}
+                    onSelect={(n, opts) => {
+                      if (opts?.focus !== false) stageRef.current?.focus({ preventScroll: true });
+                      p.setTableSel(n);
+                    }}
+                    onCellText={(r, c, paras) => p.onCellText(s.id, r, c, paras)}
+                    onResize={(kind, i, size) => p.onTableResize(s.id, kind, i, size)}
+                    onAppendRow={() => p.onTableAppendRow(s.id)}
+                  />
+                );
+              }
               return (
                 <div
                   key={s.id}
@@ -265,6 +344,11 @@ export function Canvas(p: CanvasProps) {
                     if (!p.readOnly && s.editable && (s.kind === "text" || s.kind === "rect" || s.kind === "ellipse")) {
                       setSelection(new Set([s.id]));
                       p.setEditingId(s.id);
+                    }
+                    if (!p.readOnly && s.editable && s.kind === "table" && s.table) {
+                      const td = (e.target as HTMLElement).closest?.("td[data-r]") as HTMLElement | null;
+                      setSelection(new Set([s.id]));
+                      if (td) p.setTableSel({ id: s.id, ar: Number(td.dataset.r), ac: Number(td.dataset.c), fr: Number(td.dataset.r), fc: Number(td.dataset.c), editing: true });
                     }
                   }}
                 >
@@ -284,11 +368,12 @@ export function Canvas(p: CanvasProps) {
         {selected.map((s) => {
           const g = geo(s);
           const single = selected.length === 1 && s.editable && editingId !== s.id;
+          const isTable = single && s.kind === "table" && !!s.table;
           return (
             <div
               key={s.id}
-              className={`ps-sel ${s.editable ? "" : "is-locked"} ${editingId === s.id ? "is-editing" : ""}`}
-              style={{ left: px(g.x) * zoom, top: px(g.y) * zoom, width: Math.max(2, px(g.w) * zoom), height: Math.max(2, px(g.h) * zoom), transform: g.rot ? `rotate(${g.rot}deg)` : undefined }}
+              className={`ps-sel ${s.editable ? "" : "is-locked"} ${editingId === s.id ? "is-editing" : ""} ${isTable ? "is-table" : ""}`}
+              style={{ left: px(g.x) * zoom, top: px(g.y) * zoom, width: Math.max(2, px(g.w) * zoom), height: Math.max(2, Math.max(px(g.h), s.kind === "table" ? tableH[s.id] ?? 0 : 0) * zoom), transform: g.rot ? `rotate(${g.rot}deg)` : undefined }}
               onPointerDown={(e) => {
                 if (editingId === s.id) return;
                 onShapeDown(e, s);
@@ -306,10 +391,14 @@ export function Canvas(p: CanvasProps) {
                       begin(e, "resize", h);
                     }} />
                   ))}
-                  {s.kind !== "line" && <span className="ps-rot" title="Xoay (giữ Shift: bước 15°)" onPointerDown={(e) => {
+                  {s.kind !== "line" && !isTable && <span className="ps-rot" title="Xoay (giữ Shift: bước 15°)" onPointerDown={(e) => {
                     e.stopPropagation();
                     begin(e, "rotate");
                   }} />}
+                  {isTable && <span className="ps-tbl-move" role="button" aria-label="Kéo để di chuyển bảng" title="Kéo để di chuyển bảng" onPointerDown={(e) => {
+                    e.stopPropagation();
+                    begin(e, "move");
+                  }}>✥</span>}
                 </>
               )}
             </div>

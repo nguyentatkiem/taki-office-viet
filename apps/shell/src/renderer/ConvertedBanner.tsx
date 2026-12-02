@@ -13,6 +13,7 @@ const KIND_LABEL: Record<string, string> = {
   xlsm: "Excel có macro (.xlsm)",
   pptm: "PowerPoint có macro (.pptm)",
   rtf: "RTF",
+  image: "ảnh",
 };
 
 /**

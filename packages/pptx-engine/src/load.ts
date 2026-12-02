@@ -1,7 +1,7 @@
 import type JSZip from "jszip";
 import { openZipSafely } from "@taki/zip-gate";
 import { parseChartXml } from "./charts";
-import { type Deck, type Para, type PptxWarning, type Run, type Shape, type ShapeKind, type Slide, type TableCell, type TableModel, type ThemeModel } from "./model";
+import { type Deck, type Para, type PptxWarning, type Run, type Shape, type ShapeKind, type Slide, type TableCell, type TableModel, type ThemeModel, type CellBorder } from "./model";
 import { IMAGE_MIME, readRels, readXml, REL_LAYOUT, REL_MASTER, REL_NOTES, REL_SLIDE, REL_THEME, toBase64, type Rel } from "./opc";
 import { parseTransition, readAnimations } from "./transitions";
 import { attr, child, childrenNamed, els, find, findAll, path, textOf, type XDoc, type XEl } from "./xml";
@@ -318,7 +318,7 @@ function styleColor(sp: XEl, ref: string, theme: Theme): string | undefined {
 
 export function snapshotOf(s: Shape): string {
   const chart = s.chart ? { type: s.chart.type, title: s.chart.title ?? null, c: s.chart.categories, s: s.chart.series, l: !!s.chart.showLabels, g: s.chart.showLegend !== false } : null;
-  return JSON.stringify({ name: s.name ?? "", x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, fill: s.fill, line: s.line, anchor: s.anchor ?? null, paragraphs: s.paragraphs ?? null, image: s.image?.dataUri.length ?? null, chart });
+  return JSON.stringify({ name: s.name ?? "", x: s.x, y: s.y, w: s.w, h: s.h, rot: s.rot, fill: s.fill, line: s.line, anchor: s.anchor ?? null, paragraphs: s.paragraphs ?? null, image: s.image?.dataUri.length ?? null, chart, table: s.table ?? null });
 }
 
 interface Ctx {
@@ -510,9 +510,12 @@ async function readShape(node: XEl, ctx: Ctx, nodes: Map<string, XEl>, seq: { n:
   const geom = { x: g?.x ?? 0, y: g?.y ?? 0, w: g?.w ?? 0, h: g?.h ?? 0, rot: g?.rot ?? 0 };
   if (uri.endsWith("/table")) {
     ctx.warnings.add("tables");
-    // Bảng: hiển thị đầy đủ; di chuyển/đổi kích thước được, nội dung ô chỉ xem.
+    // Bảng: sửa ô, hàng/cột, gộp ô; khi lưu chỉ ghi lại ô đã đổi (xem save.ts patchTable).
+    // Bảng trong mc:AlternateContent (nhiều nhánh Choice/Fallback): chỉ xem — tránh sửa một nhánh mà nhánh kia vẫn cũ.
     const table = readTable(find(target, "a:tbl"), ctx.theme);
-    return { ...base, kind: "table", editable: target.name === "p:graphicFrame", label: "Bảng", ...geom, table };
+    const editable = node.name === "p:graphicFrame";
+    if (!editable) ctx.warnings.add("tablesReadOnly");
+    return { ...base, kind: "table", editable, label: editable ? "Bảng" : "Bảng (chỉ xem)", ...geom, table };
   }
   if (uri.includes("chart")) {
     ctx.warnings.add("charts");
@@ -548,7 +551,15 @@ function transformShape(s: Shape, box: { x: number; y: number; w: number; h: num
   return { ...s, ...g, children: s.children?.map((c) => transformShape(c, box, ch)) };
 }
 
-function readTable(tbl: XEl | undefined, theme: Theme): TableModel {
+function readBorder(ln: XEl | undefined, theme: Theme): CellBorder | null | undefined {
+  if (!ln) return undefined;
+  if (child(ln, "a:noFill")) return null;
+  const color = readColor(child(ln, "a:solidFill"), theme);
+  if (!color) return undefined;
+  return { color, width: Number(attr(ln, "w") ?? 12700) };
+}
+
+export function readTable(tbl: XEl | undefined, theme: Theme): TableModel {
   const cols = childrenNamed(child(tbl, "a:tblGrid"), "a:gridCol").map((c) => Number(attr(c, "w") ?? 0));
   const tblPr = child(tbl, "a:tblPr");
   const firstRow = attr(tblPr, "firstRow") === "1";
@@ -556,26 +567,42 @@ function readTable(tbl: XEl | undefined, theme: Theme): TableModel {
   const hasStyle = !!child(tblPr, "a:tableStyleId");
   const accent = theme.colors.accent1 ?? "4472C4";
   const rows = childrenNamed(tbl, "a:tr").map((tr, ri) => ({
+    key: `r${ri}`,
     h: Number(attr(tr, "h") ?? 0),
-    cells: childrenNamed(tr, "a:tc").map((tc): TableCell => {
+    cells: childrenNamed(tr, "a:tc").map((tc, ci): TableCell => {
       const tcPr = child(tc, "a:tcPr");
-      const explicit = readColor(child(tcPr, "a:solidFill"), theme);
-      // Kiểu bảng mặc định (Medium Style 2): hàng tiêu đề màu accent1, hàng xen kẽ nhạt.
-      const styled = hasStyle && !child(tcPr, "a:noFill") ? (firstRow && ri === 0 ? accent : bandRow ? (ri % 2 ? "CFD5EA" : "E9EBF5") : undefined) : undefined;
+      const noFill = !!child(tcPr, "a:noFill");
+      const explicit = noFill ? null : readColor(child(tcPr, "a:solidFill"), theme);
+      // Kiểu bảng mặc định (Medium Style 2): hàng tiêu đề màu accent1, hàng xen kẽ nhạt. Chỉ để hiển thị.
+      const styled = hasStyle && !noFill ? (firstRow && ri === 0 ? accent : bandRow ? (ri % 2 ? "CFD5EA" : "E9EBF5") : undefined) : undefined;
       const paras = readParagraphs(child(tc, "a:txBody"), theme);
-      if (hasStyle && firstRow && ri === 0 && !explicit) for (const p of paras) for (const r of p.runs) if (!r.color) Object.assign(r, { color: "FFFFFF", b: r.b ?? true });
       const anchor = attr(tcPr, "anchor");
-      return {
+      const cell: TableCell = {
+        key: `r${ri}c${ci}`,
         paras,
-        fill: explicit ?? styled,
         span: Number(attr(tc, "gridSpan") ?? 1) > 1 ? Number(attr(tc, "gridSpan")) : undefined,
         rowSpan: Number(attr(tc, "rowSpan") ?? 1) > 1 ? Number(attr(tc, "rowSpan")) : undefined,
-        merged: attr(tc, "hMerge") === "1" || attr(tc, "vMerge") === "1" ? true : undefined,
+        merged: ["1", "true"].includes(attr(tc, "hMerge") ?? "") || ["1", "true"].includes(attr(tc, "vMerge") ?? "") ? true : undefined,
         anchor: anchor === "ctr" || anchor === "b" || anchor === "t" ? (anchor as "t" | "ctr" | "b") : undefined,
       };
+      if (explicit !== undefined) cell.fill = explicit;
+      if (styled) cell.styleFill = styled;
+      if (hasStyle && firstRow && ri === 0 && explicit === undefined) {
+        cell.styleColor = "FFFFFF";
+        cell.styleBold = true;
+      }
+      const borders: NonNullable<TableCell["borders"]> = {};
+      for (const [k, n] of [["l", "a:lnL"], ["r", "a:lnR"], ["t", "a:lnT"], ["b", "a:lnB"]] as const) {
+        const b = readBorder(child(tcPr, n), theme);
+        if (b !== undefined) borders[k] = b;
+      }
+      if (Object.keys(borders).length) cell.borders = borders;
+      return cell;
     }),
   }));
-  return { cols, rows };
+  const out: TableModel = { cols, rows, colKeys: cols.map((_, i) => `c${i}`) };
+  if (hasStyle) out.styleInfo = { firstRow, bandRow, accent };
+  return out;
 }
 
 function readBackground(doc: XDoc, theme: Theme): string | undefined {

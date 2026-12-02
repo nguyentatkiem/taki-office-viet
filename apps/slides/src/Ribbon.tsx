@@ -6,7 +6,7 @@ import type { DesignState, FormatState, SlideActions } from "./actions";
 export const FONTS = ["Arial", "Calibri", "Calibri Light", "Cambria", "Georgia", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", "Roboto", "Noto Sans", "Montserrat"];
 export const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 72, 96];
 
-type Tab = "home" | "insert" | "design" | "trans" | "anim" | "show" | "view";
+type Tab = "home" | "insert" | "table" | "design" | "trans" | "anim" | "show" | "view";
 const TABS: [Tab, string][] = [
   ["home", "Trang đầu"],
   ["insert", "Chèn"],
@@ -80,6 +80,11 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
   const [tab, setTab] = useState<Tab>("home");
   const [shapeMenu, setShapeMenu] = useState(false);
   const [chartMenu, setChartMenu] = useState(false);
+  const [tableMenu, setTableMenu] = useState(false);
+  const [pick, setPick] = useState<[number, number]>([0, 0]);
+  const [borderColor, setBorderColor] = useState("000000");
+  const tabs: [Tab, string][] = f.table ? [...TABS.slice(0, 2), ["table", "Bảng"], ...TABS.slice(2)] : TABS;
+  const curTab: Tab = tab === "table" && !f.table ? "home" : tab;
   const [sizeMode, setSizeMode] = useState<"scale" | "keep">("scale");
   const [bgAll, setBgAll] = useState(false);
   const tr: Transition = d.transition ?? { type: "none", duration: 700 };
@@ -103,14 +108,14 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
       }}
     >
       <div className="ps-tabs" role="tablist" aria-label="Thanh lệnh trình chiếu">
-        {TABS.map(([k, label]) => (
-          <button key={k} type="button" role="tab" aria-selected={tab === k} className={`ps-tab ${tab === k ? "is-active" : ""}`} onClick={() => setTab(k)}>
+        {tabs.map(([k, label]) => (
+          <button key={k} type="button" role="tab" aria-selected={curTab === k} className={`ps-tab ${curTab === k ? "is-active" : ""} ${k === "table" ? "is-context" : ""}`} onClick={() => setTab(k)}>
             {label}
           </button>
         ))}
       </div>
       <div className="ps-tabpanel" role="tabpanel">
-        {tab === "home" && (
+        {curTab === "home" && (
           <>
             <Group label="Bảng tạm">
               <Big icon="copy" label="Dán" onClick={() => a.clipboard("paste")} disabled={readOnly} />
@@ -191,7 +196,7 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
             </Group>
           </>
         )}
-        {tab === "insert" && (
+        {curTab === "insert" && (
           <>
             <Group label="Slide">
               <Big icon="plus" label="Slide mới" onClick={a.addSlide} disabled={readOnly} />
@@ -217,11 +222,97 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
               </div>
               <Big icon="pen" label="Sửa dữ liệu" onClick={a.editChart} disabled={readOnly || d.chartSel === undefined || d.chartSel !== ""}
                 title={d.chartSel ? `Biểu đồ chỉ xem: ${d.chartSel}` : "Chọn một biểu đồ để sửa dữ liệu"} />
-              <Big icon="table" label="Bảng" disabled title="Bảng có sẵn được hiển thị và di chuyển được; chèn/sửa ô bảng chưa hỗ trợ trong bản này" />
+            </Group>
+            <Group label="Bảng">
+              <div className="ps-menuwrap">
+                <Big icon="table" label="Bảng ▾" onClick={() => setTableMenu((v) => !v)} disabled={readOnly} title="Chèn bảng: chọn số hàng × cột" />
+                {tableMenu && (
+                  <div className="ps-menu ps-tblpick" role="dialog" aria-label="Chọn kích thước bảng" onMouseLeave={() => setTableMenu(false)}>
+                    <div className="ps-tblpick-grid" role="grid">
+                      {Array.from({ length: 8 }, (_, r) => (
+                        <div key={r} role="row" className="ps-tblpick-row">
+                          {Array.from({ length: 10 }, (_, c) => (
+                            <button key={c} type="button" role="gridcell" aria-label={`Bảng ${r + 1} hàng × ${c + 1} cột`}
+                              className={r < pick[0] && c < pick[1] ? "is-on" : ""}
+                              onMouseEnter={() => setPick([r + 1, c + 1])}
+                              onFocus={() => setPick([r + 1, c + 1])}
+                              onClick={() => { a.insertTable(r + 1, c + 1); setTableMenu(false); }} />
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="ps-tblpick-label">{pick[0] ? `${pick[0]} hàng × ${pick[1]} cột` : "Rê chuột để chọn kích thước"}</div>
+                  </div>
+                )}
+              </div>
             </Group>
           </>
         )}
-        {tab === "design" && (
+        {curTab === "table" && f.table && (
+          <>
+            <Group label="Hàng và cột">
+              <div className="ps-stack">
+                <div className="ps-row">
+                  <button type="button" className="ps-small" onClick={() => a.tableRow(false)} disabled={readOnly}>Chèn hàng trên</button>
+                  <button type="button" className="ps-small" onClick={() => a.tableRow(true)} disabled={readOnly}>Chèn hàng dưới</button>
+                </div>
+                <div className="ps-row">
+                  <button type="button" className="ps-small" onClick={() => a.tableCol(false)} disabled={readOnly}>Chèn cột trái</button>
+                  <button type="button" className="ps-small" onClick={() => a.tableCol(true)} disabled={readOnly}>Chèn cột phải</button>
+                </div>
+              </div>
+              <div className="ps-stack">
+                <button type="button" className="ps-small" onClick={a.tableDeleteRows} disabled={readOnly || !f.table.hasCells} title={f.table.hasCells ? "Xóa các hàng đang chọn" : "Chọn ô trước"}>Xóa hàng</button>
+                <button type="button" className="ps-small" onClick={a.tableDeleteCols} disabled={readOnly || !f.table.hasCells} title={f.table.hasCells ? "Xóa các cột đang chọn" : "Chọn ô trước"}>Xóa cột</button>
+                <button type="button" className="ps-small" onClick={a.deleteTable} disabled={readOnly}>Xóa bảng</button>
+              </div>
+            </Group>
+            <Group label="Gộp ô">
+              <Big icon="merge" label="Gộp ô" onClick={a.tableMerge} disabled={readOnly || !f.table.canMerge} title={f.table.canMerge ? "Gộp các ô đang chọn" : "Chọn từ hai ô trở lên (giữ Shift khi bấm hoặc dùng Shift+mũi tên)"} />
+              <Big icon="split" label="Tách ô" onClick={a.tableSplit} disabled={readOnly || !f.table.canSplit} title={f.table.canSplit ? "Tách ô đã gộp" : "Chọn một ô đã gộp"} />
+            </Group>
+            <Group label="Nền và viền ô">
+              <div className="ps-stack">
+                <div className="ps-row">
+                  <label className="ps-color" title="Màu nền ô">
+                    <Icon name="color" size={16} />
+                    <span className="ps-swatch" style={{ background: f.table.fill ? "#" + f.table.fill : "transparent" }} />
+                    <input type="color" aria-label="Màu nền ô" disabled={readOnly} value={"#" + (f.table.fill ?? "FFFFFF")} onChange={(e) => a.fill(e.target.value.slice(1).toUpperCase())} />
+                  </label>
+                  <button type="button" className="ps-small" onClick={() => a.fill(null)} disabled={readOnly}>Không tô</button>
+                </div>
+                <div className="ps-row">
+                  <label className="ps-color" title="Màu viền">
+                    <Icon name="pen" size={16} />
+                    <span className="ps-swatch" style={{ background: "#" + borderColor }} />
+                    <input type="color" aria-label="Màu viền ô" disabled={readOnly} value={"#" + borderColor} onChange={(e) => setBorderColor(e.target.value.slice(1).toUpperCase())} />
+                  </label>
+                  <button type="button" className="ps-small" onClick={() => a.tableBorders("all", borderColor, 12700)} disabled={readOnly}>Viền mảnh</button>
+                  <button type="button" className="ps-small" onClick={() => a.tableBorders("all", borderColor, 28575)} disabled={readOnly}>Viền đậm</button>
+                  <button type="button" className="ps-small" onClick={() => a.tableBorders("none")} disabled={readOnly}>Bỏ viền</button>
+                </div>
+              </div>
+            </Group>
+            <Group label="Căn trong ô">
+              <div className="ps-stack">
+                <div className="ps-row">
+                  <ToolButton icon="alignLeft" label="Căn trái" active={f.align === "l" || !f.align} onClick={() => a.paraSet({ align: "l" })} disabled={readOnly} />
+                  <ToolButton icon="alignCenter" label="Căn giữa" active={f.align === "ctr"} onClick={() => a.paraSet({ align: "ctr" })} disabled={readOnly} />
+                  <ToolButton icon="alignRight" label="Căn phải" active={f.align === "r"} onClick={() => a.paraSet({ align: "r" })} disabled={readOnly} />
+                </div>
+                <div className="ps-row">
+                  <button type="button" className={`ps-small ${f.anchor === "t" || !f.anchor ? "is-active" : ""}`} onClick={() => a.anchor("t")} disabled={readOnly}>Trên</button>
+                  <button type="button" className={`ps-small ${f.anchor === "ctr" ? "is-active" : ""}`} onClick={() => a.anchor("ctr")} disabled={readOnly}>Giữa</button>
+                  <button type="button" className={`ps-small ${f.anchor === "b" ? "is-active" : ""}`} onClick={() => a.anchor("b")} disabled={readOnly}>Dưới</button>
+                </div>
+              </div>
+            </Group>
+            <Group label="Hướng dẫn">
+              <div className="ps-hint">{f.table.rows} hàng × {f.table.cols} cột · Nhấp vào ô để chọn, Shift+nhấp hoặc Shift+mũi tên để chọn nhiều ô, nhấp đúp (hoặc Enter) để gõ, Tab sang ô kế, kéo đường chia để đổi độ rộng cột/hàng.</div>
+            </Group>
+          </>
+        )}
+        {curTab === "design" && (
           <>
             <Group label="Chủ đề (theme)">
               <div className="ps-themes" role="list">
@@ -281,7 +372,7 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
             </Group>
           </>
         )}
-        {tab === "trans" && (
+        {curTab === "trans" && (
           <>
             <Group label="Hiệu ứng chuyển trang">
               {TRANSITIONS.map(([t, label, icon]) => (
@@ -311,7 +402,7 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
             </Group>
           </>
         )}
-        {tab === "anim" && (
+        {curTab === "anim" && (
           <>
             <Group label="Hoạt ảnh có sẵn (giữ nguyên khi lưu)">
               <div className="ps-anim-list" role="list" aria-label="Hoạt ảnh có sẵn trên slide">
@@ -329,7 +420,7 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
             </Group>
           </>
         )}
-        {tab === "show" && (
+        {curTab === "show" && (
           <>
             <Group label="Bắt đầu trình chiếu">
               <Big icon="play" label="Từ đầu" onClick={() => a.present(false)} title="Trình chiếu từ đầu (F5)" />
@@ -341,7 +432,7 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
             </Group>
           </>
         )}
-        {tab === "view" && (
+        {curTab === "view" && (
           <>
             <Group label="Thu phóng">
               <Big icon="minus" label="Thu nhỏ" onClick={() => a.zoom(-1)} />

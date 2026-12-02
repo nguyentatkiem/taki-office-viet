@@ -16,6 +16,26 @@ export const SaveRequestSchema = z.object({
 
 /** Mẫu đầu/chân trang cho printToPDF (HTML do trình soạn dựng; cửa sổ in không chạy script, chặn mạng). */
 const hfPair = z.object({ header: z.string().max(50000), footer: z.string().max(50000) }).strict();
+const hfVariants = z.object({ default: z.string().max(50000).optional(), first: z.string().max(50000).optional(), even: z.string().max(50000).optional() }).strict();
+const pt = (max: number) => z.number().finite().min(0).max(max);
+/** DOC-05: một section của PDF Word (nội dung + khổ trang + đầu/chân trang theo loại trang). */
+const pdfSection = z
+  .object({
+    html: z.string().max(200 * 1024 * 1024),
+    widthPt: pt(2000).min(72),
+    heightPt: pt(2000).min(72),
+    marginLeftPt: pt(1000),
+    marginRightPt: pt(1000),
+    headerPt: pt(1000),
+    footerPt: pt(1000),
+    titlePg: z.boolean(),
+    numStart: z.number().int().min(0).max(999999).optional(),
+    numFmt: z.enum(["decimal", "lowerRoman", "upperRoman", "lowerLetter", "upperLetter"]).optional(),
+    start: z.enum(["nextPage", "evenPage", "oddPage"]).optional(),
+    header: hfVariants,
+    footer: hfVariants,
+  })
+  .strict();
 
 export const ExportRequestSchema = z.object({
   docId: z.string().max(100).nullable(),
@@ -35,9 +55,14 @@ export const ExportRequestSchema = z.object({
         })
         .strict()
         .optional(),
+      sections: z.array(pdfSection).min(1).max(500).optional(),
+      evenAndOdd: z.boolean().optional(),
     })
     .optional(),
 });
+
+/** In / dựng PDF không ghi tệp (DOC-05: bản in Word có đầu/chân trang theo section). */
+export const RenderPdfSchema = ExportRequestSchema.pick({ printHtml: true, pdfOptions: true }).strict();
 
 export const PathsSchema = z.array(z.string().min(1).max(4096)).max(200);
 /** COLLAB-01: cách mở theo đường dẫn. */

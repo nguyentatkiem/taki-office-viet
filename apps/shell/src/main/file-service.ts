@@ -5,6 +5,7 @@ import {
   baseName,
   formatFromName,
   fromSystemError,
+  isImageName,
   LEGACY_EXTENSIONS,
   TakiError,
   type DocFormat,
@@ -76,7 +77,7 @@ export class FileService {
   private async validateOpenPath(p: string): Promise<void> {
     if (!path.isAbsolute(p)) throw new TakiError("PATH_NOT_GRANTED", "relative");
     const lower = p.toLowerCase();
-    if (!formatFromName(p) && !LEGACY_EXTENSIONS.some((e) => lower.endsWith(e))) throw new TakiError("FORMAT_UNSUPPORTED");
+    if (!formatFromName(p) && !LEGACY_EXTENSIONS.some((e) => lower.endsWith(e)) && !isImageName(p)) throw new TakiError("FORMAT_UNSUPPORTED");
     let st;
     try {
       st = await fsp.stat(p);
@@ -85,6 +86,11 @@ export class FileService {
     }
     if (!st.isFile()) throw new TakiError("INVALID_FILE", "notAFile");
     if (st.size > MAX_OPEN_BYTES) throw new TakiError("FORMAT_UNSUPPORTED", "tooLarge");
+  }
+
+  /** Kiểm đường dẫn nguồn như open() nhưng không đọc (ảnh được đọc trong worker, từng tệp một). */
+  async checkSource(p: string): Promise<void> {
+    await this.validateOpenPath(p);
   }
 
   /** Đọc tệp nguồn để chuyển đổi (định dạng cũ/ODF) — cùng kiểm tra đường dẫn như open(); không đăng ký tài liệu. */

@@ -192,7 +192,10 @@ await scene("đồng bộ", async () => {
   await pickFolder(b);
   await openSync(b);
   await b.page.getByRole("button", { name: "Chọn thư mục…" }).click();
-  await b.page.waitForFunction(async () => ((await window.taki.kv.get("profiles"))?.profiles ?? []).length === 1, null, { timeout: 15000 });
+  // Thăm dò từ Node: page.waitForFunction không chờ hàm điều kiện async.
+  for (let end = Date.now() + 15000; Date.now() < end; await new Promise((r) => setTimeout(r, 200))) {
+    if (((await b.page.evaluate(() => window.taki.kv.get("profiles")))?.profiles ?? []).length === 1) break;
+  }
   await b.page.getByRole("table", { name: "Các máy đã đồng bộ" }).locator("tr", { hasText: "MAY-KETOAN-01" }).waitFor();
   await shot(b.page, "104-dong-bo.png");
   await b.app.close();

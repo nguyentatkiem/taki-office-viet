@@ -25,6 +25,8 @@ export interface FormatState {
   line?: Shape["line"];
   geo?: { x: number; y: number; w: number; h: number; rot: number };
   canEditGeo: boolean;
+  /** Bảng đang chọn (tab Bảng). */
+  table?: { rows: number; cols: number; hasCells: boolean; canMerge: boolean; canSplit: boolean; fill?: string | null };
 }
 
 export interface SlideActions {
@@ -57,6 +59,15 @@ export interface SlideActions {
   insertChart(type: ChartType): void;
   editChart(): void;
   zoom(dir: 1 | -1 | 0): void;
+  insertTable(rows: number, cols: number): void;
+  tableRow(below: boolean): void;
+  tableCol(right: boolean): void;
+  tableDeleteRows(): void;
+  tableDeleteCols(): void;
+  deleteTable(): void;
+  tableMerge(): void;
+  tableSplit(): void;
+  tableBorders(mode: "all" | "none", color?: string, width?: number): void;
   togglePanel(): void;
   undo(): void;
   redo(): void;

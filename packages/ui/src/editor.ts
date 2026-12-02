@@ -43,7 +43,27 @@ export interface ExportPayload {
     pageSize?: "A4" | "A3" | "Letter" | { width: number; height: number };
     /** Mẫu HTML đầu/chân trang (DOC-05) theo loại trang; span.pageNumber / span.totalPages là số trang. */
     headerFooter?: { default: { header: string; footer: string }; first?: { header: string; footer: string }; even?: { header: string; footer: string } };
+    /** DOC-05: PDF theo từng section — Main dựng từng section với khổ trang riêng rồi phủ đầu/chân trang từng trang. */
+    sections?: PdfSectionPayload[];
+    evenAndOdd?: boolean;
   };
+}
+
+/** Một section của PDF Word (đơn vị pt). Mẫu đầu/chân trang dùng `<span class="pageNumber"></span>` / `<span class="totalPages"></span>`. */
+export interface PdfSectionPayload {
+  html: string;
+  widthPt: number;
+  heightPt: number;
+  marginLeftPt: number;
+  marginRightPt: number;
+  headerPt: number;
+  footerPt: number;
+  titlePg: boolean;
+  numStart?: number;
+  numFmt?: "decimal" | "lowerRoman" | "upperRoman" | "lowerLetter" | "upperLetter";
+  start?: "nextPage" | "evenPage" | "oddPage";
+  header: { default?: string; first?: string; even?: string };
+  footer: { default?: string; first?: string; even?: string };
 }
 
 /** Handle mà shell dùng để điều khiển trình biên tập. */

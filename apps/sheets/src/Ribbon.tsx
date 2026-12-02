@@ -32,6 +32,7 @@ export type Act =
   | { a: "zoom"; v: number }
   | { a: "grid" | "formulaBar" }
   | { a: "border"; v: BorderMode }
+  | { a: "pivot" | "pivotRefresh" }
   | { a: "condFormat" | "formatTable" | "insertChart" | "analysis" | "names" | "trace" | "textToCols" | "removeDups" | "validation" | "trimText" | "joinCols" | "errorRows" };
 
 export interface RibbonState {
@@ -236,7 +237,7 @@ export function Ribbon({ s, act, tab, setTab }: { s: RibbonState; act(a: Act): v
             <Group label="Đối tượng">
               <TB label="Ảnh" disabled title={`Chèn ảnh — ${P1}`}><Icon name="image" size={16} /> Ảnh</TB>
               <TB label="Biểu đồ" active={s.analysisOn} disabled={!!orgOff("XLS-07")} title={orgOff("XLS-07")} onClick={() => act({ a: "insertChart" })}><Icon name="sheet" size={16} /> Biểu đồ</TB>
-              <TB label="PivotTable" disabled title={`PivotTable — ${P1}`}>PivotTable</TB>
+              <TB label="PivotTable — tạo hoặc sửa bảng tổng hợp" disabled={ro || !!orgOff("XLS-10")} title={orgOff("XLS-10") ?? "Tạo PivotTable từ vùng dữ liệu (hoặc sửa PivotTable tại ô đang chọn)"} onClick={() => act({ a: "pivot" })}>PivotTable</TB>
             </Group>
           </>
         )}
@@ -294,6 +295,7 @@ export function Ribbon({ s, act, tab, setTab }: { s: RibbonState; act(a: Act): v
               <TB label="Chuẩn hóa văn bản (bỏ khoảng trắng thừa, chuẩn Unicode NFC)" disabled={ro} onClick={() => act({ a: "trimText" })}>Chuẩn hóa</TB>
               <TB label="Ghép cột thành khóa" disabled={ro} onClick={() => act({ a: "joinCols" })}>Ghép cột</TB>
               <TB label="Tìm dòng lỗi" onClick={() => act({ a: "errorRows" })}>Dòng lỗi</TB>
+              <TB label="Làm mới mọi PivotTable" disabled={ro || !!orgOff("XLS-10")} title={orgOff("XLS-10")} onClick={() => act({ a: "pivotRefresh" })}>Làm mới PivotTable</TB>
               <TB label="Chuyển kiểu sang Văn bản" disabled={ro} onClick={() => act({ a: "convertType", v: "text" })}>→ Văn bản</TB>
               <TB label="Chuyển kiểu sang Số" disabled={ro} onClick={() => act({ a: "convertType", v: "number" })}>→ Số</TB>
             </Group>

@@ -16,6 +16,10 @@ export interface Run {
   /** Màu hex không có # (ví dụ "1F2937"). */
   color?: string;
   font?: string;
+  /** Màu lấy từ theme (khóa scheme gốc: accent1, tx1…). Có ref → màu theo theme hiện tại. */
+  colorRef?: string;
+  /** Phông theme (+mj-lt / +mn-lt). */
+  fontRef?: "+mj" | "+mn";
 }
 
 export interface Para {
@@ -30,7 +34,76 @@ export interface Para {
   spaceAfter?: number;
 }
 
-export type ShapeKind = "text" | "rect" | "ellipse" | "line" | "image" | "group" | "table" | "other";
+export type ShapeKind = "text" | "rect" | "ellipse" | "line" | "image" | "group" | "table" | "chart" | "other";
+
+export type ChartType = "col" | "bar" | "line" | "pie" | "area";
+
+export interface ChartSeries {
+  name: string;
+  values: (number | null)[];
+  color?: string;
+}
+
+/** Biểu đồ (c:chartSpace). Biểu đồ có sẵn được dựng lại chỉ khi người dùng sửa dữ liệu. */
+export interface ChartModel {
+  type: ChartType;
+  title?: string;
+  categories: string[];
+  series: ChartSeries[];
+  showLabels?: boolean;
+  showLegend?: boolean;
+  /** Part biểu đồ trong gói (ppt/charts/chartN.xml); không có với biểu đồ mới. */
+  target?: string;
+  /** Kiểu gốc không dựng lại được (scatter, combo…): chỉ hiển thị. */
+  readOnlyReason?: string;
+}
+
+export interface TableCell {
+  paras: Para[];
+  fill?: string;
+  span?: number;
+  rowSpan?: number;
+  /** Ô bị gộp vào ô khác (không vẽ). */
+  merged?: boolean;
+  anchor?: "t" | "ctr" | "b";
+}
+
+export interface TableModel {
+  cols: number[];
+  rows: { h: number; cells: TableCell[] }[];
+}
+
+export interface MediaRef {
+  kind: "video" | "audio";
+  /** Part media trong gói (ppt/media/...). */
+  target?: string;
+  mime?: string;
+  /** Liên kết ngoài (không phát trong ứng dụng). */
+  external?: string;
+}
+
+export type TransitionType = "none" | "fade" | "push" | "wipe" | "split" | "cover";
+
+export interface Transition {
+  type: TransitionType;
+  dir?: "l" | "r" | "u" | "d";
+  /** Thời lượng (ms). */
+  duration: number;
+  /** Kiểu gốc không thuộc danh sách hỗ trợ (giữ nguyên khi lưu nếu không đổi). */
+  original?: string;
+}
+
+export interface AnimationInfo {
+  kind: string;
+  target: string;
+}
+
+export interface ThemeModel {
+  name?: string;
+  colors: Record<string, string>;
+  major: string;
+  minor: string;
+}
 
 export interface Shape {
   id: string;
@@ -58,6 +131,15 @@ export interface Shape {
   editable: boolean;
   /** Mô tả loại đối tượng chưa hỗ trợ (chart, smartart…). */
   label?: string;
+  fillRef?: string;
+  lineRef?: string;
+  defaultColorRef?: string;
+  defaultFontRef?: "+mj" | "+mn";
+  chart?: ChartModel;
+  table?: TableModel;
+  media?: MediaRef;
+  /** Con của nhóm, toạ độ đã quy về slide. */
+  children?: Shape[];
 }
 
 export interface Slide {
@@ -70,6 +152,12 @@ export interface Slide {
   layoutName?: string;
   layoutPath?: string;
   background?: string;
+  backgroundRef?: string;
+  /** Ảnh nền (data URI); có thì ưu tiên hơn màu nền. */
+  backgroundImage?: { dataUri: string; target?: string };
+  transition?: Transition;
+  /** Hoạt ảnh có sẵn (chỉ xem; giữ nguyên khi lưu). */
+  animations?: AnimationInfo[];
   shapes: Shape[];
   /** Đối tượng trang trí từ master/layout (chỉ hiển thị, không lưu). */
   underlay?: Shape[];
@@ -79,6 +167,10 @@ export interface Slide {
 export interface Deck {
   size: { cx: number; cy: number };
   slides: Slide[];
+  /** Theme hiện tại (màu, phông). Đổi theme ghi lại theme part khi lưu. */
+  theme?: ThemeModel;
+  /** Khi đổi kích thước slide: "scale" co giãn cả layout/master, "keep" giữ nguyên. */
+  sizeMode?: "scale" | "keep";
 }
 
 export type PptxWarning = "masterNotes" | "media" | "charts" | "transitions" | "hiddenSlides" | "smartArt" | "customGeometry" | "groups" | "tables" | "animations";

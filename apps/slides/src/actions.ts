@@ -1,5 +1,5 @@
-import type { Para, Run, Shape } from "@taki/pptx-engine";
-import type { AlignMode, LayerMove } from "./ops";
+import type { AnimationInfo, ChartType, Para, Run, Shape, ThemeModel, Transition } from "@taki/pptx-engine";
+import type { AlignMode, LayerMove, SlideRatio } from "./ops";
 
 /** Giá trị định dạng hiện tại của vùng chọn (undefined/"mixed" = không đồng nhất). */
 export interface FormatState {
@@ -47,9 +47,29 @@ export interface SlideActions {
   distribute(axis: "h" | "v"): void;
   layer(move: LayerMove): void;
   setGeo(patch: Partial<{ x: number; y: number; w: number; h: number; rot: number }>): void;
-  present(fromCurrent: boolean): void;
+  present(fromCurrent: boolean, presenter?: boolean): void;
+  applyTheme(theme: ThemeModel): void;
+  setSlideSize(ratio: SlideRatio, mode: "scale" | "keep"): void;
+  setBackground(color: string | null, all: boolean): void;
+  backgroundImage(all: boolean): void;
+  setTransition(t: Transition | undefined, all: boolean): void;
+  previewTransition(): void;
+  insertChart(type: ChartType): void;
+  editChart(): void;
   zoom(dir: 1 | -1 | 0): void;
   togglePanel(): void;
   undo(): void;
   redo(): void;
+}
+
+/** Trạng thái tab Thiết kế / Chuyển tiếp / Hoạt ảnh. */
+export interface DesignState {
+  theme?: ThemeModel;
+  ratio: string;
+  background?: string;
+  hasBgImage: boolean;
+  transition?: Transition;
+  animations: AnimationInfo[];
+  /** Đối tượng biểu đồ đang chọn: undefined = không chọn; chuỗi = lý do chỉ đọc; "" = sửa được. */
+  chartSel?: string;
 }

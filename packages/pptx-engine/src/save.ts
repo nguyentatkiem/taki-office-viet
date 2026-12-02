@@ -1,8 +1,17 @@
 import JSZip from "jszip";
-import { indexNodes, snapshotOf, type PptxHandle } from "./load";
-import type { Deck, Para, Run, Shape, Slide } from "./model";
-import { CT_SLIDE, fromBase64, IMAGE_MIME, readRels, readXml, REL_IMAGE, REL_LAYOUT, REL_NOTES, REL_SLIDE, relativePath, relsPathOf, resolvePath, type Rel } from "./opc";
-import { attr, child, childrenNamed, clone, el, els, parseXml, path, removeChild, serializeXml, setAttr, text, type XDoc, type XEl, type XNode } from "./xml";
+import { buildChartWorkbook, buildChartXml, CHART_URI, CT_CHART, CT_XLSX, REL_CHART, REL_PACKAGE } from "./charts";
+import { indexNodes, slideSnapshot, snapshotOf, type PptxHandle } from "./load";
+import type { ChartModel, Deck, Para, Run, Shape, Slide } from "./model";
+import { CT_SLIDE, fromBase64, IMAGE_MIME, readRels, readXml, REL_IMAGE, REL_LAYOUT, REL_NOTES, REL_SLIDE, REL_THEME, relativePath, relsPathOf, resolvePath, type Rel } from "./opc";
+import { patchThemeXml } from "./theme";
+import { writeTransition } from "./transitions";
+import { attr, child, childrenNamed, clone, el, els, findAll, parseXml, path, removeChild, serializeXml, setAttr, text, type XDoc, type XEl, type XNode } from "./xml";
+
+const REL_NOTES_MASTER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster";
+const CT_NOTES = "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml";
+const CT_NOTES_MASTER = "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml";
+const CT_THEME = "application/vnd.openxmlformats-officedocument.theme+xml";
+const NS_P = `xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"`;
 
 const NS_REL = "http://schemas.openxmlformats.org/package/2006/relationships";
 export const SHAPE_NODES = new Set(["p:sp", "p:pic", "p:cxnSp", "p:grpSp", "p:graphicFrame", "mc:AlternateContent", "p:contentPart"]);
@@ -230,9 +239,11 @@ function buildRPr(run: Run, base: XEl | undefined, tag = "a:rPr"): XEl {
   setAttr(r, "sz", run.sz ? String(Math.round(run.sz * 100)) : undefined);
   // màu
   for (const c of els(r)) if (FILL_NAMES.has(c.name)) removeChild(r, c);
-  if (run.color) {
+  if (run.color || run.colorRef) {
     const lnIdx = r.children.findIndex((c) => c.type === "el" && c.name === "a:ln");
-    r.children.splice(lnIdx + 1, 0, solidFill(run.color));
+    // Màu theme giữ dạng schemeClr để đổi theme vẫn áp dụng.
+    const node = run.colorRef ? el("a:solidFill", {}, [el("a:schemeClr", { val: run.colorRef })]) : solidFill(run.color!);
+    r.children.splice(lnIdx + 1, 0, node);
   }
   // highlight
   const hl = child(r, "a:highlight");
@@ -245,8 +256,8 @@ function buildRPr(run: Run, base: XEl | undefined, tag = "a:rPr"): XEl {
   }
   // font
   const latin = child(r, "a:latin");
-  if (run.font) {
-    const node = el("a:latin", { typeface: run.font });
+  if (run.font || run.fontRef) {
+    const node = el("a:latin", { typeface: run.fontRef ? `${run.fontRef}-lt` : run.font });
     if (latin) r.children.splice(r.children.indexOf(latin), 1, node);
     else {
       const after = r.children.findIndex((c) => c.type === "el" && RPR_AFTER_LATIN.includes(c.name));
@@ -356,6 +367,23 @@ function patchShape(node: XEl, s: Shape, origJson: string | undefined): boolean 
   const orig = origJson ? JSON.parse(origJson) : {};
   const target = node.name === "mc:AlternateContent" ? null : node;
   if (!target) return false;
+  if (target.name === "p:graphicFrame") {
+    // Bảng/biểu đồ: chỉ vị trí, kích thước, tên (dữ liệu biểu đồ ghi ở chart part).
+    if (orig.x !== s.x || orig.y !== s.y || orig.w !== s.w || orig.h !== s.h) {
+      let xfrm = child(target, "p:xfrm");
+      if (!xfrm) {
+        xfrm = el("p:xfrm");
+        const nvIdx = target.children.findIndex((c) => c.type === "el" && c.name === "p:nvGraphicFramePr");
+        target.children.splice(nvIdx + 1, 0, xfrm);
+      }
+      setXfrm(xfrm, { ...s, rot: 0 });
+    }
+    if ((orig.name ?? "") !== (s.name ?? "")) {
+      const cNvPr = path(target, "p:nvGraphicFramePr", "p:cNvPr");
+      if (cNvPr) setAttr(cNvPr, "name", s.name ?? "");
+    }
+    return true;
+  }
   const spPr = child(target, "p:spPr");
   if (!spPr) return false;
   if ((orig.name ?? "") !== (s.name ?? "")) {
@@ -387,6 +415,49 @@ interface SlideCtx {
   rels: RelsDoc;
   ct: ContentTypes;
   media: { n: number };
+  /** Ghi bất đồng bộ (workbook nhúng của biểu đồ) phải xong trước khi đóng gói. */
+  pending: Promise<unknown>[];
+}
+
+/** Ghi chart part (+ workbook nhúng). Dùng lại part cũ nếu có, không thì tạo mới. Trả về đường dẫn part. */
+function writeChartPart(ctx: SlideCtx, m: ChartModel, existing?: string): string {
+  const path_ = existing && ctx.zip.file(existing) ? existing : freePartName(ctx.zip, "ppt/charts", "chart", "xml");
+  // workbook nhúng: dùng lại nếu chart cũ đã có, không thì tạo mới
+  const relsP = relsPathOf(path_);
+  let embedPath: string | undefined;
+  const oldRels = ctx.zip.file(relsP);
+  const relsDocP = oldRels
+    ? oldRels.async("string").then((x) => parseXml(x))
+    : Promise.resolve(parseXml(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="${NS_REL}"></Relationships>`));
+  ctx.zip.file(path_, " "); // giữ chỗ để freePartName không trùng
+  ctx.ct.addOverride(path_, CT_CHART);
+  ctx.ct.ensureDefault("xlsx", CT_XLSX);
+  // Đặt trước tên workbook nhúng (đồng bộ) để nhiều biểu đồ trong một lần lưu không trùng tên.
+  let reserved: string;
+  let k = 1;
+  do reserved = `ppt/embeddings/Microsoft_Excel_Worksheet${k++}.xlsx`;
+  while (ctx.zip.file(reserved));
+  ctx.zip.file(reserved, " ");
+  ctx.pending.push(
+    (async () => {
+      const relsDoc = await relsDocP;
+      let pkg = childrenNamed(relsDoc.root, "Relationship").find((r) => attr(r, "Type") === REL_PACKAGE);
+      if (pkg && attr(pkg, "TargetMode") !== "External") {
+        embedPath = resolvePath(path_, attr(pkg, "Target") ?? "");
+        ctx.zip.remove(reserved);
+      } else {
+        embedPath = reserved;
+        if (pkg) removeChild(relsDoc.root, pkg);
+        pkg = el("Relationship", { Id: nextRid(relsDoc), Type: REL_PACKAGE, Target: relativePath(path_, embedPath) });
+        relsDoc.root.children.push(pkg);
+      }
+      const rid = attr(pkg, "Id") ?? "rId1";
+      ctx.zip.file(path_, enc(buildChartXml(m, { embedRid: rid })));
+      ctx.zip.file(relsP, enc(serializeXml(relsDoc)));
+      ctx.zip.file(embedPath!, await buildChartWorkbook(m));
+    })(),
+  );
+  return path_;
 }
 
 function dataUriParts(uri: string): { ext: string; bytes: Uint8Array; mime: string } | null {
@@ -423,6 +494,17 @@ function buildShape(s: Shape, id: number, ctx: SlideCtx): XEl | null {
       el("p:spPr", {}, [xfrm, el("a:prstGeom", { prst: "rect" }, [el("a:avLst")])]),
     ]);
   }
+  if (s.kind === "chart" && s.chart) {
+    const chartPath = writeChartPart(ctx, s.chart);
+    const rid = addRel(ctx.rels, REL_CHART, relativePath(ctx.slidePath, chartPath));
+    const pxf = el("p:xfrm");
+    setXfrm(pxf, { ...s, rot: 0 });
+    return el("p:graphicFrame", {}, [
+      el("p:nvGraphicFramePr", {}, [el("p:cNvPr", { id, name: s.name || `Biểu đồ ${id}` }), el("p:cNvGraphicFramePr"), el("p:nvPr")]),
+      pxf,
+      el("a:graphic", {}, [el("a:graphicData", { uri: CHART_URI }, [el("c:chart", { "xmlns:c": CHART_URI, "r:id": rid })])]),
+    ]);
+  }
   if (!s.editable || !["text", "rect", "ellipse", "line"].includes(s.kind)) return null;
   const prst = s.kind === "ellipse" ? "ellipse" : s.kind === "line" ? "line" : "rect";
   const spPrKids: XNode[] = [xfrm, el("a:prstGeom", { prst }, [el("a:avLst")])];
@@ -453,8 +535,18 @@ function maxSpId(tree: XEl): number {
 }
 
 /** Áp model slide lên XML. Trả về true nếu cần ghi. */
-function patchSlide(doc: XDoc, slide: Slide, original: Map<string, string>, ctx: SlideCtx, forceWrite: boolean): boolean {
+function patchSlide(doc: XDoc, slide: Slide, original: Map<string, string>, ctx: SlideCtx, forceWrite: boolean, slideOrig?: string): boolean {
   let changed = forceWrite;
+  const o = slideOrig ? JSON.parse(slideOrig) : { t: null, bg: null, bgRef: null, bgImg: null, notes: "" };
+  const n = JSON.parse(slideSnapshot(slide));
+  if (JSON.stringify(o.t) !== JSON.stringify(n.t)) {
+    writeTransition(doc.root, slide.transition);
+    changed = true;
+  }
+  if (o.bg !== n.bg || o.bgRef !== n.bgRef || o.bgImg !== n.bgImg) {
+    writeBackground(doc, slide, ctx);
+    changed = true;
+  }
   const hiddenNow = attr(doc.root, "show") === "0";
   if (hiddenNow !== slide.hidden) {
     setAttr(doc.root, "show", slide.hidden ? "0" : undefined);
@@ -475,7 +567,19 @@ function patchSlide(doc: XDoc, slide: Slide, original: Map<string, string>, ctx:
   for (const s of slide.shapes) {
     let node = nodes.get(s.id);
     if (node) {
-      if (patchShape(node, s, original.get(s.id))) changed = true;
+      const orig = original.get(s.id);
+      if (patchShape(node, s, orig)) changed = true;
+      if (s.kind === "chart" && s.chart && !s.chart.readOnlyReason && orig) {
+        const o = JSON.parse(orig).chart;
+        const cur = JSON.parse(snapshotOf(s)).chart;
+        if (JSON.stringify(o) !== JSON.stringify(cur)) {
+          // Sửa dữ liệu biểu đồ: dựng lại chart part. Slide nhân bản đã có bản chart riêng (clonePart).
+          const rid = attr(findAll(node, "c:chart")[0], "r:id");
+          const rel = childrenNamed(ctx.rels.doc.root, "Relationship").find((r) => attr(r, "Id") === rid);
+          const target = rel ? resolvePath(ctx.slidePath, attr(rel, "Target") ?? "") : s.chart.target;
+          writeChartPart(ctx, s.chart, target);
+        }
+      }
     } else {
       const built = buildShape(s, nextId++, ctx);
       if (!built) continue;
@@ -498,6 +602,153 @@ function patchSlide(doc: XDoc, slide: Slide, original: Map<string, string>, ctx:
     changed = true;
   }
   return changed;
+}
+
+/** Nền riêng của slide (p:bg đầu p:cSld): ảnh ưu tiên hơn màu. */
+function writeBackground(doc: XDoc, slide: Slide, ctx: SlideCtx) {
+  const cSld = child(doc.root, "p:cSld");
+  if (!cSld) return;
+  const old = child(cSld, "p:bg");
+  if (old) removeChild(cSld, old);
+  let fill: XEl | null = null;
+  if (slide.backgroundImage?.dataUri) {
+    let rid: string | undefined;
+    const t = slide.backgroundImage.target;
+    if (t && ctx.zip.file(t)) {
+      const ex = childrenNamed(ctx.rels.doc.root, "Relationship").find((r) => attr(r, "Type") === REL_IMAGE && attr(r, "Target") === relativePath(ctx.slidePath, t));
+      rid = ex ? attr(ex, "Id") : addRel(ctx.rels, REL_IMAGE, relativePath(ctx.slidePath, t));
+    } else {
+      const parts = dataUriParts(slide.backgroundImage.dataUri);
+      if (parts) {
+        let name: string;
+        do name = `ppt/media/taki-bg${ctx.media.n++}.${parts.ext}`;
+        while (ctx.zip.file(name));
+        ctx.zip.file(name, parts.bytes);
+        ctx.ct.ensureDefault(parts.ext, parts.mime);
+        rid = addRel(ctx.rels, REL_IMAGE, relativePath(ctx.slidePath, name));
+      }
+    }
+    if (rid) fill = el("a:blipFill", { dpi: "0", rotWithShape: "1" }, [el("a:blip", { "r:embed": rid }), el("a:srcRect"), el("a:stretch", {}, [el("a:fillRect")])]);
+  } else if (slide.backgroundRef) {
+    fill = el("a:solidFill", {}, [el("a:schemeClr", { val: slide.backgroundRef })]);
+  } else if (slide.background) {
+    fill = solidFill(slide.background);
+  }
+  if (!fill) return;
+  cSld.children.unshift(el("p:bg", {}, [el("p:bgPr", {}, [fill, el("a:effectLst")])]));
+}
+
+function notesParas(textValue: string): XEl[] {
+  const lines = textValue.split(/\r?\n/);
+  return lines.map((l) => el("a:p", {}, l ? [el("a:r", {}, [el("a:rPr", { lang: "vi-VN", dirty: "0" }), el("a:t", {}, [text(l)])])] : [el("a:endParaRPr", { lang: "vi-VN", dirty: "0" })]));
+}
+
+const NOTES_MASTER_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:notesMaster ${NS_P}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg" idx="2"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="1143000"/><a:ext cx="5486400" cy="3086100"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="12700"><a:solidFill><a:prstClr val="black"/></a:solidFill></a:ln></p:spPr></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" sz="quarter" idx="3"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="4400550"/><a:ext cx="5486400" cy="3600450"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr vert="horz" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0"/><a:lstStyle/><a:p><a:pPr lvl="0"/><a:r><a:rPr lang="vi-VN"/><a:t>Ghi chú</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:notesStyle><a:lvl1pPr marL="0" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr sz="1200" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl1pPr></p:notesStyle></p:notesMaster>`;
+
+function notesSlideXml(textValue: string): string {
+  const body = notesParas(textValue).map((p) => serializeXml({ prolog: "", root: p, epilog: "" })).join("");
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:notes ${NS_P}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${body}</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`;
+}
+
+interface PresCtx {
+  zip: JSZip;
+  ct: ContentTypes;
+  pres: XDoc;
+  presRels: RelsDoc;
+  themePath?: string;
+  notesMaster?: string | null;
+  createdNotesMaster?: boolean;
+}
+
+/** notesMaster của bản trình chiếu; tạo mới (kèm theme riêng) nếu tệp chưa có. */
+async function ensureNotesMaster(pc: PresCtx): Promise<string> {
+  if (pc.notesMaster) return pc.notesMaster;
+  const existing = childrenNamed(pc.presRels.doc.root, "Relationship").find((r) => attr(r, "Type") === REL_NOTES_MASTER);
+  if (existing) return (pc.notesMaster = resolvePath("ppt/presentation.xml", attr(existing, "Target") ?? ""));
+  const nm = freePartName(pc.zip, "ppt/notesMasters", "notesMaster", "xml");
+  pc.zip.file(nm, enc(NOTES_MASTER_XML));
+  pc.ct.addOverride(nm, CT_NOTES_MASTER);
+  // theme riêng cho notesMaster (chép theme của slide master)
+  const srcTheme = pc.themePath && pc.zip.file(pc.themePath) ? pc.themePath : Object.keys(pc.zip.files).find((f) => /^ppt\/theme\/theme\d+\.xml$/.test(f));
+  const rels: string[] = [];
+  if (srcTheme) {
+    const th = freePartName(pc.zip, "ppt/theme", "theme", "xml");
+    pc.zip.file(th, await pc.zip.file(srcTheme)!.async("uint8array"));
+    pc.ct.addOverride(th, CT_THEME);
+    rels.push(`<Relationship Id="rId1" Type="${REL_THEME}" Target="${relativePath(nm, th)}"/>`);
+  }
+  pc.zip.file(relsPathOf(nm), enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="${NS_REL}">${rels.join("")}</Relationships>`));
+  const rid = addRel(pc.presRels, REL_NOTES_MASTER, relativePath("ppt/presentation.xml", nm));
+  let lst = child(pc.pres.root, "p:notesMasterIdLst");
+  if (!lst) {
+    lst = el("p:notesMasterIdLst");
+    const after = child(pc.pres.root, "p:sldMasterIdLst");
+    pc.pres.root.children.splice(after ? pc.pres.root.children.indexOf(after) + 1 : 0, 0, lst);
+  }
+  lst.children = [el("p:notesMasterId", { "r:id": rid })];
+  pc.createdNotesMaster = true;
+  return (pc.notesMaster = nm);
+}
+
+/** Ghi ghi chú người thuyết trình: sửa part hiện có hoặc tạo notesSlide mới. */
+async function writeNotes(pc: PresCtx, sctx: SlideCtx, notesPath: string | undefined, value: string) {
+  if (notesPath && sctx.zip.file(notesPath)) {
+    const doc = parseXml(await sctx.zip.file(notesPath)!.async("string"));
+    const body = findAll(doc.root, "p:sp").find((sp) => attr(path(sp, "p:nvSpPr", "p:nvPr", "p:ph"), "type") === "body");
+    if (body) {
+      let tx = child(body, "p:txBody");
+      if (!tx) {
+        tx = el("p:txBody", {}, [el("a:bodyPr"), el("a:lstStyle")]);
+        body.children.push(tx);
+      }
+      tx.children = [...tx.children.filter((c) => !(c.type === "el" && c.name === "a:p")), ...notesParas(value)];
+    } else {
+      const tree = path(doc.root, "p:cSld", "p:spTree");
+      const fresh = parseXml(notesSlideXml(value));
+      const sp = findAll(fresh.root, "p:sp")[1];
+      if (tree && sp) tree.children.push(sp);
+    }
+    sctx.zip.file(notesPath, enc(serializeXml(doc)));
+    return;
+  }
+  if (!value) return;
+  const nm = await ensureNotesMaster(pc);
+  const np = freePartName(sctx.zip, "ppt/notesSlides", "notesSlide", "xml");
+  sctx.zip.file(np, enc(notesSlideXml(value)));
+  sctx.ct.addOverride(np, CT_NOTES);
+  sctx.zip.file(
+    relsPathOf(np),
+    enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="${NS_REL}"><Relationship Id="rId1" Type="${REL_NOTES_MASTER}" Target="${relativePath(np, nm)}"/><Relationship Id="rId2" Type="${REL_SLIDE}" Target="${relativePath(np, sctx.slidePath)}"/></Relationships>`),
+  );
+  addRel(sctx.rels, REL_NOTES, relativePath(sctx.slidePath, np));
+}
+
+/** Co giãn mọi xfrm trong layout/master khi đổi kích thước slide ở chế độ "Thu phóng". */
+function scaleXfrms(doc: XDoc, fx: number, fy: number) {
+  for (const x of [...findAll(doc.root, "a:xfrm"), ...findAll(doc.root, "p:xfrm")]) {
+    const off = child(x, "a:off");
+    const ext = child(x, "a:ext");
+    if (off) {
+      setAttr(off, "x", Math.round(Number(attr(off, "x") ?? 0) * fx));
+      setAttr(off, "y", Math.round(Number(attr(off, "y") ?? 0) * fy));
+    }
+    if (ext) {
+      setAttr(ext, "cx", Math.round(Number(attr(ext, "cx") ?? 0) * fx));
+      setAttr(ext, "cy", Math.round(Number(attr(ext, "cy") ?? 0) * fy));
+    }
+    const chOff = child(x, "a:chOff");
+    const chExt = child(x, "a:chExt");
+    if (chOff) {
+      setAttr(chOff, "x", Math.round(Number(attr(chOff, "x") ?? 0) * fx));
+      setAttr(chOff, "y", Math.round(Number(attr(chOff, "y") ?? 0) * fy));
+    }
+    if (chExt) {
+      setAttr(chExt, "cx", Math.round(Number(attr(chExt, "cx") ?? 0) * fx));
+      setAttr(chExt, "cy", Math.round(Number(attr(chExt, "cy") ?? 0) * fy));
+    }
+  }
 }
 
 function slideNumbers(zip: JSZip): number {
@@ -545,7 +796,36 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
   const used = new Set<string>();
   const newList: XEl[] = [];
   const media = { n: 1 };
+  const pending: Promise<unknown>[] = [];
   let presDirty = false;
+  const pc: PresCtx = { zip, ct, pres, presRels, themePath: handle.themePath };
+
+  // ---- theme ----
+  if (deck.theme && handle.themePath && JSON.stringify({ c: deck.theme.colors, M: deck.theme.major, m: deck.theme.minor }) !== JSON.stringify({ c: handle.theme.colors, M: handle.theme.major, m: handle.theme.minor })) {
+    const tdoc = await readXml(zip, handle.themePath);
+    if (tdoc && patchThemeXml(tdoc, deck.theme)) zip.file(handle.themePath, enc(serializeXml(tdoc)));
+  }
+  // ---- kích thước slide ----
+  if (deck.size.cx !== handle.size.cx || deck.size.cy !== handle.size.cy) {
+    const sz = child(pres.root, "p:sldSz");
+    if (sz) {
+      setAttr(sz, "cx", deck.size.cx);
+      setAttr(sz, "cy", deck.size.cy);
+      const r = deck.size.cx / deck.size.cy;
+      setAttr(sz, "type", Math.abs(r - 4 / 3) < 0.01 ? "screen4x3" : undefined);
+    }
+    presDirty = true;
+    if (deck.sizeMode === "scale") {
+      const fx = deck.size.cx / handle.size.cx;
+      const fy = deck.size.cy / handle.size.cy;
+      for (const f of Object.keys(zip.files).filter((x) => /^ppt\/(slideLayouts|slideMasters)\/[^/]+\.xml$/.test(x))) {
+        const d = await readXml(zip, f);
+        if (!d) continue;
+        scaleXfrms(d, fx, fy);
+        zip.file(f, enc(serializeXml(d)));
+      }
+    }
+  }
 
   for (const slide of deck.slides) {
     const loaded = slide.path ? handle.slides.get(slide.path) : undefined;
@@ -553,8 +833,9 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
       used.add(slide.path!);
       const doc = (await readXml(zip, slide.path!))!;
       const rels = await loadRelsDoc(zip, slide.path!);
-      const sctx: SlideCtx = { zip, slidePath: slide.path!, rels, ct, media };
-      if (patchSlide(doc, slide, loaded.original, sctx, false)) zip.file(slide.path!, enc(serializeXml(doc)));
+      const sctx: SlideCtx = { zip, slidePath: slide.path!, rels, ct, media, pending };
+      if (patchSlide(doc, slide, loaded.original, sctx, false, loaded.slideOrig)) zip.file(slide.path!, enc(serializeXml(doc)));
+      if ((slide.notesText ?? "") !== JSON.parse(loaded.slideOrig).notes) await writeNotes(pc, sctx, loaded.notesPath, slide.notesText ?? "");
       if (rels.dirty) zip.file(rels.path, enc(serializeXml(rels.doc)));
       newList.push(sldIdByPath.get(slide.path!)!);
       continue;
@@ -565,6 +846,8 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
     let doc: XDoc;
     let original = new Map<string, string>();
     let rels: RelsDoc;
+    let slideOrig: string | undefined;
+    let notesPath: string | undefined;
     if (srcPath) {
       doc = parseXml(await zip.file(srcPath)!.async("string"));
       const srcRels = await readRels(zip, srcPath);
@@ -577,16 +860,37 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
         const target = resolvePath(srcPath, attr(r, "Target") ?? "");
         if (type === REL_NOTES) {
           const copy = await clonePart(zip, ct, target, { from: srcPath, to: newPath });
-          if (copy) setAttr(r, "Target", relativePath(newPath, copy));
-          else removeChild(rels.doc.root, r);
+          if (copy) {
+            setAttr(r, "Target", relativePath(newPath, copy));
+            notesPath = copy;
+          } else removeChild(rels.doc.root, r);
         } else if (/\/chart$/.test(type)) {
           const copy = await clonePart(zip, ct, target);
           if (copy) setAttr(r, "Target", relativePath(newPath, copy));
+          // workbook nhúng của biểu đồ cũng phải là bản riêng
+          if (copy) {
+            const cr = await readRels(zip, copy);
+            const pkg = cr.rels.find((x) => x.type === REL_PACKAGE && !x.external);
+            if (pkg && cr.doc) {
+              const ext = pkg.resolved.split(".").pop() ?? "xlsx";
+              let n = 1;
+              let dst: string;
+              do dst = `ppt/embeddings/Microsoft_Excel_Worksheet_copy${n++}.${ext}`;
+              while (zip.file(dst));
+              const src = zip.file(pkg.resolved);
+              if (src) {
+                zip.file(dst, await src.async("uint8array"));
+                for (const rr of childrenNamed(cr.doc.root, "Relationship")) if (attr(rr, "Id") === pkg.id) setAttr(rr, "Target", relativePath(copy, dst));
+                zip.file(relsPathOf(copy), enc(serializeXml(cr.doc)));
+              }
+            }
+          }
         }
       }
       // các quan hệ khác: đường dẫn tương đối giữ nguyên vì cùng thư mục ppt/slides
       rels.dirty = true;
       original = handle.slides.get(srcPath)!.original;
+      slideOrig = handle.slides.get(srcPath)!.slideOrig;
     } else {
       doc = parseXml(BLANK_SLIDE);
       rels = await loadRelsDoc(zip, newPath);
@@ -594,8 +898,9 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
       if (layout) addRel(rels, REL_LAYOUT, relativePath(newPath, layout));
       rels.dirty = true;
     }
-    const sctx: SlideCtx = { zip, slidePath: newPath, rels, ct, media };
-    patchSlide(doc, slide, original, sctx, true);
+    const sctx: SlideCtx = { zip, slidePath: newPath, rels, ct, media, pending };
+    patchSlide(doc, slide, original, sctx, true, slideOrig);
+    if ((slide.notesText ?? "") !== (slideOrig ? JSON.parse(slideOrig).notes : "")) await writeNotes(pc, sctx, notesPath, slide.notesText ?? "");
     zip.file(newPath, enc(serializeXml(doc)));
     zip.file(rels.path, enc(serializeXml(rels.doc)));
     ct.addOverride(newPath, CT_SLIDE);
@@ -624,6 +929,7 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
     presRels.dirty = true;
   }
 
+  if (pc.createdNotesMaster) presDirty = true;
   const oldList = childrenNamed(sldIdLst, "p:sldId");
   if (presDirty || oldList.length !== newList.length || oldList.some((n, i) => n !== newList[i])) {
     sldIdLst.children = newList;
@@ -631,6 +937,7 @@ export async function savePptx(deck: Deck, handle: PptxHandle): Promise<Uint8Arr
     zip.file("ppt/presentation.xml", enc(serializeXml(pres)));
   }
   if (presRels.dirty) zip.file(presRels.path, enc(serializeXml(presRels.doc)));
+  await Promise.all(pending);
   // Override trỏ tới part không tồn tại (pptxgenjs sinh slideMaster2..n) khiến PowerPoint đòi sửa tệp.
   for (const o of childrenNamed(ct.doc.root, "Override")) {
     const pn = (attr(o, "PartName") ?? "").replace(/^\//, "");

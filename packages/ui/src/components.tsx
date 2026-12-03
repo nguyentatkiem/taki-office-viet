@@ -86,7 +86,10 @@ export function Modal({ title, children, onClose, footer, wide }: { title: strin
       window.removeEventListener("keydown", onKey, true);
       const k = modalStack.lastIndexOf(me);
       if (k >= 0) modalStack.splice(k, 1);
-      prev?.focus?.();
+      // Trả tiêu điểm cho phần tử trước khi mở — trừ khi thao tác của hộp đã chủ động đưa tiêu điểm đi nơi khác (vd. chèn
+      // trường rồi đưa con trỏ về vùng soạn): giành lại sẽ làm phím gõ ngay sau đó đi nhầm chỗ.
+      const a = document.activeElement;
+      if (!a || a === document.body || (el && el.contains(a))) prev?.focus?.();
     };
   }, []);
   return (

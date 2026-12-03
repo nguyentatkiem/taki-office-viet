@@ -390,6 +390,13 @@ function cleanAnims(v: unknown, shapes: Shape[]): SlideAnimation[] {
       };
       opt(o, "dir", a, (x) => oneOf(x, ["t", "b", "l", "r"] as const));
       if (o.para !== undefined) a.para = int(o.para, 0, Math.max(0, (target.paragraphs?.length ?? 0) - 1));
+      if (o.iterate !== undefined) {
+        const it = obj(o.iterate);
+        const n: Record<string, unknown> = { type: oneOf(it.type, ["wd", "lt"] as const) };
+        if (it.ms !== undefined) n.ms = num(it.ms, 0, 60_000);
+        else if (it.pct !== undefined) n.pct = num(it.pct, 0, 1);
+        a.iterate = n;
+      }
       if (o.onShape !== undefined) {
         const on = byId.get(str(o.onShape, 200));
         if (!on) continue;

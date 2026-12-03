@@ -32,9 +32,9 @@ export const FIDELITY: Record<LegacyKind, string> = {
   odt: "Chữ, tiêu đề, định dạng ký tự, căn lề, danh sách, bảng (có ô gộp), ảnh, liên kết.",
   ods: "Giá trị, công thức, định dạng số/ngày, ô gộp, độ rộng cột, chữ đậm/nghiêng, nhiều sheet.",
   odp: "Hộp chữ (vị trí, danh sách), ảnh, ghi chú người thuyết trình, cỡ slide.",
-  doc: "Chữ, định dạng ký tự (đậm, nghiêng, gạch chân, cỡ, phông, màu), căn lề/thụt lề/giãn dòng, kiểu tiêu đề, danh sách, bảng (độ rộng cột, ô gộp ngang, màu nền ô), ảnh PNG/JPEG/BMP/EMF/WMF, phần (khổ giấy, hướng, lề), đầu/chân trang, chú thích cuối trang/cuối tài liệu — không giữ hình vẽ nổi (hình khối, hộp chữ), nhận xét, ảnh trong chú thích.",
+  doc: "Chữ, định dạng ký tự (đậm, nghiêng, gạch chân, cỡ, phông, màu), căn lề/thụt lề/giãn dòng, kiểu tiêu đề, danh sách, bảng (độ rộng cột, ô gộp ngang, màu nền ô), ảnh PNG/JPEG/BMP/EMF/WMF, phần (khổ giấy, hướng, lề), đầu/chân trang, chú thích cuối trang/cuối tài liệu (kể cả ảnh), ảnh nổi, hộp chữ, hình khối đơn giản, nhận xét — không giữ hình trong đầu/chân trang, hình tự do.",
   xls: "Giá trị, công thức thông dụng, định dạng số/ngày, ô gộp, độ rộng cột, chữ đậm/nghiêng, nhiều sheet.",
-  ppt: "Giữ chữ có định dạng, vị trí khung, lề chữ, xoay/lật, ảnh PNG/JPEG/BMP/EMF/WMF, hình dựng sẵn và hình tự do, bảng, biểu đồ (dạng ảnh), hình trên slide cái, màu nền — không giữ hiệu ứng, chuyển cảnh, biểu đồ sửa được.",
+  ppt: "Giữ chữ có định dạng, vị trí khung, lề chữ, xoay/lật, ảnh PNG/JPEG/BMP/EMF/WMF, hình dựng sẵn, hình tự do và hình theo công thức, bảng, biểu đồ (dạng ảnh), hình trên slide cái, ngày/số trang/chân trang, màu nền — không giữ hiệu ứng, chuyển cảnh, biểu đồ sửa được.",
   docm: "Giữ nguyên tài liệu, chỉ gỡ macro.",
   xlsm: "Giữ nguyên bảng tính, chỉ gỡ macro.",
   pptm: "Giữ nguyên bản trình chiếu, chỉ gỡ macro.",
@@ -186,6 +186,7 @@ function docToTextDoc(r: ReturnType<typeof readDoc>): TextDoc {
     ...(r.evenAndOdd ? { evenAndOdd: true } : {}),
     ...(r.footnotes.size ? { footnotes: notes(r.footnotes) } : {}),
     ...(r.endnotes.size ? { endnotes: notes(r.endnotes) } : {}),
+    ...(r.comments.size ? { comments: new Map([...r.comments].map(([id, c]) => [id, { ...c, paras: c.paras.map(p) }])) } : {}),
   };
 }
 
@@ -341,6 +342,7 @@ export async function convertLegacy(bytes: Uint8Array, name: string, opts: Conve
           ...(paragraphs ? { paragraphs: paragraphs.map(para) } : {}),
           ...(table ? { table: { ...table, rows: table.rows.map((row) => row.map(({ paragraphs: ps, ...c }) => ({ ...c, text: ps.map(para) }))) } } : {}),
         });
+        const foot = (s: (typeof r.slides)[number]) => (s.footers ?? []).map(toBox);
         const masterOf = (s: (typeof r.slides)[number]) => (s.master !== undefined ? { master: s.master } : {});
         out = await writePptx(
           {
@@ -354,7 +356,7 @@ export async function convertLegacy(bytes: Uint8Array, name: string, opts: Conve
               // Có hình chứa chữ (hoặc bảng) → dựng theo vị trí, định dạng gốc.
               if (shapes.some((x) => x.paragraphs?.length || x.table)) {
                 drawn++;
-                return { boxes: shapes.map(toBox), ...notes, ...bg, ...masterOf(s) };
+                return { boxes: [...shapes.map(toBox), ...foot(s)], ...notes, ...bg, ...masterOf(s) };
               }
               const extra: SlideBox[] = shapes.filter((x) => x.kind === "image" || x.kind === "shape").map(toBox);
               const title = s.title.filter(Boolean).join(" ") || "";
@@ -366,6 +368,7 @@ export async function convertLegacy(bytes: Uint8Array, name: string, opts: Conve
                   ...extra,
                   ...(titleText ? [{ kind: "title" as const, x: 0.5, y: 0.35, w: w - 1, h: 1.1, paragraphs: [{ text: titleText, level: 0, bullet: false }] }] : []),
                   ...(rest.length ? [{ kind: "body" as const, x: 0.6, y: 1.6, w: w - 1.2, h: Math.max(1, h - 2.1), paragraphs: rest.map((b) => ({ text: b.text, level: b.level, bullet: !!b.text.trim() })) }] : []),
+                  ...foot(s),
                 ],
                 ...notes,
                 ...bg,

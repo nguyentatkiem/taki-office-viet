@@ -6,9 +6,13 @@
  * Mọi phép đọc có kiểm biên; phần nào hỏng thì bỏ phần đó.
  */
 import { blipImage, type BlipImage, type InflateBudget } from "./docfmt";
+import { customPath, geomFingerprint, msoArrayLength, type PathPt } from "./pptgeom";
+import { LO_PRESETS } from "./pptpresets";
 import { children, firstChild, header, type Rec } from "./pptrec";
 
 const MU = 576; // đơn vị master / inch
+/** Ngân sách bước tính công thức khi bộ gọi không truyền ngân sách chung. */
+const GUIDE_STEPS_LOCAL = 200_000;
 
 export interface PptRun {
   text: string;
@@ -18,6 +22,10 @@ export interface PptRun {
   sizePt?: number;
   color?: string;
   font?: string;
+  /** Trường: số trang / ngày giờ hiện tại. */
+  field?: "slidenum" | "datetime";
+  /** Trường ngày: HeadersFootersAtom.formatId (0–12) → a:fld type="datetime{n+1}". */
+  dateFormat?: number;
 }
 export interface PptPara {
   level: number;
@@ -47,6 +55,8 @@ export interface PptShape {
   margin?: [number, number, number, number];
   /** Đường viền hình tự do (geom "custGeom"), tọa độ chuẩn hóa 0–1 theo khung hình. */
   path?: PathPt[];
+  /** Chỗ dành sẵn chân trang của slide cái: ngày, số trang, chân trang (chữ thật điền khi dựng slide). */
+  footer?: "dt" | "sldNum" | "ftr";
   table?: { colW: number[]; rowH: number[]; rows: { paragraphs: PptPara[]; fill?: string; colspan?: number; rowspan?: number; valign?: "top" | "middle" | "bottom" }[][]; border?: string };
 }
 
@@ -190,6 +200,8 @@ export interface DrawCtx {
   master: MasterStyles;
   scheme: string[];
   pictures: (pib: number) => BlipImage | null;
+  /** Ngân sách số bước tính công thức hình (chung cả tệp). */
+  guideSteps?: { left: number };
 }
 
 const ALIGN = ["left", "center", "right", "justify"] as const;
@@ -325,6 +337,9 @@ interface FOPT {
   geo?: [number, number, number, number];
   vertices?: Uint8Array;
   segments?: Uint8Array;
+  /** pGuides (MSOSG) và adjustValue … adjust10Value. */
+  guides?: Uint8Array;
+  adjust?: (number | undefined)[];
 }
 
 function readFopt(dv: DataView, r: Rec, o: FOPT = {}): FOPT {
@@ -338,7 +353,11 @@ function readFopt(dv: DataView, r: Rec, o: FOPT = {}): FOPT {
     const id = raw & 0x3fff;
     const v = u32(dv, q + 2);
     if (raw & 0x8000) {
-      const take = cx + v <= end && v <= 65536 ? new Uint8Array(dv.buffer, dv.byteOffset + cx, v) : undefined;
+      // Mảng IMsoArray: LibreOffice ghi độ dài thiếu 6 byte đầu mảng — tính lại độ dài thật.
+      const isArray = id === 0x145 || id === 0x146 || id === 0x151 || id === 0x152 || id === 0x155 || id === 0x156 || id === 0x157 || id === 0x3a0;
+      const bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+      const len = isArray && cx <= end ? msoArrayLength(bytes, cx, v, end - cx) : v;
+      const take = cx + len <= end && len <= 65536 ? new Uint8Array(dv.buffer, dv.byteOffset + cx, len) : undefined;
       if (id === 0x3a0) {
         o.table = true;
         // IMsoArray int32: chiều cao từng hàng.
@@ -349,10 +368,12 @@ function readFopt(dv: DataView, r: Rec, o: FOPT = {}): FOPT {
         }
       } else if (id === 0x145 && take) o.vertices = take;
       else if (id === 0x146 && take) o.segments = take;
-      if (cx + v > end) cx = end;
-      else cx += v;
+      else if (id === 0x156 && take) o.guides = take;
+      if (cx + len > end) cx = end;
+      else cx += len;
       continue;
     }
+    if (id >= 0x147 && id <= 0x150) (o.adjust ??= [])[id - 0x147] = v | 0;
     if (id >= 0x140 && id <= 0x143) (o.geo ??= [0, 0, 21600, 21600])[id - 0x140] = v | 0;
     if (id === 0x104) o.pib = v;
     else if (id === 0x180) o.fillType = v;
@@ -402,12 +423,16 @@ export interface SlideDrawing {
   skippedImages: number;
   /** Dừng vì hết ngân sách ký tự. */
   truncated?: boolean;
+  /** Chỗ dành sẵn ngày / số trang / chân trang của slide cái (khi `opts.footers`). */
+  footers?: PptShape[];
+  /** Loại chỗ dành sẵn ngày (7) / số trang (8) / chân trang (9) slide tự mang. */
+  ownFooters?: Set<number>;
 }
 
 /** anchorText 0–9 → căn dọc. */
 const VALIGN = ["top", "middle", "bottom", "top", "middle", "bottom", "top", "bottom", "top", "bottom"] as const;
 /** Loại hình MSOSPT ([MS-ODRAW] 2.4.24) → prstGeom OOXML (những loại có tương ứng trực tiếp). */
-const GEOM: Record<number, string> = {
+export const GEOM: Record<number, string> = {
   1: "rect", 2: "roundRect", 3: "ellipse", 4: "diamond", 5: "triangle", 6: "rtTriangle", 7: "parallelogram", 8: "trapezoid", 9: "hexagon", 10: "octagon",
   11: "plus", 12: "star5", 13: "rightArrow", 15: "homePlate", 16: "cube", 17: "wedgeRoundRectCallout", 19: "arc", 21: "plaque", 22: "can", 23: "donut",
   55: "chevron", 56: "pentagon", 57: "noSmoking", 58: "star8", 59: "star16", 60: "star32", 61: "wedgeRectCallout", 62: "wedgeRoundRectCallout", 63: "wedgeEllipseCallout",
@@ -426,6 +451,8 @@ const LINE_TYPES = new Set([20, 32]);
 export interface DrawOpts {
   /** Bỏ chỗ dành sẵn (khi đọc slide cái: chỉ lấy hình trang trí). */
   skipPlaceholders?: boolean;
+  /** Cùng `skipPlaceholders`: vẫn đọc chỗ dành sẵn ngày (7), số trang (8), chân trang (9) vào `footers`. */
+  footers?: boolean;
 }
 
 /**
@@ -474,7 +501,9 @@ export function readDrawing(ctx: DrawCtx, slide: Rec, slwt: TextSrc[], charBudge
       return;
     }
     if (flags & 0x400 || !anchor) return;
-    if (opts.skipPlaceholders && placeholder > 0) return;
+    if (!opts.skipPlaceholders && placeholder >= 7 && placeholder <= 9) (out.ownFooters ??= new Set()).add(placeholder);
+    const footerPh = opts.footers ? ({ 7: "dt", 8: "sldNum", 9: "ftr" } as const)[placeholder as 7 | 8 | 9] : undefined;
+    if (opts.skipPlaceholders && placeholder > 0 && !footerPh) return;
     const a = child ? xf(anchor) : anchor;
     const box = { x: a.l / MU, y: a.t / MU, w: Math.max(0, a.r - a.l) / MU, h: Math.max(0, a.b - a.t) / MU };
     const isLine = LINE_TYPES.has(type);
@@ -542,9 +571,16 @@ export function readDrawing(ctx: DrawCtx, slide: Rec, slwt: TextSrc[], charBudge
     const line = (fopt.lined ?? fopt.lineColor !== undefined) && fopt.lined !== false ? (artColor(fopt.lineColor, ctx.scheme) ?? (fopt.lined ? "000000" : undefined)) : undefined;
     // Hình khác (hình tự do, đường nối cong…) có tô màu rõ ràng: xấp xỉ bằng hình chữ nhật; đường nối thì bỏ.
     // Hình tự do / hình tùy biến (LibreOffice lưu mọi hình dựng sẵn dạng đỉnh + lệnh đoạn) → custGeom; đọc không được thì xấp xỉ chữ nhật.
-    const path = !GEOM[type] && fopt.vertices && fopt.segments ? freeformPath(fopt) : null;
-    const geom = path ? "custGeom" : (GEOM[type] ?? (fopt.filled === true && !(type >= 32 && type <= 40) && !(flags & 0x100) ? "rect" : undefined));
+    // Hình dựng sẵn OOXML do LibreOffice lưu (geo* = 0): tra bảng dấu vân tay → prstGeom gốc; không có trong bảng mới tính công thức.
+    const loPreset = !GEOM[type] && fopt.vertices && fopt.segments && fopt.geo?.every((v) => v === 0) ? LO_PRESETS[geomFingerprint({ vertices: fopt.vertices, segments: fopt.segments, guides: fopt.guides }) ?? ""] : undefined;
+    const path = !loPreset && !GEOM[type] && fopt.vertices && fopt.segments ? customPath({ vertices: fopt.vertices, segments: fopt.segments, guides: fopt.guides, adjust: fopt.adjust ?? [], geo: fopt.geo }, ctx.guideSteps ?? { left: GUIDE_STEPS_LOCAL }, Math.max(box.w, box.h) * 2540) : null;
+    const geom = loPreset ?? (path ? "custGeom" : undefined) ?? (GEOM[type] ?? (fopt.filled === true && !(type >= 32 && type <= 40) && !(flags & 0x100) ? "rect" : undefined));
     const hasText = !!paragraphs?.some((p) => p.runs.some((r) => r.text.trim()));
+    if (footerPh) {
+      // Giữ khung + định dạng lượt chữ đầu (chữ trong slide cái chỉ là chữ giữ chỗ / trường).
+      if ((out.footers ??= []).length < 3) out.footers.push({ ...box, kind: "text", footer: footerPh, ...(paragraphs?.length ? { paragraphs: paragraphs.slice(0, 1) } : {}), ...(fopt.anchor !== undefined ? { valign: VALIGN[fopt.anchor] ?? "top" } : {}), ...(fill ? { fill } : {}) });
+      return;
+    }
     if (!hasText && !(geom && (fill || line))) return;
     // Lề chữ: mặc định 0.1" trái/phải, 0.05" trên/dưới (EMU → pt).
     const ins = fopt.inset;
@@ -738,83 +774,7 @@ function buildTable(shapes: PptShape[], rowHeights?: number[]): PptShape | null 
   };
 }
 
-export type PathPt = { x: number; y: number; move?: boolean; close?: boolean; c?: [number, number, number, number] };
-
-/**
- * pVertices (IMsoArray POINT) + pSegmentInfo (MSOPATHINFO) → đường dẫn chuẩn hóa. null nếu dùng công thức (guide),
- * gặp lệnh không hỗ trợ, hoặc dữ liệu hỏng. Tối đa 5000 đỉnh.
- */
-function freeformPath(o: FOPT): PathPt[] | null {
-  const v = o.vertices!;
-  const sg = o.segments!;
-  if (v.length < 6 || sg.length < 6) return null;
-  const vd = new DataView(v.buffer, v.byteOffset, v.byteLength);
-  const sd = new DataView(sg.buffer, sg.byteOffset, sg.byteLength);
-  const nv = vd.getUint16(0, true);
-  const cbv = vd.getUint16(4, true);
-  const size = cbv === 0xfff0 ? 4 : cbv;
-  if ((size !== 4 && size !== 8) || nv > 5000 || 6 + nv * size > v.length) return null;
-  const pts: [number, number][] = [];
-  for (let i = 0; i < nv; i++) {
-    const q = 6 + i * size;
-    const x = size === 4 ? vd.getInt16(q, true) : vd.getInt32(q, true);
-    const y = size === 4 ? vd.getInt16(q + 2, true) : vd.getInt32(q + 4, true);
-    const ux = size === 4 ? x & 0xffff : x >>> 0;
-    const uy = size === 4 ? y & 0xffff : y >>> 0;
-    const isGuide = (u: number) => (size === 4 ? u >= 0x8000 && u <= 0x807f : u >= 0x80000000 && u <= 0x8000007f);
-    if (isGuide(ux) || isGuide(uy)) return null;
-    pts.push([x, y]);
-  }
-  const ns = sd.getUint16(0, true);
-  const cbs = sd.getUint16(4, true);
-  const ssz = cbs === 0xfff0 ? 2 : cbs;
-  if (ssz !== 2 || ns > 10_000 || 6 + ns * 2 > sg.length) return null;
-  // Khung tọa độ: geo* nếu hợp lệ, nếu không thì khung bao các đỉnh.
-  let [l, t, r, b] = o.geo ?? [0, 0, 21600, 21600];
-  if (!(r > l && b > t)) {
-    l = Math.min(...pts.map((p) => p[0]));
-    r = Math.max(...pts.map((p) => p[0]));
-    t = Math.min(...pts.map((p) => p[1]));
-    b = Math.max(...pts.map((p) => p[1]));
-  }
-  const W = r - l || 1;
-  const H = b - t || 1;
-  const nx = (x: number) => (x - l) / W;
-  const ny = (y: number) => (y - t) / H;
-  const out: PathPt[] = [];
-  let vi = 0;
-  const next = () => (vi < pts.length ? pts[vi++] : null);
-  for (let i = 0; i < ns; i++) {
-    const w = sd.getUint16(6 + i * 2, true);
-    const type = w >> 13;
-    const count = w & 0x1fff;
-    if (type === 0 || type === 2) {
-      for (let k = 0; k < Math.max(1, count); k++) {
-        const p = next();
-        if (!p) return null;
-        out.push({ x: nx(p[0]), y: ny(p[1]), ...(type === 2 ? { move: true } : {}) });
-      }
-    } else if (type === 1) {
-      for (let k = 0; k < Math.max(1, count); k++) {
-        const a = next();
-        const c = next();
-        const p = next();
-        if (!a || !c || !p) return null;
-        out.push({ x: nx(p[0]), y: ny(p[1]), c: [nx(a[0]), ny(a[1]), nx(c[0]), ny(c[1])] });
-      }
-    } else if (type === 3) out.push({ x: 0, y: 0, close: true });
-    else if (type === 4) break;
-    else if (type === 5) {
-      // Lệnh thoát: 0xA không tô, 0xB không viền (không dùng đỉnh); lệnh khác có đỉnh → không hỗ trợ.
-      const esc = (w >> 8) & 0x1f;
-      if (esc !== 0xa && esc !== 0xb && (w & 0xff) > 0) return null;
-    } else return null;
-    if (out.length > 10_000) return null;
-  }
-  if (out.length < 2 || out.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))) return null;
-  if (!out[0].move) out[0].move = true;
-  return out;
-}
+export type { PathPt };
 
 function mapper(anchor: Rect, coord: Rect): Xf {
   const fw = coord.r - coord.l || 1;

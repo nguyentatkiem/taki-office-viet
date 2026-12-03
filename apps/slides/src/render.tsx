@@ -1,5 +1,5 @@
-import { useMemo, type CSSProperties, type ReactNode } from "react";
-import { EMU_PER_PX, themedSlide, type CellBorder, type Deck, type Para, type Run, type Shape, type Slide, type TableCell, type TableModel } from "@taki/pptx-engine";
+import { createContext, useContext, useMemo, type CSSProperties, type ReactNode } from "react";
+import { EMU_PER_PX, iterateSplittable, textUnitRanges, themedSlide, type CellBorder, type Deck, type Para, type Run, type Shape, type Slide, type TableCell, type TableModel } from "@taki/pptx-engine";
 import { ChartView } from "./chart";
 
 export const px = (emu: number) => emu / EMU_PER_PX;
@@ -45,8 +45,97 @@ export function bulletText(p: Para, index: number): string {
   return p.bullet === "num" ? `${index}.` : "•";
 }
 
+/**
+ * Chạy chữ theo từ/chữ cái (chỉ khi trình chiếu và xem trước): cho biết đoạn `para` của hình `shapeId` cần tách
+ * thành phần tử nào. Không có Provider (soạn, ảnh thu nhỏ, xuất PDF) → không tách; mô hình tài liệu không đổi.
+ */
+export const AnimSplitContext = createContext<((shapeId: string, para: number) => "wd" | "lt" | undefined) | null>(null);
+
+/** Một mảnh chữ sau khi tách: `unit` = phần tử (null: khoảng trắng); `word` = từ chứa phần tử (để hiệu ứng theo từ chạy đúng khi hình đã tách theo chữ cái). */
+export interface SplitPiece {
+  run: number;
+  text: string;
+  unit: number | null;
+  word: number | null;
+}
+
+/**
+ * Các mảnh của một đoạn khi tách theo từ/chữ cái: mỗi lượt chữ (run) cắt theo ranh giới phần tử của CẢ đoạn
+ * (từ trải qua hai run vẫn là một phần tử — hai mảnh cùng `unit`). `unit` null: khoảng trắng.
+ */
+export function splitParaRuns(p: Para, type: "wd" | "lt"): SplitPiece[][] {
+  const full = p.runs.map((r) => r.text).join("");
+  const ranges = textUnitRanges(full, type);
+  const words = type === "wd" ? ranges : textUnitRanges(full, "wd");
+  const out: SplitPiece[][] = [];
+  let off = 0;
+  let u = 0;
+  let w = 0;
+  const wordAt = (at: number): number | null => {
+    while (w < words.length && words[w][1] <= at) w++;
+    return words[w] && words[w][0] <= at ? w : null;
+  };
+  p.runs.forEach((r, ri) => {
+    const pieces: SplitPiece[] = [];
+    const end = off + r.text.length;
+    let at = off;
+    while (at < end) {
+      while (u < ranges.length && ranges[u][1] <= at) u++;
+      const rg = ranges[u];
+      if (!rg || rg[0] >= end) {
+        pieces.push({ run: ri, text: full.slice(at, end), unit: null, word: null });
+        break;
+      }
+      if (rg[0] > at) {
+        pieces.push({ run: ri, text: full.slice(at, rg[0]), unit: null, word: null });
+        at = rg[0];
+      }
+      const stop = Math.min(end, rg[1]);
+      pieces.push({ run: ri, text: full.slice(at, stop), unit: u, word: type === "wd" ? u : wordAt(at) });
+      at = stop;
+    }
+    out.push(pieces);
+    off = end;
+  });
+  return out;
+}
+
+/** Một run đã tách: phần tử là inline-block (để dời/phóng/xoay được); chữ cái của cùng một từ không bị ngắt dòng. */
+function SplitRun({ pieces, style, type }: { pieces: SplitPiece[]; style: CSSProperties; type: "wd" | "lt" }) {
+  const nodes: ReactNode[] = [];
+  let word: ReactNode[] = [];
+  const flush = () => {
+    if (word.length) nodes.push(<span key={`w${nodes.length}`} style={{ whiteSpace: "nowrap" }}>{word}</span>);
+    word = [];
+  };
+  pieces.forEach((pc, k) => {
+    if (pc.unit === null) {
+      flush();
+      nodes.push(pc.text);
+      return;
+    }
+    // inline-block không nhận gạch chân/gạch ngang của phần tử cha → đặt lại trên từng phần tử.
+    const el = <span key={k} data-anim-u={pc.unit} data-anim-w={pc.word ?? undefined} style={{ display: "inline-block", whiteSpace: "pre", textDecoration: style.textDecoration }}>{pc.text}</span>;
+    if (type === "lt") word.push(el);
+    else nodes.push(el);
+  });
+  flush();
+  return <span style={style}>{nodes}</span>;
+}
+
 export function ParagraphsView({ shape, placeholder }: { shape: Shape; placeholder?: string }) {
+  const split = useContext(AnimSplitContext);
   const paras = shape.paragraphs ?? [];
+  // Tách một lần cho mỗi (chữ của hình, kiểu tách) — màn hình người trình bày vẽ lại mỗi giây. Quá MAX_ITERATE_UNITS → không tách (theo đoạn).
+  const splits = useMemo(() => {
+    if (!split) return null;
+    const ok = { wd: iterateSplittable(shape, "wd"), lt: iterateSplittable(shape, "lt") };
+    return paras.map((p, i) => {
+      const type = split(shape.id, i);
+      return type && ok[type] ? { type, pieces: splitParaRuns(p, type) } : null;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [split, shape.id, shape.paragraphs]);
   const empty = !paras.some((p) => p.runs.some((r) => r.text.trim()));
   if (empty && placeholder) {
     return <div className="ps-placeholder" style={{ fontSize: ptPx(shape.defaultSz ?? 18), textAlign: paras[0]?.align === "ctr" ? "center" : undefined }}>{placeholder}</div>;
@@ -57,10 +146,12 @@ export function ParagraphsView({ shape, placeholder }: { shape: Shape; placehold
       {paras.map((p, i) => {
         num = p.bullet === "num" ? num + 1 : 0;
         const b = bulletText(p, num);
+        const type = splits?.[i]?.type;
+        const pieces = splits?.[i]?.pieces ?? null;
         return (
           <p key={i} data-para={i} style={paraStyle(p, shape)}>
             {b && <span style={{ display: "inline-block", width: ptPx(p.runs.find((r) => r.sz)?.sz ?? shape.defaultSz ?? 18) * 1.1, textIndent: 0, ...runStyle(p.runs[0] ?? { text: "" }, shape), textDecoration: "none", backgroundColor: undefined }}>{b}</span>}
-            {p.runs.map((r, j) => (r.text === "\n" ? <br key={j} /> : <span key={j} style={runStyle(r, shape)}>{r.text}</span>))}
+            {p.runs.map((r, j) => (r.text === "\n" ? <br key={j} /> : pieces ? <SplitRun key={j} pieces={pieces[j]} style={runStyle(r, shape)} type={type!} /> : <span key={j} style={runStyle(r, shape)}>{r.text}</span>))}
             {!p.runs.some((r) => r.text) && <br />}
           </p>
         );

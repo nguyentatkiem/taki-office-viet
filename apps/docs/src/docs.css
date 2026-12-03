@@ -264,6 +264,16 @@
 
 /* Dàn trang + chú thích cuối trang trên màn hình (pagination.ts, NotesLayer.tsx) */
 .dx-pgsp { display: block; pointer-events: none; user-select: none; }
+/* Tách đoạn theo dòng: inline-block rộng 100% ở đầu dòng sang trang (dòng trước vẫn căn đều). */
+.dx-pgsp.is-line { display: inline-block; width: 100%; vertical-align: top; line-height: 0; font-size: 0; }
+.dx-pgsp.is-line.is-blk { display: block; }
+/* Ngắt bảng giữa hai hàng: hàng trống không viền (+ bản sao hàng tiêu đề, chỉ xem). */
+.dx-doc tr.dx-pgsp { display: table-row; }
+.dx-doc tr.dx-pgsp > td.dx-pgsp-cell { padding: 0; border: 0; background: none; height: auto; }
+.dx-doc table.dx-pgrep { margin: 0; width: 100%; table-layout: fixed; border-collapse: collapse; }
+/* Lúc đo dòng/hàng ở vị trí tự nhiên (pagination.ts). */
+.tk-pgmeasure .dx-pgsp { display: none !important; }
+.tk-pgmeasure.dx-pgpad, .tk-pgmeasure .dx-pgpad { padding-top: 0 !important; }
 .dx-fnarea { position: absolute; font-family: "Times New Roman", "Noto Serif", serif; font-size: 9pt; line-height: 1.25; color: #000; z-index: 1; }
 .dx-fnmeasure { visibility: hidden; top: 0; left: 0; pointer-events: none; z-index: -1; }
 .dx-fnsep { width: 144pt; max-width: 40%; border-top: 0.5pt solid #000; height: 0; margin: 0 0 4px; }
@@ -278,6 +288,13 @@
 .dx-doc .dx-field.dx-eq { background: none; padding: 0 1px; }
 .dx-doc .dx-field.dx-eq .katex { font-size: 1.05em; }
 .dx-note-edit, .dx-eq-edit { width: 100%; font-family: inherit; resize: vertical; }
+.dx-note-tools { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 6px; }
+.dx-note-href { width: 200px; height: 28px; }
+.dx-note-rich-wrap .dx-note-rich { min-height: 96px; max-height: 260px; overflow-y: auto; padding: 6px 8px; border: 1px solid var(--border-strong, #bbb); border-radius: 5px; background: #fff; color: #000; font: 13px/1.45 "Times New Roman", "Noto Serif", serif; outline: none; white-space: pre-wrap; }
+.dx-note-rich-wrap .dx-note-rich:focus { border-color: var(--c-docs, #2b5fb8); }
+.dx-note-rich p { margin: 0 0 4px; }
+.dx-note-rich a { color: #0563c1; text-decoration: underline; }
+.dx-note-hint { font-size: 12px; color: var(--text-2, #555); margin: 6px 0 0; }
 .dx-eq-edit, .dx-field-edit { font-family: ui-monospace, "DejaVu Sans Mono", monospace; }
 .dx-eq-preview { min-height: 48px; padding: 8px; border: 1px solid var(--line, #ddd); border-radius: 6px; margin-top: 8px; overflow-x: auto; background: #fff; color: #000; }
 .dx-eq-err { color: #b3261e; font-size: 12px; }

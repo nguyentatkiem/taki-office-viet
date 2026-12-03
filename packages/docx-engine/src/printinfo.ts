@@ -8,7 +8,7 @@
 import JSZip from "jszip";
 import { parse, type HTMLElement } from "node-html-parser";
 import { modelSource } from "./fidelity";
-import { renderNotesXml } from "./hfrender";
+import { renderNotesXml, type RenderOptions } from "./hfrender";
 import { formatPageNumber, type PageNumberFormat } from "./pagenum";
 import { attr, kids, unescapeXml } from "./xmlscan";
 
@@ -102,7 +102,7 @@ function readNumbering(xml: string): Record<string, ListLevel[]> {
 }
 
 /** Đọc thông tin in từ gói gốc. */
-export async function readPrintInfo(bytes: Uint8Array): Promise<PrintInfo> {
+export async function readPrintInfo(bytes: Uint8Array, opts: RenderOptions = {}): Promise<PrintInfo> {
   const zip = await JSZip.loadAsync(bytes);
   const read = async (n: string) => ((await zip.file(n)?.async("string")) as string | undefined) ?? "";
   const doc = await read("word/document.xml");
@@ -129,7 +129,7 @@ export async function readPrintInfo(bytes: Uint8Array): Promise<PrintInfo> {
   const fnXml = await read("word/footnotes.xml");
   let footnotesHtml: Record<string, string> | undefined;
   try {
-    footnotesHtml = fnXml ? await renderNotesXml(fnXml, zip, "word/footnotes.xml", "footnote", numbering) : undefined;
+    footnotesHtml = fnXml ? await renderNotesXml(fnXml, zip, "word/footnotes.xml", "footnote", numbering, opts) : undefined;
   } catch {
     footnotesHtml = undefined; // in phần chữ như trước
   }

@@ -90,6 +90,7 @@ const bridge: TakiBridge = {
     launch: () => inv(IPC.integrationsLaunch),
     register: (id) => inv(IPC.integrationsRegister, id),
   },
+  clipboard: { readForPaste: () => inv(IPC.clipboardReadForPaste) },
   shell: {
     showInFolder: (p) => inv(IPC.showInFolder, p),
     openExternalFile: (p) => inv(IPC.openExternalFile, p),

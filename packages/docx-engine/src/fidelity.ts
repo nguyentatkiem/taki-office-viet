@@ -1581,11 +1581,23 @@ export async function mergeIntoSource(genBytes: Uint8Array, source: DocxSource, 
   await removeOrphanImages(src, finalDoc);
   if (ctx.ctDefaults.size) {
     let ct = (await src.file("[Content_Types].xml")?.async("string")) ?? "";
-    const types: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", bmp: "image/bmp" };
-    for (const ext of ctx.ctDefaults) if (!new RegExp(`Extension="${ext}"`, "i").test(ct)) ct = ct.replace("<Default ", `<Default Extension="${ext}" ContentType="${types[ext] ?? "application/octet-stream"}"/><Default `);
+    const types: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", bmp: "image/bmp", emf: "image/x-emf", wmf: "image/x-wmf" };
+    for (const ext of ctx.ctDefaults) ct = addContentTypeDefault(ct, ext, types[ext] ?? "application/octet-stream");
     src.file("[Content_Types].xml", ct);
   }
   return src.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}
+
+/**
+ * Thêm `<Default Extension=… ContentType=…/>` nếu chưa có Default cho đuôi đó. Gói gốc chỉ khai báo bằng Override
+ * (không có Default nào) vẫn được: chèn ngay sau thẻ mở `<Types>`.
+ */
+export function addContentTypeDefault(ct: string, ext: string, type: string): string {
+  if (new RegExp(`<Default\\b[^>]*\\bExtension="${ext}"`, "i").test(ct)) return ct;
+  const def = `<Default Extension="${ext}" ContentType="${type}"/>`;
+  if (ct.includes("<Default ")) return ct.replace("<Default ", () => `${def}<Default `);
+  const open = /<Types\b[^>]*>/.exec(ct);
+  return open ? ct.replace(open[0], () => open[0] + def) : ct;
 }
 
 /** Lớn nhất của các w:id chú thích/thay đổi trong gói gốc — để mã mới không trùng. */

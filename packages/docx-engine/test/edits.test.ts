@@ -52,11 +52,11 @@ async function wellFormed(bytes: Uint8Array) {
 }
 
 describe("sửa chú thích cuối trang", () => {
-  it("thay chữ, giữ pPr/dấu tham chiếu/rPr; chú thích khác giữ nguyên", () => {
+  it("thay chữ, giữ pPr/dấu tham chiếu; chữ thuần bỏ nghiêng/đậm của run nền (như màn hình); chú thích khác giữ nguyên", () => {
     const xml = fnXml(NOTE(1, "Chú thích một.") + NOTE(2, "Chú thích hai."));
     const out = editFootnotesXml(xml, { "1": ["Đã sửa <một>", "Đoạn hai"] });
     expect(out).toContain('<w:pStyle w:val="FootnoteText"/>');
-    expect(out).toMatch(/<w:footnote w:id="1"><w:p><w:pPr><w:pStyle w:val="FootnoteText"\/><\/w:pPr><w:r><w:rPr><w:rStyle w:val="FootnoteReference"\/><\/w:rPr><w:footnoteRef\/><\/w:r><w:r><w:rPr><w:i\/><\/w:rPr><w:t xml:space="preserve"> Đã sửa &lt;một&gt;<\/w:t>/);
+    expect(out).toMatch(/<w:footnote w:id="1"><w:p><w:pPr><w:pStyle w:val="FootnoteText"\/><\/w:pPr><w:r><w:rPr><w:rStyle w:val="FootnoteReference"\/><\/w:rPr><w:footnoteRef\/><\/w:r><w:r><w:t xml:space="preserve"> Đã sửa &lt;một&gt;<\/w:t>/);
     expect(out).toContain("Đoạn hai");
     expect(out).toContain(NOTE(2, "Chú thích hai."));
     expect(out).toContain('<w:footnote w:type="separator" w:id="-1">');

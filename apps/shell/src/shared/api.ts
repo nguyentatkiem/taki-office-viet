@@ -204,6 +204,19 @@ export interface SessionTab {
   path: string;
 }
 
+/**
+ * Nội dung bảng tạm hệ thống cho thao tác Dán (nút ruy-băng PowerPoint). Main chỉ trả các định dạng mà đường dán
+ * của Slides nhận, theo thứ tự ưu tiên: dữ liệu Taki (JSON, chưa kiểm — renderer kiểm lược đồ chặt) → ảnh PNG → HTML + văn bản.
+ * Phần vượt giới hạn bị bỏ và ghi tên ở `tooLarge`.
+ */
+export interface ClipboardPaste {
+  taki?: string;
+  image?: Uint8Array;
+  html?: string;
+  text?: string;
+  tooLarge?: ("taki" | "image" | "html" | "text")[];
+}
+
 /** API preload phơi cho renderer (window.taki). Renderer không truy cập filesystem trực tiếp. */
 export interface TakiBridge {
   info(): Promise<AppInfo>;
@@ -307,6 +320,10 @@ export interface TakiBridge {
     launch(): Promise<McpLaunch>;
     register(id: "claude" | "codex"): Promise<Result<string>>;
   };
+  /** Đọc bảng tạm hệ thống để dán (chỉ khung chính của cửa sổ đang có tiêu điểm; renderer không có quyền clipboard-read). */
+  clipboard: {
+    readForPaste(): Promise<Result<ClipboardPaste>>;
+  };
   shell: {
     showInFolder(path: string): Promise<void>;
     openExternalFile(path: string): Promise<void>;
@@ -381,6 +398,7 @@ export const IPC = {
   catalogRemove: "taki:catalog-remove",
   catalogInstall: "taki:catalog-install",
   catalogUninstall: "taki:catalog-uninstall",
+  clipboardReadForPaste: "taki:clipboard-read-paste",
   showInFolder: "taki:show-in-folder",
   openExternalFile: "taki:open-external",
   dirtyCount: "taki:dirty-count",

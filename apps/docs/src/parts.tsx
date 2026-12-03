@@ -62,6 +62,7 @@ const P: Record<string, string> = {
   pageNumber: "M5 3h14v18H5zM10 17l2-1v-5l-2 1M14 13h1",
   mail: "M3 6h18v12H3zM3 7l9 6 9-6",
   field: "M5 8l-3 4 3 4M19 8l3 4-3 4M9 12h6",
+  equation: "M14 5H5l5 7-5 7h9M16 11l5 7M21 11l-5 7",
   spell: "M3 15l3-9 3 9M4 12h4M11 6h3a2 2 0 0 1 0 4h-3V6zm0 4h4a2 2 0 0 1 0 4h-4v-4M16 19l2 2 4-4",
   ai: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z",
 };

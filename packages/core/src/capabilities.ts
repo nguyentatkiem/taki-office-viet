@@ -62,7 +62,7 @@ export const CAPABILITIES: Capability[] = [
   P0("PPT-03", "slides", "Bố cục và chữ"),
   P0("PPT-04", "slides", "Trình chiếu và xuất PDF"),
   { id: "PPT-05", editor: "slides", priority: "P1", state: "needsTesting", label: "Theme, nền, ghi chú, người thuyết trình" },
-  { id: "PPT-06", editor: "slides", priority: "P1", state: "needsTesting", label: "Chuyển tiếp, hoạt ảnh (vào/nhấn mạnh/thoát, theo đoạn, khi bấm vào hình, xem trước, phát đường chuyển động/âm thanh), biểu đồ, bảng (sửa ô, gộp/tách, hàng/cột, kiểu bảng, dán sang tệp/cửa sổ khác), media" },
+  { id: "PPT-06", editor: "slides", priority: "P1", state: "needsTesting", label: "Chuyển tiếp, hoạt ảnh (vào/nhấn mạnh/thoát, theo đoạn/từ/chữ cái, khi bấm vào hình, xem trước, phát đường chuyển động/âm thanh), biểu đồ, bảng (sửa ô, gộp/tách, hàng/cột, kiểu bảng, dán sang tệp/cửa sổ khác qua Ctrl+V hoặc nút Dán), media" },
   P0("PDF-01", "pdf", "Đọc, tìm, điều hướng"),
   P0("PDF-02", "pdf", "Chú thích"),
   P0("PDF-03", "pdf", "Quản lý trang"),

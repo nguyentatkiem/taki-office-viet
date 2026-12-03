@@ -38,6 +38,21 @@ soffice --headless --convert-to doc src/nhom1-rasoat.fodt
 (LibreOffice → .doc); sau đó 10.050 ký tự đầu của dãy "Q" thứ nhất trong luồng WordDocument được thay bằng 0x13 (mở trường)
 để chú thích đó không đọc được — kiểm tra không còn dấu tham chiếu treo và chú thích còn lại vẫn giữ.
 
+`nhom2-doc.doc` (ảnh nổi bao vuông, hộp chữ nền vàng viền xanh có chữ đậm đỏ, chữ nhật xanh lá, elip xanh dương, đường đỏ,
+chữ nhật có chữ, hai nhận xét — một có phạm vi — của tác giả hư cấu) — sinh từ `src/nhom2-doc.fodt`:
+
+```bash
+soffice --headless --convert-to doc src/nhom2-doc.fodt
+```
+
+`nhom2-ppt.ppt.gz` (18 hình dựng sẵn ODP; slide cái có ngày cố định 03/12/2026, chân trang “Công ty Hư Cấu Sao Mai”, số trang) và
+`nhom2-hinh.ppt.gz` (18 hình dựng sẵn OOXML mà LibreOffice ghi thành hình tùy biến 0xFFF có công thức):
+
+```bash
+soffice --headless --convert-to ppt src/nhom2-ppt.fodp && gzip -9 nhom2-ppt.ppt
+node src/nhom2-hinh-pptx.cjs nhom2-hinh.pptx && soffice --headless --convert-to ppt nhom2-hinh.pptx && gzip -9 nhom2-hinh.ppt
+```
+
 `encrypted/`: tệp có mật khẩu do LibreOffice (UNO) tạo — xem `encrypted.test.ts`.
 
 Không có dữ liệu thật hay dữ liệu cá nhân.

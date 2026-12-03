@@ -82,7 +82,8 @@ export interface SlideActions {
   tableBorders(mode: "all" | "none", color?: string, width?: number): void;
   /** Đổi kiểu bảng (bỏ nền/viền đặt trực tiếp như PowerPoint) hoặc chỉ đổi cờ tùy chọn kiểu. */
   addAnim(cls: AnimClass, preset: AnimPreset): void;
-  updateAnim(id: string, patch: Partial<Pick<SlideAnimation, "cls" | "preset" | "dir" | "trigger" | "duration" | "delay">> & { onShape?: string | null }): void;
+  /** `iterate: null`: bỏ chạy theo từ/chữ cái (cả đoạn một lúc). */
+  updateAnim(id: string, patch: Partial<Pick<SlideAnimation, "cls" | "preset" | "dir" | "trigger" | "duration" | "delay">> & { onShape?: string | null; iterate?: SlideAnimation["iterate"] | null }): void;
   /** Dựng theo đoạn văn: tách hiệu ứng thành một hiệu ứng cho mỗi đoạn (bấm lần lượt), hoặc gộp lại cả hình. */
   animByParagraph(id: string, on: boolean): void;
   /** Xem trước hoạt ảnh của slide trên vùng soạn (bấm lại để dừng). */

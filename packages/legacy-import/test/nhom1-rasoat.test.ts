@@ -155,8 +155,8 @@ describe("DOC: đầu trang kế thừa", () => {
     expect(sects).toHaveLength(2);
     expect(sects[0]).toMatch(/headerReference/);
     expect(sects[1]).not.toMatch(/headerReference|footerReference/);
-    // Ảnh đầu trang (PNG) chỉ có một bản.
-    expect(Object.keys(z.files).filter((f) => f.startsWith("word/media/") && !z.files[f].dir)).toHaveLength(1);
+    // Ảnh đầu trang (PNG) chỉ có một bản; hai ảnh còn lại là ảnh trong chú thích/chú thích cuối (giữ từ đợt nhóm 2).
+    expect(Object.keys(z.files).filter((f) => f.startsWith("word/media/") && !z.files[f].dir)).toHaveLength(3);
   });
 });
 

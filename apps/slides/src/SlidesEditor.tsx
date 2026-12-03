@@ -9,13 +9,31 @@ import { ChartDialog } from "./ChartDialog";
 import { Canvas } from "./Canvas";
 import { FormatPanel } from "./FormatPanel";
 import { AnimPane } from "./AnimPane";
-import { previewAnimations } from "./animPlay";
+import { cleanIterate, previewAnimations, splitFor } from "./animPlay";
 import { pruneStaleParaAnims, alignShapes, allRuns, commonRunValue, distributeShapes, dropStaleRefs, duplicateSlide, mapParas, mapRuns, mapSlides, moveSlides, newSlide, overflowingShapes, reorderLayers, resizeDeck, SLIDE_SIZES, updateShapes, updateSlide, EMU_PER_CM } from "./ops";
-import { Present, transitionStyle } from "./Present";
-import { px, ScaledSlide, ShapeView, SlideView } from "./render";
+import { Present, soundPlayer, transitionStyle } from "./Present";
+import { AnimSplitContext, px, ScaledSlide, ShapeView, SlideView } from "./render";
 import { domToParagraphs, sameParagraphs } from "./richtext";
 import { Ribbon, SIZES } from "./Ribbon";
 import { selRange, type TableSel } from "./TableEdit";
+
+/** Kết quả kênh Main `clipboard.readForPaste` (apps/shell/src/shared/api.ts · ClipboardPaste). */
+interface ClipboardPastePayload {
+  taki?: string;
+  image?: Uint8Array;
+  html?: string;
+  text?: string;
+  tooLarge?: string[];
+}
+/** Kết quả đọc cho nút Dán: Main trả lời / Main từ chối / không có cầu nối (hoặc lời gọi ném lỗi). */
+type RibbonPasteRead = { kind: "ok"; value: ClipboardPastePayload } | { kind: "denied" } | { kind: "unavailable" };
+
+/** Cắt chuỗi tối đa `max` đơn vị UTF-16 mà không tách đôi cặp thay thế (emoji, chữ ngoài BMP). */
+export function sliceChars(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const c = s.charCodeAt(max - 1);
+  return s.slice(0, c >= 0xd800 && c <= 0xdbff ? max - 1 : max);
+}
 
 const WARN_TEXT: Record<PptxWarning, string> = {
   masterNotes: "Ghi chú dùng mẫu ghi chú riêng của tệp; vẫn sửa được ở khung ghi chú dưới slide.",
@@ -546,6 +564,8 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   };
 
   const pasteRoot = useRef<HTMLDivElement>(null);
+  // Xem trước: tách chữ theo từ/chữ cái của hiệu ứng chạy theo từ/chữ (chỉ lúc xem trước; mô hình không đổi).
+  const previewSplit = useMemo(() => (previewing ? splitFor(slide?.anims) : null), [previewing, slide?.anims]);
   const copySlides = () => {
     const d = deckRef.current;
     if (!d) return;
@@ -559,25 +579,17 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     host.notify(slides.length > 1 ? `Đã chép ${slides.length} slide.` : "Đã chép slide.", "info");
   };
 
-  /** Dán từ bảng tạm hệ thống (Ctrl+V): định dạng Taki (kiểm lược đồ) → ảnh (PNG/HTML từ PowerPoint, trình duyệt) → bảng tạm trong cửa sổ. */
-  const onSystemPaste = (e: ClipboardEvent) => {
-    // Sự kiện paste đi tới phần tử có vùng chọn (thường là body) chứ không phải phần tử đang focus → xét phần tử đang focus.
-    const root = pasteRoot.current;
-    const act = document.activeElement as HTMLElement | null;
-    const t = act && root?.contains(act) ? act : (e.target as HTMLElement);
-    if (!root || !active || !root.contains(t) || !e.clipboardData) return;
-    if (e.defaultPrevented || t.closest("input,textarea,[contenteditable='true'],[contenteditable='']")) return;
-    if (editingId || tableSel?.editing) return;
-    // Hộp thoại (biểu đồ, menu) hoặc đang trình chiếu: không dán vào slide phía sau; cũng chặn bản dự phòng dán trong cửa sổ.
-    if (presenting || chartDlg || t.closest("[role='dialog'],[aria-modal='true'],.ps-present")) {
-      pasteHandled.current = true;
-      return;
-    }
-    pasteHandled.current = true;
-    e.preventDefault();
+  /** Có hộp thoại (biểu đồ, menu, hộp thoại shell) hoặc đang trình chiếu: không dán vào slide phía sau. */
+  const pasteBlocked = (t: HTMLElement | null) => !!(presenting || chartDlg || t?.closest("[role='dialog'],[aria-modal='true'],.ps-present") || document.querySelector(".ps-present,[aria-modal='true']"));
+
+  /**
+   * Đường dán chung cho Ctrl+V (sự kiện paste) và nút Dán trên ruy-băng (bảng tạm hệ thống đọc qua Main):
+   * định dạng Taki (kiểm lược đồ chặt) → ảnh (PNG/HTML từ PowerPoint, trình duyệt) → văn bản thành hộp chữ.
+   */
+  const applyPaste = (pd: { taki: string; image?: File; imageTooLarge?: boolean; takiTooLarge?: boolean; htmlTooLarge?: boolean; textTooLarge?: boolean; html: string; text: string }) => {
     if (readOnly) return;
-    const cd = e.clipboardData;
-    const raw = cd.getData(TAKI_CLIP_MIME);
+    if (pd.takiTooLarge) return host.notify("Không dán được: Nội dung bảng tạm quá lớn.", "warning");
+    const raw = pd.taki;
     if (raw) {
       const r = decodeSystemClip(raw);
       if (!r.ok) {
@@ -599,29 +611,110 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       if (r.skipped) host.notify(`Bỏ qua ${r.skipped} đối tượng không dán được sang tệp khác (nhóm, video, đối tượng chỉ xem).`, "warning");
       return pasteShapes({ shapes: c.shapes ?? [], theme: c.theme });
     }
-    const file = [...cd.files].find((f) => /^image\/(png|jpeg|gif|bmp|webp)$/.test(f.type));
-    if (file) {
-      if (file.size > 10 * 1024 * 1024) host.notify("Ảnh trên bảng tạm quá lớn (tối đa 10 MB).", "warning");
-      else onImageFile(file);
-      return;
-    }
-    const img = imageFromHtml(cd.getData("text/html"));
+    if (pd.imageTooLarge || (pd.image && pd.image.size > 10 * 1024 * 1024)) return host.notify("Ảnh trên bảng tạm quá lớn (tối đa 10 MB).", "warning");
+    if (pd.image) return onImageFile(pd.image);
+    const img = imageFromHtml(pd.html);
     if (img) {
       const bytes = Uint8Array.from(atob(img.split(",")[1]), (ch) => ch.charCodeAt(0));
       onImageFile(new File([bytes], "Ảnh dán.png", { type: img.slice(5, img.indexOf(";")) }));
       return;
     }
     // Chỉ có văn bản (từ ứng dụng khác): tạo hộp chữ như PowerPoint — không dán lại đối tượng cũ trong bộ nhớ.
-    const text = cd.getData("text/plain");
-    if (text.trim()) return pasteText(text);
+    if (pd.text.trim()) return pasteText(pd.text);
+    // Nội dung bị Main bỏ vì quá lớn (đường ruy-băng): báo thay vì im lặng.
+    if (pd.textTooLarge || pd.htmlTooLarge) return host.notify("Nội dung bảng tạm quá lớn để dán.", "warning");
     // Bảng tạm trống / định dạng lạ: không làm gì.
   };
+
+  /** Dán từ bảng tạm hệ thống (Ctrl+V): định dạng Taki (kiểm lược đồ) → ảnh (PNG/HTML từ PowerPoint, trình duyệt) → bảng tạm trong cửa sổ. */
+  const onSystemPaste = (e: ClipboardEvent) => {
+    // Sự kiện paste đi tới phần tử có vùng chọn (thường là body) chứ không phải phần tử đang focus → xét phần tử đang focus.
+    const root = pasteRoot.current;
+    const act = document.activeElement as HTMLElement | null;
+    const t = act && root?.contains(act) ? act : (e.target as HTMLElement);
+    if (!root || !active || !root.contains(t) || !e.clipboardData) return;
+    if (e.defaultPrevented || t.closest("input,textarea,[contenteditable='true'],[contenteditable='']")) return;
+    if (editingId || tableSel?.editing) return;
+    // Hộp thoại (biểu đồ, menu) hoặc đang trình chiếu: không dán vào slide phía sau; cũng chặn bản dự phòng dán trong cửa sổ.
+    if (pasteBlocked(t)) {
+      pasteHandled.current = true;
+      return;
+    }
+    pasteHandled.current = true;
+    e.preventDefault();
+    if (readOnly) return;
+    const cd = e.clipboardData;
+    const file = [...cd.files].find((f) => /^image\/(png|jpeg|gif|bmp|webp)$/.test(f.type));
+    applyPaste({ taki: cd.getData(TAKI_CLIP_MIME), image: file, html: cd.getData("text/html"), text: cd.getData("text/plain") });
+  };
+
+  /**
+   * Nút Dán trên ruy-băng: renderer không có quyền clipboard-read → Main đọc bảng tạm hệ thống (kênh hẹp, có giới hạn),
+   * kết quả đi qua CÙNG đường dán với Ctrl+V. Chỉ khi KHÔNG có cầu nối (kiểm thử, trình duyệt) hoặc lời gọi ném lỗi mới dùng
+   * bảng tạm trong cửa sổ; Main trả về rỗng → không dán gì (không dán lại đối tượng cũ), Main từ chối → báo.
+   */
+  const pasteFromRibbon = async () => {
+    // Nhấn đúp/nhấn liên tiếp: bỏ lần sau khi lần trước chưa xong (tránh dán hai lần).
+    if (ribbonPasteBusy.current) return;
+    if (readOnly || !active || pasteBlocked(document.activeElement as HTMLElement | null)) return;
+    const editing = !!(editingId || tableSel?.editing);
+    const target = editing ? (document.activeElement as HTMLElement | null) : null;
+    const bridge = (window as unknown as { taki?: { clipboard?: { readForPaste(): Promise<{ ok: true; value: ClipboardPastePayload } | { ok: false; error?: { code?: string } }> } } }).taki?.clipboard;
+    let got: RibbonPasteRead = { kind: "unavailable" };
+    ribbonPasteBusy.current = true;
+    try {
+      if (bridge) {
+        try {
+          const r = await bridge.readForPaste();
+          got = r.ok ? { kind: "ok", value: r.value } : { kind: "denied" };
+        } catch {
+          got = { kind: "unavailable" };
+        }
+      }
+      ribbonPasteLatest.current(got, target);
+    } finally {
+      ribbonPasteBusy.current = false;
+    }
+  };
+  /** Phần sau khi đọc xong (trạng thái mới nhất: slide, hộp thoại, trình chiếu có thể đã đổi trong lúc chờ). */
+  const finishRibbonPaste = (res: RibbonPasteRead, target: HTMLElement | null) => {
+    if (readOnly || !active || pasteBlocked(document.activeElement as HTMLElement | null)) return;
+    if (res.kind === "denied") return host.notify("Không đọc được bảng tạm hệ thống. Hãy thử lại hoặc dùng Ctrl+V.", "warning");
+    if (res.kind === "unavailable") {
+      // Không có cầu nối tới Main: chỉ còn bảng tạm trong cửa sổ (không áp dụng khi đang sửa chữ).
+      if (!target && !editingId && !tableSel?.editing) pasteShapes();
+      return;
+    }
+    const got = res.value;
+    const tooLarge = got.tooLarge ?? [];
+    if (target) {
+      // Đang sửa chữ: chỉ chèn văn bản thuần vào đúng ô đang sửa (như onPaste của ô chữ).
+      if (got.text && document.activeElement === target && target.isContentEditable) document.execCommand("insertText", false, sliceChars(got.text, 100_000));
+      else if (!got.text && tooLarge.includes("text")) host.notify("Văn bản trên bảng tạm quá lớn để dán.", "warning");
+      return;
+    }
+    if (editingId || tableSel?.editing) return;
+    applyPaste({
+      taki: got.taki ?? "",
+      // Như Ctrl+V: dữ liệu Taki/ảnh quá lớn → báo, không rơi xuống HTML/văn bản.
+      takiTooLarge: tooLarge.includes("taki"),
+      image: got.image?.byteLength ? new File([got.image], "Ảnh dán.png", { type: "image/png" }) : undefined,
+      imageTooLarge: tooLarge.includes("image"),
+      htmlTooLarge: tooLarge.includes("html"),
+      textTooLarge: tooLarge.includes("text"),
+      html: got.html ?? "",
+      text: got.text ?? "",
+    });
+  };
+  const ribbonPasteBusy = useRef(false);
+  const ribbonPasteLatest = useRef(finishRibbonPaste);
+  ribbonPasteLatest.current = finishRibbonPaste;
 
   /** Hộp chữ mới từ văn bản dán (mỗi dòng một đoạn; giới hạn kích thước). */
   const pasteText = (text: string) => {
     const d = deckRef.current;
     if (!d || readOnly) return;
-    const lines = text.slice(0, 100_000).replace(/\r\n?/g, "\n").split("\n").slice(0, 2000);
+    const lines = sliceChars(text, 100_000).replace(/\r\n?/g, "\n").split("\n").slice(0, 2000);
     const w = Math.round(d.size.cx * 0.6);
     const h = Math.min(Math.round(d.size.cy * 0.8), Math.max(457200, lines.length * 300000));
     addShape({ id: newId("sh"), kind: "text", name: "Hộp văn bản", ...centerBox(w, h), rot: 0, editable: true, fill: null, paragraphs: lines.map((l) => ({ runs: [{ text: l }] })) });
@@ -834,11 +927,11 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       commit({ ...d, slides: d.slides.map((s) => (keys.has(s.key) ? { ...s, hidden: hide } : s)) });
     },
     clipboard(cmd) {
+      if (cmd === "paste") return void pasteFromRibbon();
       if (editingId || tableSel?.editing) {
         document.execCommand(cmd);
         return;
       }
-      if (cmd === "paste") return pasteShapes();
       const c = copyable();
       if (!c.length) return;
       toSystemClipboard("shapes", setClip(c), c);
@@ -1015,7 +1108,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       commitAnims((l) => [...l, ...added]);
       setAnimSel(added[0].id);
     },
-    updateAnim(id, { onShape, ...patch }) {
+    updateAnim(id, { onShape, iterate, ...patch }) {
       commitAnims((l) => l.map((a) => {
         if (a.id !== id) return a;
         // Hiệu ứng giữ nguyên XML: chỉ đổi kích hoạt (khi bấm vào hình nào) và cách bắt đầu.
@@ -1027,6 +1120,8 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
           return r;
         }
         const n: SlideAnimation = { ...a, ...patch };
+        if (iterate === null) delete n.iterate;
+        else if (iterate) n.iterate = iterate;
         if (onShape === null) delete n.onShape;
         else if (onShape) n.onShape = onShape;
         if (patch.cls && !presetsFor(patch.cls).includes(n.preset!)) n.preset = presetsFor(patch.cls)[0];
@@ -1035,6 +1130,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
         if (patch.preset && patch.duration === undefined) n.duration = defaultDuration(n.preset!);
         n.duration = Math.max(0, Math.min(60000, Math.round(n.duration)));
         n.delay = Math.max(0, Math.min(600000, Math.round(n.delay)));
+        if (n.iterate) n.iterate = cleanIterate(n.iterate, n.duration);
         return n;
       }));
     },
@@ -1065,10 +1161,11 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       const anims = slide?.anims ?? [];
       if (!root || !anims.length || !deck) return;
       setPreviewing(true);
+      // Âm thanh nhúng: cùng trình nạp part (≤ 50 MB, kiểm trước khi đọc) như trình chiếu; dừng khi xem trước dừng.
       stopPreview.current = previewAnimations(root, anims, slide!.shapes, deck.size, () => {
         stopPreview.current = null;
         setPreviewing(false);
-      });
+      }, soundPlayer(loadMedia));
     },
     removeAnim(id) {
       commitAnims((l) => l.filter((a) => a.id !== id));
@@ -1386,6 +1483,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
         </nav>
         <div className="ps-center">
         <div className="tk-canvas ps-canvas" ref={canvasWrap}>
+          <AnimSplitContext.Provider value={previewSplit}>
           <Canvas
             deck={deck}
             slideIdx={cur}
@@ -1411,7 +1509,8 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
               else if (c === "pasteKey") {
                 pasteHandled.current = false;
                 setTimeout(() => {
-                  if (!pasteHandled.current) actions.clipboard("paste");
+                  // Không có sự kiện paste: dán bảng tạm trong cửa sổ (không đọc bảng tạm hệ thống ngoài lượt người dùng).
+                  if (!pasteHandled.current) pasteShapes();
                 }, 0);
               } else actions.clipboard(c);
             }}
@@ -1434,6 +1533,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
             }}
             onTableClear={(id) => commitTable(id, (t) => mapCells(t, cellRange(t), (c) => (c.paras.some((p) => p.runs.some((r) => r.text)) ? { ...c, paras: [{ ...(c.paras[0] ?? {}), runs: [{ ...(c.paras[0]?.runs[0] ?? {}), text: "" }] }] } : c)))}
           />
+          </AnimSplitContext.Provider>
           <div className="ps-zoombar" role="group" aria-label="Thu phóng">
             <button type="button" className="tk-tool" aria-label="Thu nhỏ" onClick={() => actions.zoom(-1)}><Icon name="minus" size={14} /></button>
             <button type="button" className="ps-zoomval" onClick={() => actions.zoom(0)} title="Vừa cửa sổ">{Math.round(z * 100)}%</button>

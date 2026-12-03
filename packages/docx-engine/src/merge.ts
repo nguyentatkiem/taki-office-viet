@@ -13,7 +13,21 @@ function esc(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
 
-const FIELD_RE = /<span\b[^>]*\bdata-merge="([^"]*)"[^>]*>[\s\S]*?<\/span>/g;
+/**
+ * Thẻ trường trộn: `<span data-merge="Tên">` (nút Trộn thư) hoặc ô trường chèn mới qua Chèn → Trường → MERGEFIELD
+ * (`<span data-tk-opaque="new:f:…" data-tk-src="MERGEFIELD Tên">`). Nhóm 1: thuộc tính của thẻ.
+ */
+const FIELD_RE = /<span\b([^>]*\b(?:data-merge="[^"]*"|data-tk-src="\s*MERGEFIELD\s[^"]*")[^>]*)>[\s\S]*?<\/span>/gi;
+
+/** Tên trường trộn của một thẻ (theo thuộc tính), hoặc null nếu không phải trường trộn. */
+function fieldNameOf(attrs: string): string | null {
+  const dm = /\bdata-merge="([^"]*)"/.exec(attrs);
+  if (dm) return unesc(dm[1]);
+  if (!/\bdata-tk-opaque="new:f:[^"]*"/.test(attrs)) return null;
+  const code = /\bdata-tk-src="([^"]*)"/.exec(attrs)?.[1];
+  const m = code ? /^\s*MERGEFIELD\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(unesc(code)) : null;
+  return m ? (m[1] ?? m[2]).trim() || null : null;
+}
 
 function unesc(s: string): string {
   return s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
@@ -23,8 +37,8 @@ function unesc(s: string): string {
 export function mergeFieldsIn(html: string): string[] {
   const out: string[] = [];
   for (const m of html.matchAll(FIELD_RE)) {
-    const f = unesc(m[1]);
-    if (!out.includes(f)) out.push(f);
+    const f = fieldNameOf(m[1]);
+    if (f !== null && !out.includes(f)) out.push(f);
   }
   return out;
 }
@@ -32,8 +46,9 @@ export function mergeFieldsIn(html: string): string[] {
 /** Điền một bản ghi; trường thiếu giữ nguyên «Tên» và được báo trong `missing`. */
 export function fillMergeFields(html: string, record: MergeRecord): { html: string; missing: string[] } {
   const missing: string[] = [];
-  const out = html.replace(FIELD_RE, (_m, raw: string) => {
-    const f = unesc(raw);
+  const out = html.replace(FIELD_RE, (all, attrs: string) => {
+    const f = fieldNameOf(attrs);
+    if (f === null) return all;
     const v = record[f];
     if (v === undefined || v === null || String(v).trim() === "") {
       if (!missing.includes(f)) missing.push(f);

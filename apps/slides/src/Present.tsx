@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Deck, Shape, Slide } from "@taki/pptx-engine";
 import { Icon } from "@taki/ui";
-import { px, SlideView } from "./render";
+import { AnimSplitContext, px, SlideView } from "./render";
 import { triggerShapes, interactiveSteps } from "@taki/pptx-engine";
-import { playStep, staticCss, stepInfo, targetSelector, type AnimView, type SoundPlayer } from "./animPlay";
+import { playStep, splitFor, staticCss, stepInfo, targetSelector, type AnimView, type SoundPlayer } from "./animPlay";
 
 /** Đọc dữ liệu media trong gói (đường dẫn part) — trả null nếu không có. */
 /** `maxBytes`: bỏ (trả null) nếu part lớn hơn — kiểm trước khi đọc. */
@@ -108,6 +108,8 @@ function ScaledSlide({ slide, deck, width, loader, animate, media, anim }: { sli
   const scope = useId();
   const css = anim?.anims.length ? staticCss(anim, scope, deck.size) : "";
   const triggers = anim?.anims.length ? triggerShapes(anim.anims) : [];
+  // Hiệu ứng chạy theo từ/chữ cái: tách chữ lúc vẽ (chỉ trong trình chiếu), không đổi mô hình.
+  const split = useMemo(() => splitFor(anim?.anims), [anim?.anims]);
   const latest = useRef({ anim, slide, size: deck.size, sound: media ? soundPlayer(loader) : undefined });
   latest.current = { anim, slide, size: deck.size, sound: media ? soundPlayer(loader) : undefined };
   // Chạy hiệu ứng của bước vừa bấm; đổi bước/slide thì hủy hiệu ứng cũ. Không chạy lại khi chỉ vẽ lại (đồng hồ…).
@@ -122,7 +124,9 @@ function ScaledSlide({ slide, deck, width, loader, animate, media, anim }: { sli
       {media && triggers.length > 0 && <style>{triggers.map((t) => `[data-anim-scope="${scope}"] ${targetSelector(t)}{cursor:pointer}`).join("")}</style>}
       <div key={slide.key} className={tr.className} style={{ ...tr.style, position: "absolute", inset: 0 }}>
         <div style={{ transform: `scale(${scale})`, transformOrigin: "0 0", position: "absolute", width: sw, height: sh }}>
-          <SlideView slide={slide} deck={deck} />
+          <AnimSplitContext.Provider value={split}>
+            <SlideView slide={slide} deck={deck} />
+          </AnimSplitContext.Provider>
           {media && <MediaLayer slide={slide} loader={loader} />}
         </div>
       </div>

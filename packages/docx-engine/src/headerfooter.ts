@@ -8,7 +8,7 @@
 import JSZip from "jszip";
 import { attr, children, innerOf, kids, PPR_ORDER, RPR_ORDER, SECTPR_ORDER, setChild, startTag, unescapeXml } from "./xmlscan";
 import { sectionEndBlocks, sectionPage, type SectionPage } from "./sections";
-import { renderPartXml } from "./hfrender";
+import { renderPartXml, type RenderOptions } from "./hfrender";
 
 export type HFKind = "header" | "footer";
 export type HFType = "default" | "first" | "even";
@@ -228,7 +228,7 @@ async function relTargets(zip: JSZip): Promise<Map<string, string>> {
 }
 
 /** Đọc mô hình đầu/chân trang của mọi section. */
-export async function readHeaderFooter(bytes: Uint8Array): Promise<HeaderFooterModel> {
+export async function readHeaderFooter(bytes: Uint8Array, opts: RenderOptions = {}): Promise<HeaderFooterModel> {
   const zip = await JSZip.loadAsync(bytes);
   const doc = (await zip.file("word/document.xml")?.async("string")) ?? "";
   const settings = (await zip.file("word/settings.xml")?.async("string")) ?? "";
@@ -249,7 +249,7 @@ export async function readHeaderFooter(bytes: Uint8Array): Promise<HeaderFooterM
       // Phần chỉ đọc (logo, bảng 2 cột, trường…): dựng HTML hiển thị đầy đủ cho PDF/In/khung trang.
       if (!part.editable && path) {
         try {
-          const r = await renderPartXml(xml, zip, path);
+          const r = await renderPartXml(xml, zip, path, undefined, opts);
           if (r.html) {
             part.printHtml = r.html;
             part.printHeightPt = r.heightPt;

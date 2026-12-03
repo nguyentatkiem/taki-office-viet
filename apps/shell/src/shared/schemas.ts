@@ -166,3 +166,28 @@ export const CatalogUrlSchema = z.string().min(8).max(2048);
 export const CatalogEntryIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 export const CatalogKeySchema = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
 export const InstalledTemplateIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}@[0-9a-f]{12}$/);
+
+// Bảng tạm hệ thống → Dán trong PowerPoint (clipboard-read.ts). Giới hạn khớp apps/slides/src/clipboard.ts.
+export const CLIPBOARD_CAPS = {
+  /** Tổng (ký tự chuỗi + byte ảnh) một lần đọc. */
+  total: 16 * 1024 * 1024,
+  /** JSON định dạng Taki (ký tự) — CLIP_MAX_CHARS. */
+  taki: 16 * 1024 * 1024,
+  /** Ảnh PNG (byte). */
+  image: 10 * 1024 * 1024,
+  /** HTML (ký tự) — HTML_MAX_CHARS. */
+  html: 12 * 1024 * 1024,
+} as const;
+/** Kênh không nhận tham số: mọi đối số từ renderer đều bị từ chối. */
+export const ClipboardReadArgsSchema = z.tuple([]);
+/** Kết quả trả renderer (Main tự kiểm lại trước khi gửi). */
+export const ClipboardPasteSchema = z
+  .object({
+    taki: z.string().min(1).max(CLIPBOARD_CAPS.taki).optional(),
+    image: z.instanceof(Uint8Array).refine((b) => b.byteLength > 0 && b.byteLength <= CLIPBOARD_CAPS.image, "image").optional(),
+    html: z.string().max(CLIPBOARD_CAPS.html).optional(),
+    text: z.string().max(CLIPBOARD_CAPS.total).optional(),
+    tooLarge: z.array(z.enum(["taki", "image", "html", "text"])).max(4).optional(),
+  })
+  .strict()
+  .refine((v) => (v.taki?.length ?? 0) + (v.image?.byteLength ?? 0) + (v.html?.length ?? 0) + (v.text?.length ?? 0) <= CLIPBOARD_CAPS.total, "total");

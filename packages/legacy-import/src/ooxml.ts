@@ -3,11 +3,14 @@
  * Mọi chữ đi qua cleanText; số không hữu hạn bị bỏ; vùng gộp/ô gộp bị kẹp trong giới hạn Excel/Word
  * và một ngân sách diện tích (chống tệp nguồn khai báo vùng gộp khổng lồ làm cạn bộ nhớ).
  */
-import { AlignmentType, Document, ExternalHyperlink, Footer, FootnoteReferenceRun, Header, HeadingLevel, ImageRun, LevelFormat, LineRuleType, Packer, PageNumber, PageOrientation, Paragraph, SectionType, ShadingType, Tab, Table, TableCell, TableRow, TextRun, WidthType, type ParagraphChild } from "docx";
+import { randomBytes } from "node:crypto";
+import { AlignmentType, CommentRangeEnd, CommentRangeStart, CommentReference, Document, ExternalHyperlink, HorizontalPositionRelativeFrom, TextWrappingSide, TextWrappingType, VerticalPositionRelativeFrom, Footer, FootnoteReferenceRun, Header, HeadingLevel, ImageRun, LevelFormat, LineRuleType, Packer, PageNumber, PageOrientation, Paragraph, SectionType, ShadingType, Tab, Table, TableCell, TableRow, TextRun, WidthType, type ParagraphChild } from "docx";
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import PptxGenJS from "pptxgenjs";
-import type { Deck, DocSection, SlideBox, HeaderSet, ImageRun as ModelImage, Para, Run, Sheet, TextDoc, Workbook } from "./model";
+import type { Deck, DocSection, SlideBox, HeaderSet, ImageRun as ModelImage, Para, Run, ShapeRun, Sheet, TextDoc, Workbook } from "./model";
+import { slideFooters } from "./pptxpost";
+import { injectDrawings, linkPartImages, renumberDocPr } from "./docxpost";
 import { cleanText, finite } from "./sanitize";
 import { quoteSheet } from "./xls";
 
@@ -112,6 +115,8 @@ async function patchPackage(bytes: Uint8Array, metas: Map<number, { data: Uint8A
   if (!metas.size && !edit) return bytes;
   // Không thêm mục thư mục (gói OPC không có thư mục).
   const zip = await JSZip.loadAsync(bytes, { createFolders: false });
+  // Sửa XML trước khi thay siêu tệp: quan hệ ảnh mới (chú thích, hộp chữ) trỏ tới .png giữ chỗ cũng được đổi đích bên dưới.
+  if (edit) await edit(zip);
   const renamed = new Map<string, string>();
   const exts = new Set<string>();
   for (const name of Object.keys(zip.files)) {
@@ -139,7 +144,6 @@ async function patchPackage(bytes: Uint8Array, metas: Map<number, { data: Uint8A
     for (const e of exts) if (!new RegExp(`Extension="${e}"`, "i").test(ct)) ct = ct.replace("<Default ", `<Default Extension="${e}" ContentType="image/x-${e}"/><Default `);
     zip.file(ctName, ct);
   }
-  if (edit) await edit(zip);
   const out = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE", compressionOptions: { level: 6 } });
   assertOutputSize(out.length);
   return out;
@@ -151,7 +155,16 @@ type DocxCtx = {
   notes?: { fn: Set<number>; en: Set<number> };
   /** Danh sách đánh số riêng: id → (mức → kiểu số). */
   lists?: Map<number, Map<number, string>>;
+  /** Đang ghi thân tài liệu (document.xml): chỉ ở đây mới đặt hình vẽ nổi và dấu nhận xét. */
+  body?: boolean;
+  /** Hình vẽ nổi: mã đánh dấu ngẫu nhiên, danh sách hình, đoạn nội dung hộp chữ ghi tạm cuối thân tài liệu. */
+  draw?: { nonce: string; shapes: ShapeRun["shape"][]; tail: Paragraph[] };
+  /** Nhận xét: id có nội dung + dấu tham chiếu; id có cả đầu và cuối phạm vi (đúng thứ tự). */
+  comments?: { ids: Set<number>; ranges: Set<number> };
 };
+const ALIGN_HV = new Set(["left", "center", "right", "inside", "outside", "top", "bottom"]);
+/** Số hình vẽ nổi tối đa trong một tài liệu (ngoài ngân sách bộ đọc). */
+const MAX_DRAWINGS = 2000;
 const MAX_LISTS = 256;
 /** Mã chú thích cuối tài liệu: ghi tạm như chú thích cuối trang với id lệch, rồi chuyển sang endnotes.xml. */
 const ENDNOTE_BASE = 100_000;
@@ -167,7 +180,25 @@ function imageRun(r: ModelImage, ctx: DocxCtx): ImageRun {
     data = placeholderPng(id);
     type = "png";
   }
-  return new ImageRun({ type, data, transformation: { width: Math.max(1, Math.min(w, 1600)), height: Math.max(1, Math.min(h, 2400)) } } as ConstructorParameters<typeof ImageRun>[0]);
+  const a = r.anchor;
+  const emu = (tw: number) => Math.round(Math.max(-63360, Math.min(63360, finite(tw) ?? 0)) * 635);
+  const floating = a
+    ? {
+        floating: {
+          horizontalPosition: { relative: a.relH === "page" ? HorizontalPositionRelativeFrom.PAGE : a.relH === "margin" ? HorizontalPositionRelativeFrom.MARGIN : a.relH === "character" ? HorizontalPositionRelativeFrom.CHARACTER : HorizontalPositionRelativeFrom.COLUMN, ...(a.alignH && ALIGN_HV.has(a.alignH) ? { align: a.alignH } : { offset: emu(a.xTw) }) },
+          verticalPosition: { relative: a.relV === "page" ? VerticalPositionRelativeFrom.PAGE : a.relV === "margin" ? VerticalPositionRelativeFrom.MARGIN : a.relV === "line" ? VerticalPositionRelativeFrom.LINE : VerticalPositionRelativeFrom.PARAGRAPH, ...(a.alignV && ALIGN_HV.has(a.alignV) ? { align: a.alignV } : { offset: emu(a.yTw) }) },
+          wrap: a.wrap === "none" ? { type: TextWrappingType.NONE } : a.wrap === "topAndBottom" ? { type: TextWrappingType.TOP_AND_BOTTOM } : { type: TextWrappingType.SQUARE, side: TextWrappingSide[({ bothSides: "BOTH_SIDES", left: "LEFT", right: "RIGHT", largest: "LARGEST" } as const)[a.side ?? "bothSides"] ?? "BOTH_SIDES"] },
+          ...(a.behind && a.wrap === "none" ? { behindDocument: true } : {}),
+          allowOverlap: true,
+          layoutInCell: true,
+          zIndex: 251658240 + 2 * Math.max(0, Math.min(100_000, Math.floor(finite(a.z) ?? 0))),
+          margins: { left: 114300, right: 114300, top: 0, bottom: 0 },
+        },
+      }
+    : {};
+  const rot = a ? finite(r.rotate) : null;
+  const xf = { ...(rot ? { rotation: Math.round((((rot % 360) + 360) % 360) * 100) / 100 } : {}), ...(a && (r.flipH || r.flipV) ? { flip: { horizontal: !!r.flipH, vertical: !!r.flipV } } : {}) };
+  return new ImageRun({ type, data, transformation: { width: Math.max(1, Math.min(w, 1600)), height: Math.max(1, Math.min(h, 2400)), ...xf }, ...floating } as ConstructorParameters<typeof ImageRun>[0]);
 }
 
 function paragraph(p: Para, ctx: DocxCtx = { metas: new Map() }): Paragraph {
@@ -180,6 +211,27 @@ function paragraph(p: Para, ctx: DocxCtx = { metas: new Map() }): Paragraph {
     if ("noteRef" in r) {
       const id = Math.floor(finite(r.noteRef) ?? 0);
       if (id >= 1 && id < ENDNOTE_BASE && (!ctx.notes || (r.endnote ? ctx.notes.en : ctx.notes.fn).has(id))) children.push(new FootnoteReferenceRun(r.endnote ? ENDNOTE_BASE + id : id));
+      continue;
+    }
+    if ("shape" in r) {
+      // Hình vẽ nổi: run đánh dấu, thay bằng DrawingML ở bước hậu xử lý (chỉ trong thân tài liệu).
+      const d = ctx.draw;
+      if (!ctx.body || !d || d.shapes.length >= MAX_DRAWINGS) continue;
+      const n = d.shapes.length;
+      d.shapes.push(r.shape);
+      children.push(new TextRun(`${d.nonce}D${n}`));
+      if (r.shape.text?.length) {
+        // Nội dung hộp chữ: không dấu chú thích (w:footnoteReference trong w:txbxContent làm LibreOffice từ chối tệp; nội dung còn ghi hai lần — Choice + Fallback).
+        const inner: DocxCtx = { ...ctx, body: false, notes: { fn: new Set(), en: new Set() } };
+        d.tail.push(new Paragraph({ children: [new TextRun(`${d.nonce}B${n}`)] }), ...r.shape.text.slice(0, 1000).map((q) => paragraph(q, inner)), new Paragraph({ children: [new TextRun(`${d.nonce}E${n}`)] }));
+      }
+      continue;
+    }
+    if ("comment" in r) {
+      const c = ctx.comments;
+      if (!ctx.body || !c || !c.ids.has(r.comment)) continue;
+      if (r.mark === "ref") children.push(new TextRun({ children: [new CommentReference(r.comment)] }));
+      else if (c.ranges.has(r.comment)) children.push(r.mark === "start" ? new CommentRangeStart(r.comment) : new CommentRangeEnd(r.comment));
       continue;
     }
     if ("field" in r) {
@@ -312,8 +364,11 @@ function margins(m: NonNullable<DocSection["page"]>["margin"], pageW: number, pa
 
 const SECTION_TYPE = { continuous: SectionType.CONTINUOUS, nextPage: SectionType.NEXT_PAGE, evenPage: SectionType.EVEN_PAGE, oddPage: SectionType.ODD_PAGE } as const;
 
-function sectionOf(s: DocSection, ctx: DocxCtx, isFirst: boolean) {
-  const children = blockChildren(s.blocks, ctx);
+function sectionOf(s: DocSection, ctx: DocxCtx, isFirst: boolean, isLast = false) {
+  const children = blockChildren(s.blocks, { ...ctx, body: true });
+  // Nội dung hộp chữ ghi tạm ở cuối thân tài liệu (chuyển vào hình ở bước hậu xử lý).
+  if (isLast && ctx.draw?.tail.length) children.push(...ctx.draw.tail);
+  ctx = { ...ctx, body: false };
   const hf = <T extends Header | Footer>(set: HeaderSet | undefined, Ctor: new (o: { children: (Paragraph | Table)[] }) => T) => {
     if (!set) return undefined;
     // Đầu/chân trang phải kết thúc bằng đoạn văn (bảng cuối cùng → thêm đoạn rỗng).
@@ -357,10 +412,48 @@ export async function writeDocx(doc: TextDoc, title?: string): Promise<Uint8Arra
   const enList = valid(doc.endnotes);
   const ctx: DocxCtx = { metas: new Map(), notes: { fn: new Set(fnList.map(([id]) => id)), en: new Set(enList.map(([id]) => id)) }, lists: new Map() };
   const secs = doc.sections?.length ? doc.sections.slice(0, 1000) : [{ blocks: doc.blocks }];
-  const sections = secs.map((s, i) => sectionOf(s, ctx, i === 0));
-  // Nội dung chú thích: bỏ dấu tham chiếu lồng và ảnh (phần footnotes/endnotes không mang quan hệ ảnh).
+  // Nhận xét: chỉ giữ id có nội dung và đúng một dấu tham chiếu trong thân; phạm vi chỉ khi có đầu rồi đến cuối.
+  const cIds = new Set<number>();
+  const cRanges = new Set<number>();
+  const cList = [...(doc.comments ?? new Map<number, { author: string; initials?: string; paras: Para[] }>())].filter(([id]) => Number.isInteger(id) && id >= 0 && id < 1_000_000).slice(0, MAX_NOTES);
+  if (cList.length) {
+    const known = new Set(cList.map(([id]) => id));
+    const refs = new Map<number, number>();
+    const started = new Set<number>();
+    const scan = (blocks: TextDoc["blocks"]) => {
+      for (const b of blocks) {
+        const paras = b.type === "p" ? [b] : b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks));
+        for (const p of paras)
+          for (const r of p.runs) {
+            if (!("comment" in r) || !known.has(r.comment)) continue;
+            if (r.mark === "ref") refs.set(r.comment, (refs.get(r.comment) ?? 0) + 1);
+            else if (r.mark === "start") started.add(r.comment);
+            else if (started.has(r.comment)) cRanges.add(r.comment);
+          }
+      }
+    };
+    for (const s of secs) scan(s.blocks);
+    for (const [id, k] of refs) if (k === 1) cIds.add(id);
+  }
+  ctx.comments = { ids: cIds, ranges: cRanges };
+  ctx.draw = { nonce: `TAKI${randomBytes(8).toString("hex")}X`, shapes: [], tail: [] };
+  const sections = secs.map((s, i) => sectionOf(s, ctx, i === 0, i === secs.length - 1));
+  const commentChildren = cList
+    .filter(([id]) => cIds.has(id))
+    .map(([id, c]) => ({
+      id,
+      author: cleanText(c.author).slice(0, 255) || "Tác giả",
+      ...(c.initials ? { initials: cleanText(c.initials).slice(0, 9) } : {}),
+      date: new Date(0),
+      children: (c.paras.length ? c.paras.slice(0, 1000) : [{ type: "p" as const, runs: [] }]).map((q) => paragraph({ ...q, runs: q.runs.filter((r) => !("noteRef" in r)) }, { ...ctx, body: false })),
+    }));
+  // Nội dung chú thích: bỏ dấu tham chiếu lồng. Ảnh giữ lại — quan hệ ảnh của footnotes/endnotes được gắn ở bước hậu xử lý.
+  let noteImages = 0;
   const notes = (list: [number, Para[]][], offset: number) =>
-    list.map(([id, paras]) => [String(id + offset), { children: (paras.length ? paras : [{ type: "p" as const, runs: [] }]).map((q) => paragraph({ ...q, runs: q.runs.filter((r) => !("noteRef" in r) && !("image" in r)) }, ctx)) }] as const);
+    list.map(([id, paras]) => [String(id + offset), { children: (paras.length ? paras : [{ type: "p" as const, runs: [] }]).map((q) => {
+      noteImages += q.runs.filter((r) => "image" in r).length;
+      return paragraph({ ...q, runs: q.runs.filter((r) => !("noteRef" in r)) }, ctx);
+    }) }] as const);
   const endnotes = notes(enList, ENDNOTE_BASE);
   const footnotes = Object.fromEntries([...notes(fnList, 0), ...endnotes]);
   const FMT: Record<string, (typeof LevelFormat)[keyof typeof LevelFormat]> = { decimal: LevelFormat.DECIMAL, lowerLetter: LevelFormat.LOWER_LETTER, upperLetter: LevelFormat.UPPER_LETTER, lowerRoman: LevelFormat.LOWER_ROMAN, upperRoman: LevelFormat.UPPER_ROMAN };
@@ -377,12 +470,32 @@ export async function writeDocx(doc: TextDoc, title?: string): Promise<Uint8Arra
     creator: "TAKI Office Việt",
     ...(doc.evenAndOdd ? { evenAndOddHeaderAndFooters: true } : {}),
     ...(Object.keys(footnotes).length ? { footnotes } : {}),
+    ...(commentChildren.length ? { comments: { children: commentChildren } } : {}),
     numbering: { config: [{ reference: "taki-bullet", levels: levels(false) }, { reference: "taki-num", levels: levels(true) }, ...[...ctx.lists!].map(([id, f]) => ({ reference: `taki-num-${id}`, levels: levels(true, f) }))] },
     sections,
   });
   const out = new Uint8Array(await Packer.toBuffer(d));
   assertOutputSize(out.length);
-  return patchPackage(out, ctx.metas, endnotes.length ? (zip) => moveEndnotes(zip) : undefined);
+  const shapes = ctx.draw.shapes;
+  const post = endnotes.length || noteImages || shapes.length || commentChildren.length;
+  return patchPackage(
+    out,
+    ctx.metas,
+    post
+      ? async (zip) => {
+          // Thứ tự: chuyển chú thích cuối sang endnotes.xml trước, rồi gắn quan hệ ảnh cho từng phần (footnotes/endnotes).
+          if (endnotes.length) await moveEndnotes(zip);
+          if (shapes.length) await injectDrawings(zip, ctx.draw!.nonce, shapes);
+          await linkPartImages(zip);
+          await renumberDocPr(zip);
+          if (commentChildren.length) {
+            // Tệp .doc không lưu ngày nhận xét (ATRD Word 97): bỏ ngày giả do thư viện bắt buộc.
+            const cf = zip.file("word/comments.xml");
+            if (cf) zip.file("word/comments.xml", (await cf.async("string")).replace(/ w:date="1970-01-01T00:00:00\.000Z"/g, ""));
+          }
+        }
+      : undefined,
+  );
 }
 
 /**
@@ -625,6 +738,9 @@ export async function writePptx(deck: Deck, title?: string): Promise<Uint8Array>
     }
     return `${MIME[img.ext]};base64,${b64(img.data)}`;
   };
+  // Trường (số trang/ngày): chữ đánh dấu ngẫu nhiên → a:fld khi hậu xử lý; tên hình đánh dấu → p:ph chân trang.
+  const fieldNonce = `TAKI${randomBytes(8).toString("hex")}F`;
+  let fields = 0;
   const textItems = (paras: NonNullable<SlideBox["paragraphs"]>, isTitle: boolean): PptxGenJS.TextProps[] => {
     const items: PptxGenJS.TextProps[] = [];
     for (const q of paras) {
@@ -636,7 +752,7 @@ export async function writePptx(deck: Deck, title?: string): Promise<Uint8Array>
       };
       runs.forEach((r, i) =>
         items.push({
-          text: cleanText(r.text),
+          text: "field" in r && r.field ? (fields++, `${fieldNonce}${r.field === "slidenum" ? "N" : `T${Math.max(0, Math.min(12, Math.floor(finite("dateFormat" in r ? r.dateFormat : 0) ?? 0)))}`}`) : cleanText(r.text),
           options: {
             ...(i === 0 ? pOpts : {}),
             breakLine: i === runs.length - 1,
@@ -708,7 +824,7 @@ export async function writePptx(deck: Deck, title?: string): Promise<Uint8Array>
       else objs.push({ text: { text: "", options: { ...box, ...deco } } });
       return;
     }
-    const opts = { ...box, valign: b.valign ?? "top", fontFace: "Arial", color: "1F2937", ...margin, ...deco } as PptxGenJS.TextPropsOptions;
+    const opts = { ...box, valign: b.valign ?? "top", fontFace: "Arial", color: "1F2937", ...margin, ...deco, ...(b.footer && slide ? { objectName: `${fieldNonce}${b.footer}` } : {}) } as PptxGenJS.TextPropsOptions;
     const items = textItems(paras, b.kind === "title");
     if (slide) slide.addText(items, opts);
     else {
@@ -741,5 +857,6 @@ export async function writePptx(deck: Deck, title?: string): Promise<Uint8Array>
   const out = (await p.write({ outputType: "STREAM", compression: true })) as Uint8Array | ArrayBuffer;
   const bytes = out instanceof Uint8Array ? new Uint8Array(out.buffer, out.byteOffset, out.byteLength) : new Uint8Array(out);
   assertOutputSize(bytes.length);
-  return patchPackage(bytes, metas);
+  const hasFooters = deck.slides.some((sl) => sl.boxes.some((b) => b.footer));
+  return patchPackage(bytes, metas, fields || hasFooters ? (zip) => slideFooters(zip, fieldNonce) : undefined);
 }

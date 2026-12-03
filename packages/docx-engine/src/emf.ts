@@ -71,6 +71,13 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 const colorref = (v: number) => `#${(v & 0xff).toString(16).padStart(2, "0")}${((v >> 8) & 0xff).toString(16).padStart(2, "0")}${((v >> 16) & 0xff).toString(16).padStart(2, "0")}`;
 const n2 = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
 
+function b64ToBytes(s: string): Uint8Array {
+  const bin = atob(s.replace(/\s/g, ""));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
 function b64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -836,4 +843,222 @@ function contentHash(b: Uint8Array): string {
 export function vectorPlaceholderUri(note = "Ảnh EMF/WMF không hiển thị được"): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80" width="240" height="80"><rect x="0.5" y="0.5" width="239" height="79" fill="#f4f4f2" stroke="#b0b0aa" stroke-dasharray="4 3"/><text x="120" y="45" font-family="Arial, sans-serif" font-size="11" fill="#666" text-anchor="middle">${esc(note)}</text></svg>`;
   return `data:image/svg+xml;base64,${b64(new TextEncoder().encode(svg))}`;
+}
+
+/* ------------------------------- chuyển trong Web Worker ------------------------------- */
+
+export type VectorKind = "emf" | "wmf";
+
+/**
+ * Một ảnh vector cần chuyển; `key` = khóa bộ nhớ đệm theo nội dung (`vectorKey`, hoặc chính chuỗi data URI của ảnh
+ * trong thân). Dữ liệu là `bytes`, hoặc `b64` (base64 — giải mã trong worker, không tốn thời gian luồng chính).
+ */
+export interface VectorJob {
+  key: string;
+  kind: VectorKind;
+  bytes?: Uint8Array;
+  b64?: string;
+}
+
+/** Khóa bộ nhớ đệm theo nội dung của một ảnh vector. */
+export function vectorKey(bytes: Uint8Array, kind: VectorKind): string {
+  return `${kind}:${bytes.length}:${contentHash(bytes)}`;
+}
+
+/** Thông điệp luồng chính → worker: một ảnh, kèm hạn chót tuyệt đối (Date.now()). */
+export interface VectorRequest {
+  id: number;
+  kind: VectorKind;
+  bytes?: Uint8Array;
+  b64?: string;
+  deadline: number;
+}
+/** Thông điệp worker → luồng chính: data URI SVG hoặc null (không vẽ được / vượt ngân sách). */
+export interface VectorReply {
+  id: number;
+  uri: string | null;
+}
+
+/** Xử lý một yêu cầu (chạy BÊN TRONG worker): ngân sách như cũ, hạn chót do luồng chính đặt. */
+export function handleVectorRequest(req: VectorRequest): VectorReply {
+  let uri: string | null = null;
+  try {
+    const bytes = req.bytes instanceof Uint8Array ? req.bytes : typeof req.b64 === "string" && req.b64.length <= DEFAULT_VECTOR_BUDGET.maxBytes * 1.4 ? b64ToBytes(req.b64) : null;
+    if ((req.kind === "emf" || req.kind === "wmf") && bytes && Date.now() <= req.deadline)
+      uri = vectorToSvgUri(bytes, req.kind, { ...DEFAULT_VECTOR_BUDGET, deadline: req.deadline });
+  } catch {
+    uri = null;
+  }
+  return { id: req.id, uri };
+}
+
+/** Tối thiểu của Worker mà bộ chạy cần (thay được bằng bản giả trong test). */
+export interface VectorWorkerLike {
+  postMessage(m: VectorRequest): void;
+  terminate(): void;
+  onmessage: ((e: { data: VectorReply }) => void) | null;
+  onerror: ((e: unknown) => void) | null;
+}
+
+export interface VectorRunOptions {
+  /** Hạn chót chung cho cả lô (một tài liệu), ms. Mặc định 4000. */
+  totalMs?: number;
+  /** Ngân sách mỗi ảnh, ms. Mặc định 1500 (= DEFAULT_VECTOR_BUDGET.maxMs). */
+  perImageMs?: number;
+  /** Thời gian chờ thêm trước khi hủy cứng worker (ms). Mặc định 300. */
+  graceMs?: number;
+  /** Tổng dung lượng ảnh vector tối đa của lô. Mặc định 60 MB. */
+  maxTotalBytes?: number;
+  /** Gọi ngay khi có kết quả của từng ảnh (để thay ảnh dần dần). */
+  onResult?: (key: string, uri: string | null) => void;
+  /**
+   * Ảnh CHƯA ĐƯỢC THỬ vì lô hết hạn chót / hết dung lượng — không phải lỗi của ảnh: người gọi nên chạy lại trong lô
+   * sau (không lưu là "hỏng"). Không có hàm này thì ảnh đó thành null như trước.
+   */
+  onSkip?: (key: string) => void;
+}
+
+/** Kết quả hợp lệ của worker: đúng một data URI SVG base64, không ký tự nào khác (chặn chèn thuộc tính). */
+export const SVG_DATA_URI = /^data:image\/svg\+xml;base64,[A-Za-z0-9+/]+={0,2}$/;
+export function isSvgDataUri(u: unknown): u is string {
+  return typeof u === "string" && u.length < 64 * 1024 * 1024 && SVG_DATA_URI.test(u);
+}
+
+/**
+ * Chuyển một lô ảnh vector trong Web Worker riêng, từng ảnh một. Ảnh nào quá `perImageMs + graceMs`, hoặc cả lô
+ * quá `totalMs + graceMs`, thì worker bị `terminate()` (dừng cứng cả vòng lặp bản ghi chạy mãi) và ảnh đó thành
+ * null (ô thay thế); ảnh còn lại chạy tiếp trong worker mới nếu lô còn hạn. Ảnh trùng khóa chỉ chuyển một lần.
+ */
+export async function convertVectorJobs(jobs: VectorJob[], spawn: () => VectorWorkerLike, opts: VectorRunOptions = {}): Promise<Map<string, string | null>> {
+  const totalMs = opts.totalMs ?? 4000;
+  const perImageMs = opts.perImageMs ?? DEFAULT_VECTOR_BUDGET.maxMs;
+  const grace = opts.graceMs ?? 300;
+  let bytesLeft = opts.maxTotalBytes ?? 60 * 1024 * 1024;
+  const b64Max = DEFAULT_VECTOR_BUDGET.maxBytes * 1.4;
+  const docDeadline = Date.now() + totalMs;
+  const out = new Map<string, string | null>();
+  const done = (key: string, uri: string | null) => {
+    out.set(key, uri);
+    try {
+      opts.onResult?.(key, uri);
+    } catch {
+      /* lỗi của người nghe không được làm hỏng cả lô */
+    }
+  };
+  const maxTotal = opts.maxTotalBytes ?? 60 * 1024 * 1024;
+  const skip = (key: string) => {
+    if (!opts.onSkip) return done(key, null);
+    out.set(key, null);
+    try {
+      opts.onSkip(key);
+    } catch {
+      /* như trên */
+    }
+  };
+  const skipped = new Set<string>();
+  let worker: VectorWorkerLike | null = null;
+  let spawnFailed = false;
+  let id = 0;
+  const kill = () => {
+    try {
+      worker?.terminate();
+    } catch {
+      /* đã dừng */
+    }
+    worker = null;
+  };
+  try {
+    for (const job of jobs) {
+      if (out.has(job.key) || skipped.has(job.key)) continue;
+      const size = job.bytes?.length ?? Math.floor(((job.b64?.length ?? 0) * 3) / 4);
+      // Quá lớn tự thân (vượt trần mỗi ảnh / trần cả lô) → hỏng vĩnh viễn, không gửi qua postMessage.
+      if (size > maxTotal || size > DEFAULT_VECTOR_BUDGET.maxBytes || (job.b64?.length ?? 0) > b64Max || spawnFailed) {
+        done(job.key, null);
+        continue;
+      }
+      const left = docDeadline - Date.now();
+      if (bytesLeft - size < 0 || left <= 0) {
+        // Lô hết hạn / hết dung lượng: ảnh chưa được thử → để lô sau.
+        skipped.add(job.key);
+        skip(job.key);
+        continue;
+      }
+      bytesLeft -= size;
+      if (!worker) {
+        try {
+          worker = spawn();
+        } catch {
+          spawnFailed = true;
+          done(job.key, null);
+          continue;
+        }
+      }
+      const w: VectorWorkerLike = worker;
+      const myId = ++id;
+      const res = await new Promise<string | null | "kill">((resolve) => {
+        const timer = setTimeout(() => resolve("kill"), Math.min(perImageMs, left) + grace);
+        w.onmessage = (e) => {
+          if (e.data?.id !== myId) return;
+          clearTimeout(timer);
+          resolve(isSvgDataUri(e.data.uri) ? e.data.uri : null);
+        };
+        w.onerror = () => {
+          clearTimeout(timer);
+          resolve("kill");
+        };
+        try {
+          w.postMessage({ id: myId, kind: job.kind, ...(job.bytes ? { bytes: job.bytes } : { b64: job.b64 ?? "" }), deadline: Math.min(docDeadline, Date.now() + perImageMs) });
+        } catch {
+          clearTimeout(timer);
+          resolve("kill");
+        }
+      });
+      if (res === "kill") {
+        kill();
+        done(job.key, null);
+      } else done(job.key, res);
+    }
+  } finally {
+    kill();
+  }
+  return out;
+}
+
+/**
+ * Thay ảnh đang chờ trong HTML hiển thị (đầu/chân trang, chú thích) bằng kết quả: `src="…" data-tk-vkey="KHÓA"`.
+ * `lookup` trả undefined khi ảnh còn đang chuyển (giữ nguyên), null khi không vẽ được (ô thay thế).
+ */
+export function applyVectorResults(html: string, lookup: (key: string) => string | null | undefined): string {
+  if (!html.includes("data-tk-vkey")) return html;
+  return html.replace(/src="[^"]*" data-tk-vkey="([^"]+)"/g, (m, key: string) => {
+    const r = lookup(key);
+    if (r === undefined) return m;
+    const safeKey = key.replace(/[^A-Za-z0-9:_.\-]/g, "");
+    return `src="${isSvgDataUri(r) ? r : vectorPlaceholderUri()}" data-tk-vkey="${safeKey}"`;
+  });
+}
+
+/** Kích thước tự nhiên (px, 96 dpi) theo khung trong tiêu đề EMF (rclFrame, 0,01 mm) / WMF placeable. */
+export function vectorSizePx(bytes: Uint8Array, kind: VectorKind): { width: number; height: number } | null {
+  try {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let w = 0;
+    let h = 0;
+    if (kind === "emf") {
+      if (bytes.length < 40 || dv.getUint32(0, true) !== 1) return null;
+      w = ((dv.getInt32(32, true) - dv.getInt32(24, true)) / 2540) * 96;
+      h = ((dv.getInt32(36, true) - dv.getInt32(28, true)) / 2540) * 96;
+    } else {
+      if (bytes.length < 22 || dv.getUint32(0, true) !== 0x9ac6cdd7) return null;
+      const inch = dv.getUint16(14, true) || 1440;
+      w = ((dv.getInt16(10, true) - dv.getInt16(6, true)) / inch) * 96;
+      h = ((dv.getInt16(12, true) - dv.getInt16(8, true)) / inch) * 96;
+    }
+    w = Math.abs(w);
+    h = Math.abs(h);
+    if (!(w >= 1 && h >= 1) || w > 20000 || h > 20000) return null;
+    return { width: Math.round(w), height: Math.round(h) };
+  } catch {
+    return null;
+  }
 }

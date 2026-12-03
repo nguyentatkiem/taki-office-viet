@@ -6,12 +6,17 @@
  * Không chuyển: hình vẽ nổi (Office Art), hộp chữ, chú thích lề (comment).
  */
 import { Cfb } from "./cfb";
+import { groupLeaves, readArtShapes, readTextboxes, type ArtRect, type ArtShape } from "./docdraw";
 import { applyChp, applyPap, docBlipStore, eachSprm, INFLATE_BUDGET, readInlineImage, readLists, readStyles, type BlipImage, type CharProps, type ListFormat, type ParaProps } from "./docfmt";
-import type { FieldRun, NoteRefRun, Run } from "./model";
+import type { CommentMarkRun, FieldRun, FloatAnchor, NoteRefRun, Run } from "./model";
+import { GEOM } from "./pptdraw";
 
 export class DocError extends Error {}
 
-export type DocRunOut = Run | { image: Uint8Array; ext: "png" | "jpg" | "bmp" | "emf" | "wmf"; widthPx: number; heightPx: number } | NoteRefRun | FieldRun;
+export type DocShapeRun = {
+  shape: { geom: string; fill?: string; line?: string; lineWidth?: number; flipH?: boolean; flipV?: boolean; rotate?: number; text?: DocPara[]; inset?: [number, number, number, number]; valign?: "top" | "middle" | "bottom"; anchor: FloatAnchor };
+};
+export type DocRunOut = Run | { image: Uint8Array; ext: "png" | "jpg" | "bmp" | "emf" | "wmf"; widthPx: number; heightPx: number; anchor?: FloatAnchor } | NoteRefRun | FieldRun | DocShapeRun | CommentMarkRun;
 export interface DocPara {
   type: "p";
   /** Chữ thuần của đoạn (để tương thích/kiểm thử). */
@@ -55,7 +60,14 @@ export interface DocText {
   evenAndOdd: boolean;
   footnotes: Map<number, DocPara[]>;
   endnotes: Map<number, DocPara[]>;
+  /** Nhận xét theo id (0, 1, …). */
+  comments: Map<number, { author: string; initials?: string; paras: DocPara[] }>;
+  /** Số hình nổi/hộp chữ/hình khối đã chuyển. */
+  drawings: number;
 }
+
+/** Ngân sách: số hình nổi (kể cả hình con trong nhóm) và số nhận xét mỗi tệp. */
+export const DOC_LIMITS = { drawings: 2000, comments: 10_000, groupDepth: 16, artVisits: 200_000 };
 
 const CP1252: Record<number, number> = {
   0x80: 0x20ac, 0x82: 0x201a, 0x83: 0x0192, 0x84: 0x201e, 0x85: 0x2026, 0x86: 0x2020, 0x87: 0x2021, 0x88: 0x02c6, 0x89: 0x2030, 0x8a: 0x0160, 0x8b: 0x2039, 0x8c: 0x0152, 0x8e: 0x017d,
@@ -79,7 +91,7 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
   const flags = dv.getUint16(0x0a, true);
   const encrypted = (flags & 0x0100) !== 0;
   const macros = cfb.has("Macros") || cfb.has("_VBA_PROJECT");
-  const base = { fonts: [] as string[], encrypted, macros, objects: 0, images: 0, tables: false, extraStories: false, sections: [] as DocSection[], evenAndOdd: false, footnotes: new Map<number, DocPara[]>(), endnotes: new Map<number, DocPara[]>() };
+  const base = { fonts: [] as string[], encrypted, macros, objects: 0, images: 0, tables: false, extraStories: false, sections: [] as DocSection[], evenAndOdd: false, footnotes: new Map<number, DocPara[]>(), endnotes: new Map<number, DocPara[]>(), comments: new Map<number, { author: string; initials?: string; paras: DocPara[] }>(), drawings: 0 };
   if (encrypted) return { ...base, blocks: [] };
   const tableName = flags & 0x0200 ? "1Table" : "0Table";
   const table = cfb.read(tableName);
@@ -99,6 +111,7 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
   const ccpMcr = lw(6);
   const ccpAtn = lw(7);
   const ccpEdn = lw(8);
+  const ccpTxbx = lw(9);
   off = lwOff + cslw * 4;
   const cbRgFcLcb = dv.getUint16(off, true);
   const fcLcb = off + 2;
@@ -109,8 +122,10 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
   // Vị trí bắt đầu các mạch chữ (story) trong không gian CP: chính, chú thích, đầu/chân trang, macro, comment, chú thích cuối.
   const ftnStart = ccpText;
   const hddStart = ftnStart + Math.max(0, ccpFtn);
-  const ednStart = hddStart + Math.max(0, ccpHdd) + ccpMcr + ccpAtn;
-  const cpWanted = Math.min(MAX_CHARS, ednStart + ccpEdn + 1);
+  const atnStart = hddStart + Math.max(0, ccpHdd) + ccpMcr;
+  const ednStart = atnStart + ccpAtn;
+  const txbxStart = ednStart + ccpEdn;
+  const cpWanted = Math.min(MAX_CHARS, txbxStart + ccpTxbx + 1);
 
   // Phông chữ (SttbfFfn): chỉ số ftc → tên.
   const ffnNames: string[] = [];
@@ -194,14 +209,15 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
   const dataStream = cfb.read("Data");
   // Ảnh đặt qua kho BStore (Word 2000+/LibreOffice): pib trong hình nội dòng → FBSE trong DggInfo (cặp 50).
   // Hình nổi (ký tự 0x08) trong phần chính: PlcSpaMom (cặp 40) — cp + FSPA 26 byte (spid, khung twip).
-  const spa = new Map<number, { spid: number; w: number; h: number }>();
+  const spa = new Map<number, { spid: number; w: number; h: number; rect: ArtRect; flags: number }>();
   try {
     const sp = pair(40);
     const nSpa = (sp.lcb - 4) / 30;
     if (Number.isInteger(nSpa) && nSpa > 0 && sp.fc + sp.lcb <= table.length) {
       for (let i = 0; i < nSpa && i < 10_000; i++) {
         const q = sp.fc + (nSpa + 1) * 4 + i * 26;
-        spa.set(tdv.getInt32(sp.fc + i * 4, true), { spid: tdv.getUint32(q, true), w: tdv.getInt32(q + 12, true) - tdv.getInt32(q + 4, true), h: tdv.getInt32(q + 16, true) - tdv.getInt32(q + 8, true) });
+        const rect = { l: tdv.getInt32(q + 4, true), t: tdv.getInt32(q + 8, true), r: tdv.getInt32(q + 12, true), b: tdv.getInt32(q + 16, true) };
+        spa.set(tdv.getInt32(sp.fc + i * 4, true), { spid: tdv.getUint32(q, true), w: rect.r - rect.l, h: rect.b - rect.t, rect, flags: tdv.getUint16(q + 20, true) });
       }
     }
   } catch {
@@ -216,6 +232,124 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
     return inlineMemo.get(fc)!;
   };
   let imageBytes = 0;
+  // Hình nổi (Office Art của phần chính) + hộp chữ (PlcftxbxTxt).
+  const art = spa.size ? readArtShapes(table, pair(50)) : new Map<number, ArtShape>();
+  const txbx = ccpTxbx > 0 && art.size ? readTextboxes(table, pair(56), ccpTxbx) : null;
+  let drawLeft = DOC_LIMITS.drawings;
+  const artVisits = { left: DOC_LIMITS.artVisits };
+  let zSeq = 0;
+  const txbxMemo = new Map<string, DocPara[]>();
+  const shapeText = (sh: ArtShape): DocPara[] | undefined => {
+    if (!txbx) return undefined;
+    let rg = txbx.bySpid.get(sh.spid);
+    if (!rg && sh.lTxid !== undefined && sh.lTxid >>> 16 > 0) rg = txbx.byIndex[(sh.lTxid >>> 16) - 1];
+    if (!rg || !(rg[1] > rg[0])) return undefined;
+    const key = `${rg[0]}:${rg[1]}`;
+    let paras = txbxMemo.get(key);
+    if (!paras) {
+      try {
+        paras = parseRange(txbxStart + rg[0], txbxStart + rg[1], "note").flatMap((bl) => (bl.type === "p" ? [bl] : bl.rows.flat(2)));
+      } catch {
+        paras = [];
+      }
+      txbxMemo.set(key, paras);
+    }
+    return paras.length ? paras : undefined;
+  };
+  /** OfficeArtCOLORREF → RRGGBB (chỉ RGB; màu hệ thống/bảng màu → không xác định). */
+  const artRgb = (v: number | undefined): string | undefined => {
+    if (v === undefined || (v >>> 24) & 0x1f) return undefined;
+    return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff].map((x) => x.toString(16).padStart(2, "0")).join("").toUpperCase();
+  };
+  const TW_MAX = 31680 * 2;
+  const clampTw = (v: number) => Math.round(Math.max(-TW_MAX, Math.min(TW_MAX, v)));
+  /** FSPA → vị trí nổi: mốc ngang (bx) / dọc (by), kiểu bao chữ (wr, wrk), nằm sau chữ. */
+  const anchorOf = (flags: number, r: ArtRect, rot: number, sh?: ArtShape): FloatAnchor | null => {
+    let { l, t } = r;
+    let w = r.r - r.l;
+    let h = r.b - r.t;
+    if (!Number.isFinite(w) || !Number.isFinite(h)) return null;
+    if (w < 0) [l, w] = [l + w, -w];
+    if (h < 0) [t, h] = [t + h, -h];
+    // Xoay 45–135°/225–315°: khung lưu đã xoay → đổi rộng/cao quanh tâm.
+    if ((rot >= 45 && rot < 135) || (rot >= 225 && rot < 315)) {
+      const cx = l + w / 2;
+      const cy = t + h / 2;
+      [w, h] = [h, w];
+      l = cx - w / 2;
+      t = cy - h / 2;
+    }
+    // Mốc vị trí: thuộc tính posrelh/posrelv của hình (Word 2000+, LibreOffice) ưu tiên hơn bx/by của FSPA.
+    // 0 lề, 1 trang, 2 cột/đoạn, 3 ký tự/dòng (chỉ có trong posrelh/posrelv; bx/by của FSPA chỉ 0–2).
+    const bx = sh?.posRelH !== undefined && sh.posRelH <= 3 ? sh.posRelH : Math.min((flags >> 1) & 3, 2);
+    const by = sh?.posRelV !== undefined && sh.posRelV <= 3 ? sh.posRelV : Math.min((flags >> 3) & 3, 2);
+    const alignH = (["", "left", "center", "right", "inside", "outside"] as const)[sh?.posH ?? 0] || undefined;
+    const alignV = (["", "top", "center", "bottom", "inside", "outside"] as const)[sh?.posV ?? 0] || undefined;
+    const wr = (flags >> 5) & 15;
+    const wrk = (flags >> 9) & 15;
+    const wrap = (["square", "topAndBottom", "square", "none", "tight", "through"] as const)[wr] ?? "square";
+    return {
+      xTw: clampTw(l),
+      yTw: clampTw(t),
+      wTw: Math.max(1, Math.min(TW_MAX, Math.round(w))),
+      hTw: Math.max(1, Math.min(TW_MAX, Math.round(h))),
+      relH: bx === 1 ? "page" : bx === 2 ? "column" : bx === 3 ? "character" : "margin",
+      relV: by === 1 ? "page" : by === 2 ? "paragraph" : by === 3 ? "line" : "margin",
+      ...(alignH ? { alignH } : {}),
+      ...(alignV ? { alignV } : {}),
+      wrap,
+      ...(wrap === "square" ? { side: (["bothSides", "left", "right", "largest"] as const)[wrk] ?? "bothSides" } : {}),
+      ...(wrap === "none" && flags & 0x4000 ? { behind: true } : {}),
+      z: zSeq++,
+    };
+  };
+  /** Hình nổi tại ký tự 0x08 → run ảnh nổi / hình vẽ (nhóm: trải phẳng các hình con). null = không chuyển được. */
+  const drawShape = (f: { flags: number; rect: ArtRect }, top: ArtShape): DocRunOut[] | null => {
+    const leaves = groupLeaves(top, f.rect, drawLeft, artVisits, DOC_LIMITS.groupDepth);
+    const outRuns: DocRunOut[] = [];
+    for (const { shape: sh, rect: r, pos } of leaves) {
+      const rot = sh.rotation !== undefined && Number.isFinite(sh.rotation) ? Math.round((((sh.rotation % 360) + 360) % 360) * 100) / 100 : 0;
+      const anchor = anchorOf(f.flags, r, rot, pos);
+      if (!anchor) continue;
+      if (sh.pib) {
+        const bi = store.byPib(sh.pib);
+        if (bi && imageBytes + bi.data.length <= IMAGE_BUDGET) {
+          imageBytes += bi.data.length;
+          outRuns.push({ image: bi.data, ext: bi.ext, widthPx: Math.max(1, Math.min(1600, Math.round(anchor.wTw / 15))), heightPx: Math.max(1, Math.min(2400, Math.round(anchor.hTw / 15))), anchor, ...(rot ? { rotate: rot } : {}), ...(sh.flipH ? { flipH: true } : {}), ...(sh.flipV ? { flipV: true } : {}) });
+          base.images++;
+        } else base.objects++;
+        continue;
+      }
+      const text = shapeText(sh);
+      const isLine = sh.type === 20 || sh.type === 32;
+      const geom = sh.type === 202 || sh.type === 75 ? "rect" : isLine ? "line" : (GEOM[sh.type] ?? (text ? "rect" : undefined));
+      if (!geom) {
+        base.objects++;
+        continue;
+      }
+      const fill = !isLine && (sh.filled ?? true) ? (artRgb(sh.fillColor) ?? "FFFFFF") : undefined;
+      const line = (sh.lined ?? true) ? (artRgb(sh.lineColor) ?? "000000") : undefined;
+      const lw = sh.lineWidth !== undefined && sh.lineWidth > 0 && sh.lineWidth < 12700 * 100 ? Math.round((sh.lineWidth / 12700) * 100) / 100 : undefined;
+      const ins = sh.inset;
+      const em = (v: number | undefined, d: number) => (v !== undefined && v >= 0 && v < 914400 * 20 ? v : d);
+      outRuns.push({
+        shape: {
+          geom,
+          ...(fill ? { fill } : {}),
+          ...(line ? { line } : {}),
+          ...(line && lw ? { lineWidth: lw } : {}),
+          ...(sh.flipH ? { flipH: true } : {}),
+          ...(sh.flipV ? { flipV: true } : {}),
+          ...(rot ? { rotate: rot } : {}),
+          ...(text ? { text, inset: [em(ins[0], 91440), em(ins[1], 45720), em(ins[2], 91440), em(ins[3], 45720)] as [number, number, number, number], valign: (["top", "middle", "bottom", "top", "middle", "bottom", "top", "bottom", "top", "bottom"] as const)[sh.anchorText ?? 0] ?? "top" } : {}),
+          anchor,
+        },
+      });
+    }
+    drawLeft -= leaves.length;
+    base.drawings += outRuns.length;
+    return outRuns.length ? outRuns : null;
+  };
   // Tra cứu nhị phân (mảnh theo cp tăng dần; PAPX/CHPX đã sắp theo fc).
   const fcOf = (cp: number): number => {
     let lo = 0;
@@ -271,6 +405,9 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
   /** Ngân sách ký tự cho mọi lần đọc mạch chữ (PlcfHdd/PlcffndTxt hỏng có thể trỏ nhiều lần vào cùng một vùng). */
   let parseBudget = MAX_CHARS * 2;
   const noteRefs = new Map<number, NoteRefRun>();
+  /** Nhận xét: dấu phạm vi đặt trước ký tự tại cp (kết thúc trước bắt đầu), dấu tham chiếu tại ký tự 0x05. */
+  const cmtAt = new Map<number, CommentMarkRun[]>();
+  const cmtRef = new Map<number, number>();
   /** Đọc một mạch chữ [start, end) → khối. Ngoài phạm vi hoặc hết ngân sách → rỗng. */
   const parseRange = (start: number, end: number, story: "main" | "hdr" | "note"): DocBlock[] => {
     end = Math.min(end, text.length);
@@ -365,6 +502,13 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
     for (let cp = start; cp < end; cp++) {
       const ch = text[cp];
       const c = ch.charCodeAt(0);
+      if (story === "main" && cmtAt.size) {
+        const m = cmtAt.get(cp);
+        if (m) {
+          for (const x of m) runs.push(x);
+          curRun = null;
+        }
+      }
       if (cp === paraStartCp) istd = paraAt(cp)?.istd ?? 0;
       if (c === 0x13) {
         if (stack.length >= MAX_FIELD_DEPTH) throw new DocError("tooManyFields");
@@ -403,6 +547,29 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
         const fn = noteRefs.get(cp);
         if (fn) {
           runs.push(fn);
+          curRun = null;
+          continue;
+        }
+      }
+      if (c === 0x08 && story === "main" && drawLeft > 0) {
+        // Hình nổi: ảnh/hộp chữ/hình khối neo tại đoạn (vị trí, bao chữ theo FSPA).
+        const f = spa.get(cp);
+        const sh = f ? art.get(f.spid) : undefined;
+        // Hình "như ký tự" (LibreOffice: \x13 SHAPE \x14 \x08 \x01 \x15, mốc ký tự/dòng) → giữ đường ảnh nội dòng.
+        const inShapeField = codes.length > 0 && !stack[stack.length - 1] && /^SHAPE\b/i.test(codes[codes.length - 1].trim());
+        const asChar = inShapeField || text[cp + 1] === "\x01" || (sh?.posRelH === 3 && sh?.posRelV === 3);
+        const drawn = f && sh && !asChar ? drawShape(f, sh) : null;
+        if (drawn) {
+          for (const r of drawn) runs.push(r);
+          curRun = null;
+          shapeImageCp = cp;
+          continue;
+        }
+      }
+      if (c === 0x05 && story === "main") {
+        const id = cmtRef.get(cp);
+        if (id !== undefined) {
+          runs.push({ comment: id, mark: "ref" });
           curRun = null;
           continue;
         }
@@ -506,6 +673,93 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
   if (ccpFtn > 0) readNotes(pair(2), pair(3), ftnStart, ccpFtn, false, base.footnotes);
   if (ccpEdn > 0) readNotes(pair(46), pair(47), ednStart, ccpEdn, true, base.endnotes);
   if ((ccpFtn > 0 && !base.footnotes.size) || (ccpEdn > 0 && !base.endnotes.size)) base.extraStories = true;
+
+  // Nhận xét: PlcfandRef (cp + ATRDPre10 30 byte: chữ viết tắt, ibst → GrpXstAtnOwners, lTagBkmk), PlcfandTxt (mạch nhận xét),
+  // phạm vi: SttbfAtnBkmk (ATNBE.lTag) → PlcfAtnBkf (cp đầu, ibkl) → PlcfAtnBkl (cp cuối).
+  if (ccpAtn > 0) {
+    try {
+      const ref = pair(4);
+      const txt = pair(5);
+      const n = (ref.lcb - 4) / 34;
+      const nTxt = txt.lcb / 4 - 1;
+      if (Number.isInteger(n) && n > 0 && Number.isInteger(nTxt) && nTxt >= n && ref.fc + ref.lcb <= table.length && txt.fc + txt.lcb <= table.length) {
+        const owners: string[] = [];
+        const own = pair(36);
+        if (own.fc + own.lcb <= table.length) {
+          for (let q = own.fc; q + 2 <= own.fc + own.lcb && owners.length < DOC_LIMITS.comments; ) {
+            const cch = tdv.getUint16(q, true);
+            if (q + 2 + cch * 2 > own.fc + own.lcb) break;
+            let name = "";
+            for (let k = 0; k < cch; k++) name += String.fromCharCode(tdv.getUint16(q + 2 + k * 2, true));
+            owners.push(name);
+            q += 2 + cch * 2;
+          }
+        }
+        const tagToBk = new Map<number, number>();
+        const sttb = pair(37);
+        if (sttb.lcb >= 6 && sttb.fc + sttb.lcb <= table.length && tdv.getUint16(sttb.fc, true) === 0xffff) {
+          const cData = tdv.getUint16(sttb.fc + 2, true);
+          const cbExtra = tdv.getUint16(sttb.fc + 4, true);
+          let q = sttb.fc + 6;
+          for (let k = 0; k < cData && k < DOC_LIMITS.comments; k++) {
+            if (q + 2 > sttb.fc + sttb.lcb) break;
+            q += 2 + tdv.getUint16(q, true) * 2;
+            if (q + cbExtra > sttb.fc + sttb.lcb) break;
+            if (cbExtra >= 6 && !tagToBk.has(tdv.getInt32(q + 2, true))) tagToBk.set(tdv.getInt32(q + 2, true), k);
+            q += cbExtra;
+          }
+        }
+        const bkf = pair(42);
+        const bkl = pair(43);
+        const nBkf = (bkf.lcb - 4) / 8;
+        const nBkl = bkl.lcb / 4 - 1;
+        const bkOk = Number.isInteger(nBkf) && nBkf > 0 && Number.isInteger(nBkl) && nBkl > 0 && bkf.fc + bkf.lcb <= table.length && bkl.fc + bkl.lcb <= table.length;
+        const marks = (cp: number, m: CommentMarkRun) => {
+          const list = cmtAt.get(cp) ?? [];
+          cmtAt.set(cp, list);
+          if (m.mark === "end") list.unshift(m);
+          else list.push(m);
+        };
+        for (let i = 0; i < n && i < DOC_LIMITS.comments; i++) {
+          const cp = tdv.getInt32(ref.fc + i * 4, true);
+          const a = tdv.getInt32(txt.fc + i * 4, true);
+          const b = tdv.getInt32(txt.fc + (i + 1) * 4, true);
+          if (cp < 0 || cp >= ccpText || cmtRef.has(cp) || !(a >= 0 && b > a && b <= ccpAtn)) continue;
+          const q = ref.fc + (n + 1) * 4 + i * 30;
+          const il = Math.min(tdv.getUint16(q, true), 9);
+          let initials = "";
+          for (let k = 0; k < il; k++) initials += String.fromCharCode(tdv.getUint16(q + 2 + k * 2, true));
+          const ibst = tdv.getUint16(q + 20, true);
+          const lTag = tdv.getInt32(q + 26, true);
+          let paras: DocPara[];
+          try {
+            paras = parseRange(atnStart + a, atnStart + b, "note").flatMap((bl) => (bl.type === "p" ? [bl] : bl.rows.flat(2)));
+          } catch {
+            base.extraStories = true;
+            continue;
+          }
+          const id = base.comments.size;
+          const author = (owners[ibst] ?? "").replace(/\0/g, "").trim();
+          initials = initials.replace(/\0/g, "").trim();
+          base.comments.set(id, { author, ...(initials ? { initials } : {}), paras: paras.length ? paras : [{ type: "p", text: "", runs: [] }] });
+          cmtRef.set(cp, id);
+          const k = lTag !== -1 && bkOk ? tagToBk.get(lTag) : undefined;
+          if (k !== undefined && k < nBkf) {
+            const s0 = tdv.getInt32(bkf.fc + k * 4, true);
+            const ibkl = tdv.getUint16(bkf.fc + (nBkf + 1) * 4 + k * 4, true);
+            const e0 = ibkl < nBkl ? tdv.getInt32(bkl.fc + ibkl * 4, true) : -1;
+            // Phạm vi hợp lệ: trong phần chính, không rỗng, kết thúc không sau dấu tham chiếu.
+            if (s0 >= 0 && e0 > s0 && e0 <= cp) {
+              marks(s0, { comment: id, mark: "start" });
+              marks(e0, { comment: id, mark: "end" });
+            }
+          }
+        }
+      }
+    } catch {
+      base.extraStories = true;
+    }
+  }
 
   // Phần: PlcfSed (cp + SED 12 byte: fcSepx tại byte 2) → SEPX trong WordDocument (cb 2 byte + grpprl).
   const sedPlc = pair(6);

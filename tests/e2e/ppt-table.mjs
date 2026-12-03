@@ -354,6 +354,69 @@ print(json.dumps([len(ts), str(c.fill.fore_color.rgb) if c.fill.type == 1 else N
       });
       await pg2.waitForTimeout(300);
       check("Từ chối dữ liệu bảng tạm có ảnh tham chiếu ngoài", (await v2().locator(".ps-stage .ps-shape").count()) === n0);
+      // Nút "Dán" trên ruy-băng (không phải Ctrl+V): Main đọc bảng tạm hệ thống cho cửa sổ đang có tiêu điểm.
+      {
+        const p3 = new Ctor();
+        p3.layout = "LAYOUT_WIDE";
+        p3.addSlide().addText("Khối màu cam", { x: 1, y: 1, w: 4, h: 1.5, fontSize: 24, color: "FFFFFF", fill: { color: "FF8800" }, line: { color: "1F4E79", width: 2 } });
+        const file3 = path.join(work, "Khối màu.pptx");
+        writeFileSync(file3, Buffer.from(await p3.write({ outputType: "nodebuffer" })));
+        await send({ type: "open-paths", paths: [file3] });
+        const src = view().locator(".ps-stage .ps-shape", { hasText: "Khối màu cam" }).first();
+        await src.waitFor({ timeout: 30000 });
+        await src.click({ force: true });
+        await page.keyboard.press("Control+c");
+        await page.waitForTimeout(300);
+        // Cửa sổ 2 có tiêu điểm (người dùng chuyển cửa sổ); bảng tạm trong bộ nhớ của tiến trình 2 không có hình này.
+        await app2.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus());
+        await v2().locator(".ps-tab", { hasText: "Trang đầu" }).click();
+        await v2().locator(".ps-stage .ps-slide").first().click({ position: { x: 20, y: 20 } });
+        const cam = () => v2().locator(".ps-stage .ps-shape", { hasText: "Khối màu cam" });
+        const c0 = await cam().count();
+        await v2().locator(".ps-ribbon button.ps-big", { hasText: "Dán" }).click();
+        await pg2.waitForTimeout(800);
+        check("Nút Dán (ruy-băng) dán hình chép ở phiên bản ứng dụng khác", (await cam().count()) === c0 + 1, `${c0} → ${await cam().count()} ${await pg2.locator(".sh-toasts").innerText().catch(() => "")}`);
+        if ((await cam().count()) > c0) {
+          const st = await cam().last().locator("[data-shape] > div").first().evaluate((el) => {
+            const cs = getComputedStyle(el);
+            return { bg: cs.backgroundColor, border: cs.borderTopColor };
+          });
+          check("Hình dán bằng nút Dán giữ màu nền và viền", st.bg === "rgb(255, 136, 0)" && st.border === "rgb(31, 78, 121)", JSON.stringify(st));
+          const fg = await cam().last().getByText("Khối màu cam").first().evaluate((el) => getComputedStyle(el).color).catch(() => "");
+          check("Hình dán bằng nút Dán giữ màu chữ", fg === "rgb(255, 255, 255)", fg);
+        }
+        // Ảnh PNG trên bảng tạm hệ thống → nút Dán chèn ảnh.
+        await app2.evaluate(({ clipboard, nativeImage }, png) => clipboard.writeImage(nativeImage.createFromDataURL(png)), PNG);
+        const i1 = await imgs();
+        await v2().locator(".ps-stage .ps-slide").first().click({ position: { x: 20, y: 20 } });
+        await v2().locator(".ps-ribbon button.ps-big", { hasText: "Dán" }).click();
+        await pg2.waitForTimeout(800);
+        check("Nút Dán (ruy-băng) dán ảnh PNG từ bảng tạm hệ thống", (await imgs()) === i1 + 1, `${i1} → ${await imgs()}`);
+        // Chỉ có văn bản → hộp chữ.
+        await app2.evaluate(({ clipboard }) => clipboard.writeText("Ghi chú dán bằng ruy-băng"));
+        await v2().locator(".ps-stage .ps-slide").first().click({ position: { x: 20, y: 20 } });
+        await v2().locator(".ps-ribbon button.ps-big", { hasText: "Dán" }).click();
+        await pg2.waitForTimeout(600);
+        check("Nút Dán (ruy-băng) tạo hộp chữ từ văn bản trên bảng tạm", (await v2().locator(".ps-stage .ps-shape", { hasText: "Ghi chú dán bằng ruy-băng" }).count()) === 1);
+        // Không có thao tác thật của người dùng trong ~2 giây gần nhất (script trong trang tự gọi cầu nối): Main từ chối.
+        await pg2.waitForTimeout(2600);
+        const noGesture = await pg2.evaluate(async () => {
+          const r = await window.taki.clipboard.readForPaste();
+          return r.ok ? "ok" : r.error.code;
+        });
+        check("Main từ chối đọc bảng tạm khi không có thao tác phím/chuột gần đây", noGesture === "PERMISSION_DENIED", noGesture);
+        // Cửa sổ không có tiêu điểm: Main từ chối đọc (gọi thẳng cầu nối từ cửa sổ 2 khi cửa sổ 2 bị làm mờ).
+        await app2.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].blur());
+        const denied = await pg2.evaluate(async () => {
+          const r = await window.taki.clipboard.readForPaste();
+          return r.ok ? "ok" : r.error.code;
+        });
+        const focusedNow = await app2.evaluate(({ BrowserWindow }) => !!BrowserWindow.getFocusedWindow());
+        // Không có trình quản lý cửa sổ (xvfb trần) blur() có thể không đổi tiêu điểm thật — chỉ kiểm khi cửa sổ thật sự mất tiêu điểm.
+        if (!focusedNow) check("Main từ chối đọc bảng tạm cho cửa sổ không có tiêu điểm", denied === "PERMISSION_DENIED", denied);
+        else console.log("SKIP  Từ chối khi không có tiêu điểm — blur() không đổi tiêu điểm dưới xvfb (đã có unit test)");
+        await app2.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus());
+      }
       await pg2.screenshot({ path: path.join(shots, "dan-phien-ban-khac.png") });
     } finally {
       await Promise.race([app2.close(), new Promise((r) => setTimeout(r, 5000))]);

@@ -40,7 +40,91 @@ export interface SlideAnimation {
   onShape?: string;
   /** Thông tin phát lấy từ XML (đường chuyển động, xoay, phóng, đổi màu, lặp, âm thanh) — chỉ để phát, không ghi lại. */
   fx?: AnimFx;
+  /** Chạy chữ theo từ / chữ cái (p:iterate type="wd"/"lt"). Không đặt: cả đối tượng (hoặc cả đoạn) một lúc. */
+  iterate?: AnimIterate;
 }
+
+/**
+ * Chạy theo từ/chữ cái: mỗi phần tử chạy hiệu ứng với thời lượng `duration`, phần tử sau bắt đầu trễ hơn một khoảng
+ * `pct` × thời lượng (p:tmPct, val/100000) hoặc `ms` mili giây (p:tmAbs).
+ */
+export interface AnimIterate {
+  type: "wd" | "lt";
+  /** Khoảng trễ giữa hai phần tử theo tỉ lệ thời lượng (0–1). */
+  pct?: number;
+  /** Khoảng trễ tuyệt đối (ms) — ưu tiên hơn `pct`. */
+  ms?: number;
+  /** Chạy ngược (từ phần tử cuối) — chỉ đọc từ tệp. */
+  backwards?: boolean;
+}
+
+/** Khoảng trễ (ms) giữa hai phần tử liên tiếp khi chạy theo từ/chữ cái. */
+export function iterateGap(a: Pick<SlideAnimation, "iterate" | "duration">): number {
+  const it = a.iterate;
+  if (!it) return 0;
+  if (it.ms !== undefined) return Math.max(0, it.ms);
+  // Hiệu ứng thời lượng 0 (Xuất hiện): % của 0 là 0 → mọi phần tử hiện cùng lúc; dùng trễ mặc định như khi tạo mới.
+  if (!(a.duration > 0)) return ITERATE_ZERO_DURATION_MS;
+  return Math.max(0, (it.pct ?? 0.1) * a.duration);
+}
+
+/** Trễ mặc định giữa hai phần tử (ms, p:tmAbs) cho hiệu ứng có thời lượng 0 (Xuất hiện theo từ/chữ cái). */
+export const ITERATE_ZERO_DURATION_MS = 50;
+/** Trên ngưỡng này (phần tử/hình), chạy theo từ/chữ cái lùi về theo đoạn — cả khi tính thời gian lẫn khi vẽ (tránh hàng chục nghìn hoạt ảnh). */
+export const MAX_ITERATE_UNITS = 2000;
+
+/** Hình có đủ ít phần tử chữ (đếm trên mọi đoạn) để tách theo `type` không. */
+export function iterateSplittable(shape: Pick<Shape, "paragraphs"> | undefined, type: "wd" | "lt"): boolean {
+  let n = 0;
+  for (const p of shape?.paragraphs ?? []) {
+    n += textUnitRanges(p.runs.map((r) => r.text).join(""), type).length;
+    if (n > MAX_ITERATE_UNITS) return false;
+  }
+  return true;
+}
+
+/**
+ * Vị trí [đầu, cuối) của từng phần tử chữ: "wd" = cụm ký tự không phải khoảng trắng; "lt" = cụm grapheme (Intl.Segmenter)
+ * không phải khoảng trắng — dấu tiếng Việt dạng tổ hợp (U+0300…) luôn đi cùng chữ gốc.
+ */
+export function textUnitRanges(text: string, type: "wd" | "lt"): [number, number][] {
+  const out: [number, number][] = [];
+  if (!text) return out;
+  if (type === "wd") {
+    for (const m of text.matchAll(/\S+/gu)) out.push([m.index!, m.index! + m[0].length]);
+    return out;
+  }
+  const Seg = (Intl as unknown as { Segmenter?: new (l: string, o: { granularity: "grapheme" }) => { segment(t: string): Iterable<{ segment: string; index: number }> } }).Segmenter;
+  if (Seg) {
+    for (const g of new Seg("vi", { granularity: "grapheme" }).segment(text)) if (/\S/u.test(g.segment)) out.push([g.index, g.index + g.segment.length]);
+    return out;
+  }
+  // Dự phòng: điểm mã + dấu tổ hợp theo sau.
+  let i = 0;
+  for (const ch of text.match(/\P{M}\p{M}*|\p{M}+/gu) ?? []) {
+    if (/\S/u.test(ch)) out.push([i, i + ch.length]);
+    i += ch.length;
+  }
+  return out;
+}
+
+/** Số phần tử chữ mà hiệu ứng chạy qua (đoạn đích hoặc mọi đoạn của hình); 1 nếu không chạy theo từ/chữ cái. */
+export function iterateUnits(a: Pick<SlideAnimation, "iterate" | "para">, shape: Pick<Shape, "paragraphs"> | undefined): number {
+  if (!a.iterate || !shape?.paragraphs) return 1;
+  if (!iterateSplittable(shape, a.iterate.type)) return 1;
+  const paras = a.para !== undefined ? shape.paragraphs.slice(a.para, a.para + 1) : shape.paragraphs;
+  let n = 0;
+  for (const p of paras) n += textUnitRanges(p.runs.map((r) => r.text).join(""), a.iterate.type).length;
+  return Math.max(1, n);
+}
+
+/** Tổng thời gian của hiệu ứng (kể cả trễ giữa các phần tử khi chạy theo từ/chữ cái), chưa tính lặp. */
+export function effectSpan(a: Pick<SlideAnimation, "iterate" | "duration">, units = 1): number {
+  return Math.max(0, a.duration) + (a.iterate && units > 1 ? iterateGap(a) * (units - 1) : 0);
+}
+
+/** Số phần tử chữ của từng hiệu ứng (để tính thời gian chạy theo từ/chữ cái); mặc định 1. */
+export type UnitsOf = (a: SlideAnimation) => number;
 
 export interface AnimFx {
   /** Đường chuyển động p:animMotion@path (tọa độ theo tỉ lệ kích thước slide, tương đối vị trí hình). */
@@ -100,12 +184,36 @@ function condDelay(ctn: XEl | undefined): number {
 }
 
 const EFFECT_ATTRS = new Set(["id", "presetID", "presetClass", "presetSubtype", "fill", "grpId", "nodeType"]);
+
+/** p:iterate của hiệu ứng (con trực tiếp của p:cTn): chỉ theo từ/chữ cái; type="el" (mặc định) bỏ qua. */
+export function readIterate(ctn: XEl | undefined): AnimIterate | undefined {
+  const it = child(ctn, "p:iterate");
+  const type = attr(it, "type");
+  if (!it || (type !== "wd" && type !== "lt")) return undefined;
+  const out: AnimIterate = { type };
+  const abs = Number(attr(child(it, "p:tmAbs"), "val"));
+  const pct = Number(attr(child(it, "p:tmPct"), "val"));
+  if (child(it, "p:tmAbs") && Number.isFinite(abs) && abs >= 0) out.ms = Math.min(60_000, abs);
+  else if (child(it, "p:tmPct") && Number.isFinite(pct) && pct >= 0) out.pct = Math.min(1, pct / 100000);
+  else out.pct = 0.1;
+  if (attr(it, "backwards") === "1" || attr(it, "backwards") === "true") out.backwards = true;
+  return out;
+}
+
+/** p:iterate dựng lại được: type wd/lt, không chạy ngược, đúng một mốc thời gian tmPct/tmAbs. */
+function simpleIterate(it: XEl): boolean {
+  if (it.attrs.some(([k]) => k !== "type")) return false;
+  const t = attr(it, "type");
+  if (t !== "wd" && t !== "lt") return false;
+  const kids = els(it);
+  return kids.length === 1 && (kids[0].name === "p:tmPct" || kids[0].name === "p:tmAbs") && Number.isFinite(Number(attr(kids[0], "val")));
+}
 const BEHAVIORS = new Set(["p:set", "p:animEffect", "p:anim", "p:animScale", "p:animRot"]);
 
 /** Hiệu ứng có cấu trúc đơn giản (không lặp, không âm thanh, không theo đoạn, không làm mờ sau…) để có thể dựng lại. */
 function simpleEffect(ctn: XEl): boolean {
   if (ctn.attrs.some(([k]) => !EFFECT_ATTRS.has(k))) return false;
-  if (els(ctn).some((c) => c.name !== "p:stCondLst" && c.name !== "p:childTnLst")) return false;
+  if (els(ctn).some((c) => c.name !== "p:stCondLst" && c.name !== "p:childTnLst" && !(c.name === "p:iterate" && simpleIterate(c)))) return false;
   const kids = els(child(ctn, "p:childTnLst"));
   if (!kids.length || kids.some((k) => !BEHAVIORS.has(k.name))) return false;
   for (const t of findAll(ctn, "p:spTgt")) if (els(t).length && paraOf(t) === undefined) return false;
@@ -210,6 +318,8 @@ function readSeq(seq: XEl, byId: Map<string, string>, out: SlideAnimation[], onS
         const a: SlideAnimation = { id: newAnimId(), target, cls, preset, trigger, duration: preset === "appear" ? 0 : effectDuration(ctn), delay: condDelay(ctn) };
         if (dir) a.dir = dir;
         if (para !== undefined) a.para = para;
+        const iterate = readIterate(ctn);
+        if (iterate) a.iterate = iterate;
         if (onShape) a.onShape = onShape;
         if (!preset) {
           a.raw = serializeNode(eff);
@@ -322,9 +432,15 @@ function behaviors(a: SlideAnimation, spid: number): XEl[] {
 function effectPar(a: SlideAnimation, spid: number, grpId: number): XEl {
   const node = a.trigger === "with" ? "withEffect" : a.trigger === "after" ? "afterEffect" : "clickEffect";
   const sub = a.preset === "fly" || a.preset === "wipe" ? DIR_SUBTYPE[a.dir ?? "b"] : a.preset === "zoom" ? 16 : 0;
+  const it = a.iterate;
+  // Thứ tự trong p:cTn (CT_TLCommonTimeNodeData): stCondLst, endCondLst, endSync, iterate, childTnLst.
+  const iterEl = it
+    ? [el("p:iterate", { type: it.type }, [it.ms !== undefined ? el("p:tmAbs", { val: Math.max(0, Math.round(it.ms)) }) : el("p:tmPct", { val: Math.max(0, Math.min(100000, Math.round((it.pct ?? 0.1) * 100000))) })])]
+    : [];
   const par = el("p:par", {}, [
     el("p:cTn", { id: 0, presetID: PRESET_ID[a.preset!], presetClass: a.cls, presetSubtype: sub, fill: "hold", grpId, nodeType: node }, [
       condList(Math.max(0, Math.round(a.delay))),
+      ...iterEl,
       el("p:childTnLst", {}, behaviors(a, spid)),
     ]),
   ]);
@@ -345,8 +461,8 @@ function rawPar(a: SlideAnimation): XEl | null {
 }
 
 /** Thời điểm kết thúc của hiệu ứng (tính từ đầu bước thời gian chứa nó) để xếp "sau hiệu ứng trước". */
-function effectEnd(a: SlideAnimation): number {
-  return Math.max(0, a.delay) + Math.max(a.preset === "appear" ? 1 : 0, a.duration);
+function effectEnd(a: SlideAnimation, units = 1): number {
+  return Math.max(0, a.delay) + Math.max(a.preset === "appear" ? 1 : 0, effectSpan(a, units));
 }
 
 /**
@@ -354,7 +470,7 @@ function effectEnd(a: SlideAnimation): number {
  * `spidOf`: Shape.id → cNvPr id trên slide; `textTargets`: spid của p:sp có chữ (cần p:bldP);
  * `knownSpids`: mọi spid của hình trên slide (chuỗi tương tác kích hoạt bởi các hình này đã được đọc thành hiệu ứng, sẽ ghi lại).
  */
-export function writeSlideAnimations(root: XEl, anims: SlideAnimation[], spidOf: (id: string) => number | undefined, textTargets: Set<number>, knownSpids?: Set<number>): void {
+export function writeSlideAnimations(root: XEl, anims: SlideAnimation[], spidOf: (id: string) => number | undefined, textTargets: Set<number>, knownSpids?: Set<number>, unitsOf?: UnitsOf): void {
   const valid = anims.filter((a) => (a.raw ? a.target === "" || spidOf(a.target) !== undefined : !!a.preset && spidOf(a.target) !== undefined) && (!a.onShape || spidOf(a.onShape) !== undefined));
   let timing = child(root, "p:timing");
   // Bỏ chuỗi tương tác đã đọc (sẽ dựng lại từ danh sách hiệu ứng).
@@ -418,7 +534,7 @@ export function writeSlideAnimations(root: XEl, anims: SlideAnimation[], spidOf:
           const spid = spidOf(a.target)!;
           return effectPar(eff, spid, grpOf(a, spid));
         }).filter((x): x is XEl => !!x);
-        offset = at + Math.max(...effs.map(effectEnd));
+        offset = at + Math.max(...effs.map((x) => effectEnd(x, unitsOf?.(x) ?? 1)));
         return el("p:par", {}, [el("p:cTn", { id: 0, fill: "hold" }, [condList(at), el("p:childTnLst", {}, kids)])]);
       });
       if (interactive) return el("p:par", {}, [el("p:cTn", { id: 0, fill: "hold" }, [condList(0), el("p:childTnLst", {}, stepEls)])]);
@@ -543,7 +659,7 @@ export interface AnimStepEffect {
 }
 
 /** Chia các hiệu ứng (của một chuỗi) thành bước bấm. */
-function stepsOf(list: SlideAnimation[]): { steps: AnimStepEffect[][]; autoFirst: boolean } {
+function stepsOf(list: SlideAnimation[], unitsOf?: UnitsOf): { steps: AnimStepEffect[][]; autoFirst: boolean } {
   const steps: AnimStepEffect[][] = [];
   let autoFirst = false;
   let stepStart = 0; // mốc bắt đầu của "bước thời gian" hiện tại trong bước bấm
@@ -560,20 +676,21 @@ function stepsOf(list: SlideAnimation[]): { steps: AnimStepEffect[][]; autoFirst
     steps[steps.length - 1].push({ anim: a, start });
     // Lặp (repeatCount) kéo dài hiệu ứng: "sau hiệu ứng trước" chờ hết các lượt lặp (lặp đến hết bước → tính một lượt).
     const rep = typeof a.fx?.repeat === "number" ? Math.max(1, a.fx.repeat) : 1;
-    prevEnd = Math.max(prevEnd, start + Math.max(a.preset === "appear" || !a.preset ? 1 : 0, a.duration * rep));
+    prevEnd = Math.max(prevEnd, start + Math.max(a.preset === "appear" || !a.preset ? 1 : 0, effectSpan(a, unitsOf?.(a) ?? 1) * rep));
   });
   return { steps, autoFirst };
 }
 
 /** Chia chuỗi chính thành các bước bấm: bước 0 (nếu có) là các hiệu ứng tự chạy khi vào slide. */
-export function animationSteps(anims: SlideAnimation[]): { steps: AnimStepEffect[][]; autoFirst: boolean } {
-  return stepsOf(anims.filter((a) => !a.onShape));
+export function animationSteps(anims: SlideAnimation[], unitsOf?: UnitsOf): { steps: AnimStepEffect[][]; autoFirst: boolean } {
+  return stepsOf(anims.filter((a) => !a.onShape), unitsOf);
 }
 
 /** Các bước của chuỗi tương tác kích hoạt bởi hình `shapeId` (mỗi lần bấm vào hình chạy một bước). */
-export function interactiveSteps(anims: SlideAnimation[], shapeId: string): AnimStepEffect[][] {
+export function interactiveSteps(anims: SlideAnimation[], shapeId: string, unitsOf?: UnitsOf): AnimStepEffect[][] {
   const list = anims.filter((a) => a.onShape === shapeId);
-  return stepsOf(list.map((a, i) => (i === 0 ? { ...a, trigger: "click" } : a))).steps.map((st) => st.map((e) => ({ ...e, anim: list.find((x) => x.id === e.anim.id)! })));
+  const units: UnitsOf | undefined = unitsOf && ((x) => unitsOf(list.find((y) => y.id === x.id) ?? x));
+  return stepsOf(list.map((a, i) => (i === 0 ? { ...a, trigger: "click" } : a)), units).steps.map((st) => st.map((e) => ({ ...e, anim: list.find((x) => x.id === e.anim.id)! })));
 }
 
 /** Hình kích hoạt của các chuỗi tương tác (theo thứ tự xuất hiện). */

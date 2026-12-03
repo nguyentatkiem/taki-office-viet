@@ -9,6 +9,7 @@ import { pptIsEncrypted } from "./decrypt";
 import { pictureStore, readDrawing, readMasterStyles, readScheme, type DrawCtx, type MasterStyles, type PptShape, type TextSrc } from "./pptdraw";
 import { children, header, PptError, type Rec } from "./pptrec";
 import { INFLATE_BUDGET } from "./docfmt";
+import { GUIDE_STEP_BUDGET } from "./pptgeom";
 
 export { PptError };
 
@@ -21,6 +22,8 @@ export interface PptSlideText {
   background?: string;
   /** Chỉ số slide cái (trong PptResult.masters) khi slide hiện hình của slide cái. */
   master?: number;
+  /** Ngày / số trang / chân trang hiện trên slide (khung + định dạng theo chỗ dành sẵn của slide cái, chữ theo HeadersFooters). */
+  footers?: PptShape[];
 }
 
 export interface PptResult {
@@ -38,6 +41,33 @@ export interface PptResult {
   skippedImages?: number;
   /** Slide cái: hình trang trí (không gồm chỗ dành sẵn) và nền. */
   masters?: { shapes: PptShape[]; background?: string }[];
+}
+
+/** HeadersFootersAtom ([MS-PPT] 2.4.15.2): cờ. */
+const HF = { date: 0x1, today: 0x2, userDate: 0x4, slideNumber: 0x8, footer: 0x20 };
+type HeadFoot = { flags: number; format: number; footer?: string; userDate?: string };
+const MAX_HF_CHARS = 255;
+// Dấu nội bộ (chữ đọc từ tệp đã bỏ ký tự điều khiển nên không giả được) → lượt chữ dạng trường.
+const FIELD_SLIDENUM = "\u0000slidenum";
+const FIELD_DATETIME = "\u0000datetime";
+
+/** HeadersFootersContainer (0x0FD9): cờ + chuỗi ngày người dùng (inst 0) / chân trang (inst 2). */
+function readHeadFoot(dv: DataView, rec: Rec): HeadFoot {
+  const hf: HeadFoot = { flags: 0, format: 0 };
+  for (const c of children(dv, rec)) {
+    if (c.type === 0x0fda && c.len >= 4) {
+      hf.format = dv.getInt16(c.start, true);
+      hf.flags = dv.getUint16(c.start + 2, true);
+    }
+    else if (c.type === 0x0fba && (c.inst === 0 || c.inst === 2)) {
+      let t = "";
+      for (let i = 0; i + 1 < Math.min(c.len, MAX_HF_CHARS * 2); i += 2) t += String.fromCharCode(dv.getUint16(c.start + i, true));
+      t = t.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/[\r\n\u000b]+/g, " ");
+      if (c.inst === 0) hf.userDate = t;
+      else hf.footer = t;
+    }
+  }
+  return hf;
 }
 
 const RT = {
@@ -172,7 +202,15 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes), opts: { picture
   const masterRefs = new Map<number, number>();
   const rawFonts: string[] = [];
   let masterStyles: MasterStyles = new Map();
+  let docHF: HeadFoot | undefined;
   for (const r of children(dv, docRec)) {
+    if (r.type === 0x0fd9 && r.inst === 3) {
+      try {
+        docHF = readHeadFoot(dv, r);
+      } catch {
+        docHF = undefined;
+      }
+    }
     if (r.type === RT.DocumentAtom && r.len >= 8) {
       // Kích thước slide: master units (576/inch).
       base.widthIn = Math.round((dv.getInt32(r.start, true) / 576) * 100) / 100 || 10;
@@ -299,10 +337,13 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes), opts: { picture
   const pics = opts.pictures === false ? null : cfb.read("Pictures");
   const lookup = pictureStore(dv, docRec, pics, budget, MAX_IMAGE, { left: INFLATE_BUDGET });
   const drawMemo = new Map<number, ReturnType<typeof readDrawing> | null>();
+  const guideSteps = { left: GUIDE_STEP_BUDGET };
   const masterBg = new Map<number, string | undefined>();
   /** Slide cái → chỉ số trong `masters` (null = không đọc được); kiểu chữ riêng của slide cái ghép lên kiểu tài liệu. */
   const masterIdx = new Map<number, number | null>();
   const masters: { shapes: PptShape[]; background?: string }[] = [];
+  /** Chỗ dành sẵn ngày/số trang/chân trang của từng slide cái (theo vị trí container). */
+  const masterFooters = new Map<number, PptShape[]>();
   const stylesMemo = new Map<number, MasterStyles>();
   const stylesOf = (off: number | undefined): MasterStyles => {
     if (off === undefined) return masterStyles;
@@ -335,25 +376,26 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes), opts: { picture
       // SlideAtom: masterIdRef (byte 12), slideFlags (byte 20): 0x2 theo bảng màu master, 0x4 theo nền master.
       let masterOff: number | undefined;
       let flags = 0;
+      let hf = docHF;
       for (const c of children(dv, rec)) {
-        if (c.type === 0x03ef && c.len >= 22) {
+        if (c.type === 0x03ef && c.len >= 22 && masterOff === undefined) {
           const mref = masterRefs.get(dv.getUint32(c.start + 12, true));
           masterOff = mref !== undefined ? persist.get(mref) : undefined;
           flags = dv.getUint16(c.start + 20, true);
-          break;
-        }
+        } else if (c.type === 0x0fd9) hf = readHeadFoot(dv, c);
       }
       const scheme = (flags & 0x2 ? schemeOf(masterOff) : schemeOf(off)) ?? schemeOf(off) ?? schemeOf(masterOff) ?? [];
-      const ctx: DrawCtx = { dv, fonts: rawFonts, master: stylesOf(masterOff), scheme, pictures: lookup };
-      // Hình trang trí của slide cái (cờ fMasterObjects) — đọc một lần cho mỗi slide cái.
-      if (flags & 0x1 && masterOff !== undefined) {
+      const ctx: DrawCtx = { dv, fonts: rawFonts, master: stylesOf(masterOff), scheme, pictures: lookup, guideSteps };
+      // Hình trang trí của slide cái (cờ fMasterObjects) và chỗ dành sẵn chân trang — đọc một lần cho mỗi slide cái.
+      if (masterOff !== undefined) {
         if (!masterIdx.has(masterOff)) {
           let idx: number | null = null;
           try {
             if (masters.length < 64) {
               const mrec = header(dv, masterOff);
-              const md = readDrawing({ ...ctx, scheme: schemeOf(masterOff) ?? scheme }, mrec, [], MAX_CHARS - chars, { skipPlaceholders: true });
+              const md = readDrawing({ ...ctx, scheme: schemeOf(masterOff) ?? scheme }, mrec, [], MAX_CHARS - chars, { skipPlaceholders: true, footers: true });
               chars += md.chars;
+              if (md.footers?.length) masterFooters.set(masterOff, md.footers);
               skippedImages += md.skippedImages;
               let ms = md.shapes;
               const mImg = ms.reduce((n, sh) => n + (sh.image?.data.length ?? 0), 0);
@@ -375,7 +417,37 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes), opts: { picture
           masterIdx.set(masterOff, idx);
         }
         const mi = masterIdx.get(masterOff);
-        if (mi !== null && mi !== undefined && masters[mi].shapes.length) slides[i].master = mi;
+        if (flags & 0x1 && mi !== null && mi !== undefined && masters[mi].shapes.length) slides[i].master = mi;
+        const ph = masterFooters.get(masterOff);
+        if (ph && hf) {
+          const out: PptShape[] = [];
+          for (const f of ph) {
+            const text =
+              f.footer === "ftr"
+                ? hf.flags & HF.footer && hf.footer?.trim()
+                  ? hf.footer
+                  : undefined
+                : f.footer === "sldNum"
+                  ? hf.flags & HF.slideNumber
+                    ? FIELD_SLIDENUM
+                    : undefined
+                  : hf.flags & HF.date
+                    ? hf.flags & HF.userDate && hf.userDate?.trim()
+                      ? hf.userDate
+                      : hf.flags & HF.today || !(hf.flags & HF.userDate)
+                        ? FIELD_DATETIME
+                        : undefined
+                    : undefined;
+            if (!text) continue;
+            const p0 = f.paragraphs?.[0];
+            const r0 = p0?.runs.find((r) => r.text.trim()) ?? p0?.runs[0];
+            const align = p0?.align ?? (f.footer === "dt" ? "left" : f.footer === "ftr" ? "center" : "right");
+            const { text: _t, ...style } = r0 ?? { text: "", sizePt: 12 };
+            const field = text === FIELD_SLIDENUM ? "slidenum" : text === FIELD_DATETIME ? "datetime" : undefined;
+            out.push({ ...f, kind: "text", paragraphs: [{ level: 0, bullet: false, align, runs: [{ ...style, text: field ? (field === "slidenum" ? String(i + 1) : "") : text, ...(field ? { field } : {}), ...(field === "datetime" ? { dateFormat: Math.max(0, Math.min(12, hf.format)) } : {}) }] }] });
+          }
+          if (out.length) slides[i].footers = out;
+        }
       }
       let d = drawMemo.get(off);
       if (d === undefined) {
@@ -408,6 +480,12 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes), opts: { picture
       geomLeft -= geomCost(shapes);
       // Chỉ thay bố cục khi đọc được chữ trên hình (nếu không, dựng từ chữ như trước và giữ ảnh/hình).
       slides[i].shapes = shapes;
+      // Slide tự mang chỗ dành sẵn ngày/số trang/chân trang → không thêm bản của slide cái (tránh trùng).
+      const own = d.ownFooters;
+      if (own && slides[i].footers) {
+        slides[i].footers = slides[i].footers!.filter((f) => !own.has(f.footer === "dt" ? 7 : f.footer === "sldNum" ? 8 : 9));
+        if (!slides[i].footers!.length) delete slides[i].footers;
+      }
       let bg = d.background;
       if (flags & 0x4 && masterOff !== undefined) {
         if (!masterBg.has(masterOff)) {

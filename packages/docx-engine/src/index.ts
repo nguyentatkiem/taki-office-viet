@@ -23,7 +23,7 @@ export {
   type HFType,
 } from "./headerfooter";
 export { formatPageNumber, sectionEndBlocks, sectionPage, splitSections, type PageNumberFormat, type SectionChunk, type SectionPage, type SectionStart } from "./sections";
-export { snapshotBlocks, mergeIntoSource, annotateHtml, markDocumentXml, modelSource, mergeRPr, type DocxSource, type BlockSnapshot } from "./fidelity";
+export { addContentTypeDefault, snapshotBlocks, mergeIntoSource, annotateHtml, markDocumentXml, modelSource, mergeRPr, type DocxSource, type BlockSnapshot } from "./fidelity";
 export { exportDocx, tocXml, stripXmlInvalid, cssColorToHex, cssSizeToHalfPoints, PAGE_SIZES, DEFAULT_MARGINS, DEFAULT_FONT, DEFAULT_FONT_PT, type ExportOptions, type PageSetup, type PageMargins } from "./html-to-docx";
 export { htmlToMarkdown } from "./markdown";
 export { base64ToBytes, bytesToBase64, imageSize } from "./bytes";
@@ -47,5 +47,30 @@ export async function docxToHtmlDocument(bytes: Uint8Array, title = "Tài liệu
   const { html } = await importDocx(bytes);
   return `<!doctype html>\n<html lang="vi"><head><meta charset="utf-8"><title>${title.replace(/[<&>]/g, "")}</title></head><body>\n${html}\n</body></html>\n`;
 }
+export { complexFieldXml, fieldNameProblem, INSERT_FIELD_TYPES, insertFieldCode, newObjectOmml, type InsertFieldType } from "./edits";
 export { applyFootnoteEdits, applyOpaqueEdit, computeFieldResult, EDITABLE_FIELDS, fieldEditProblem, isNestedField, editFootnotesXml, fieldInstr, formatWordDate, inlineObjectInfo, latexToOmml, LatexError, ommlToLatex, rewriteField, type FieldContext, type FieldEdit, type InlineObjInfo, type OpaqueEdits } from "./edits";
-export { DEFAULT_VECTOR_BUDGET, dibToBmp, VectorSession, emfToSvg, vectorPlaceholderUri, vectorToSvgUri, wmfToSvg, type VectorBudget, type VectorResult } from "./emf";
+export {
+  applyVectorResults,
+  convertVectorJobs,
+  DEFAULT_VECTOR_BUDGET,
+  dibToBmp,
+  handleVectorRequest,
+  isSvgDataUri,
+  VectorSession,
+  emfToSvg,
+  vectorKey,
+  vectorPlaceholderUri,
+  vectorSizePx,
+  vectorToSvgUri,
+  wmfToSvg,
+  type VectorBudget,
+  type VectorJob,
+  type VectorKind,
+  type VectorReply,
+  type VectorRequest,
+  type VectorResult,
+  type VectorRunOptions,
+  type VectorWorkerLike,
+} from "./emf";
+export { VECTOR_PENDING_NOTE } from "./hfrender";
+export type { FootnoteEdits, NotePara, NoteRun } from "./edits";

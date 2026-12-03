@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, safeStorage, session as electronSession, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, safeStorage, session as electronSession, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { existsSync, promises as fsp, statSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -27,6 +27,11 @@ import { HistoryStore, KvStore, RecentStore, RecoveryStore, SessionStore, Settin
 import { SyncService } from "./sync";
 import { isLaunchableOutput, PathGrants } from "./grants";
 import { APP_ORIGIN, APP_SCHEME, appProtocolHandler } from "./app-protocol";
+import { makeClipboardPasteHandler } from "./clipboard-read";
+
+/** Loại sự kiện nhập được coi là thao tác chủ ý của người dùng (không tính di chuột/cuộn). */
+const USER_GESTURE_INPUTS = new Set<string>(["mouseDown", "mouseUp", "keyDown", "rawKeyDown", "char", "gestureTap", "touchStart", "touchEnd"]);
+let lastUserInputAt = 0;
 
 // Biến môi trường dành cho phát triển/kiểm thử: KHÔNG có tác dụng ở bản đóng gói (người dùng/kẻ khác không thể
 // dùng chúng để nạp trang lạ vào cửa sổ có cầu nối taki, đổi hồ sơ, hay chạy nhiều phiên bản song song).
@@ -171,6 +176,14 @@ function handle<A extends unknown[], T>(channel: string, fn: (...args: A) => Pro
   ipcMain.handle(channel, async (e, ...args) => {
     assertSender(e);
     return fn(...(args as A));
+  });
+}
+
+/** Như handle() (đã kiểm người gửi) nhưng chuyển cả sự kiện cho bộ xử lý cần kiểm thêm (cửa sổ đang có tiêu điểm…). */
+function handleWithEvent<T>(channel: string, fn: (e: IpcMainInvokeEvent, ...args: unknown[]) => Promise<T> | T) {
+  ipcMain.handle(channel, async (e, ...args) => {
+    assertSender(e);
+    return fn(e, ...args);
   });
 }
 
@@ -759,6 +772,11 @@ function registerIpc() {
   handle(IPC.catalogInstall, (url: unknown, id: unknown) => wrap(() => catalog.install(CatalogUrlSchema.parse(url), CatalogEntryIdSchema.parse(id))));
   handle(IPC.catalogUninstall, (id: unknown) => wrap(() => catalog.uninstall(InstalledTemplateIdSchema.parse(id))));
 
+  // Dán từ ruy-băng PowerPoint: Main đọc bảng tạm (renderer không có quyền clipboard-read) — chỉ cửa sổ đang có tiêu điểm.
+  // Chỉ đọc ngay sau thao tác thật (phím/chuột) — lastInputAt cập nhật từ sự kiện nhập của webContents (xem createWindow).
+  const readForPaste = makeClipboardPasteHandler({ appWindow: () => win, focusedWindow: () => BrowserWindow.getFocusedWindow(), clipboard, lastInputAt: () => lastUserInputAt });
+  handleWithEvent(IPC.clipboardReadForPaste, (e, ...args) => wrap(async () => readForPaste(e, ...args)));
+
   handle(IPC.showInFolder, async (p: unknown) => {
     if (typeof p === "string" && path.isAbsolute(p) && (lastOutputs.has(p) || files.findByPath(p) || (await recent.has(p))) && (await grants.isGranted(p))) shell.showItemInFolder(p);
   });
@@ -932,6 +950,13 @@ async function createWindow() {
   win.once("ready-to-show", () => win?.show());
   // Không cho điều hướng / mở cửa sổ mới từ nội dung tài liệu.
   win.webContents.on("will-navigate", (e) => e.preventDefault());
+  // Thao tác người dùng thật gần nhất (cho kênh đọc bảng tạm): phím qua before-input-event, nhấn chuột/chạm qua input-event.
+  win.webContents.on("before-input-event", (_e, input) => {
+    if (input.type === "keyDown") lastUserInputAt = Date.now();
+  });
+  win.webContents.on("input-event", (_e, ie) => {
+    if (USER_GESTURE_INPUTS.has(ie.type)) lastUserInputAt = Date.now();
+  });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.session.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
   // Kiểm quyền đồng bộ (navigator.permissions, clipboard-read…) cũng mặc định từ chối; chỉ cho phép ghi clipboard và cảm biến font cơ bản.

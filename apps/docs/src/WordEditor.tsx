@@ -13,6 +13,7 @@ import TableCell from "@tiptap/extension-table-cell";
 import TableHeader from "@tiptap/extension-table-header";
 import { AiBatchPanel, AiPanel, Banner, orgOff, Button, Field, FindBar, Modal, escapeHtml, isComposing, type AiStatus, type EditorHandle, type EditorHost, type EditorProps, type ExportPayload } from "@taki/ui";
 import {
+  computeFieldResult,
   DEFAULT_MARGINS,
   emptyHeaderFooter,
   exportDocx,
@@ -20,6 +21,7 @@ import {
   importDocx,
   inlineObjectInfo,
   initialsOf,
+  insertFieldCode,
   PAGE_SIZES,
   partForPage,
   partHtml,
@@ -32,7 +34,9 @@ import {
   type HFKind,
   type HFPart,
   type InlineObjInfo,
+  type InsertFieldType,
   type OpaqueEdits,
+  type NotePara,
   type PageSetup,
   type PrintInfo,
 } from "@taki/docx-engine";
@@ -66,8 +70,11 @@ import {
 import { ReviewPanel } from "./ReviewPanel";
 import { suggest } from "./spell";
 import { applyTextDiff, rangeTouched } from "./aiApply";
-import { DocImage, DocLink, docNoteEdits, FindHighlight, FontSize, Indent, LockedBlock, NoteEditsAttr, NoteRef, PageBreak, ParagraphStyle, SourceId, clearObjectDisplay, findInDoc, findKey, setObjectDisplay, type Match } from "./extensions";
+import { DocLink, docNoteEdits, FindHighlight, FontSize, Indent, LockedBlock, equationsForPrint, newObjectKey, NoteEditsAttr, NoteRef, PageBreak, ParagraphStyle, SourceId, clearObjectDisplay, findInDoc, findKey, setObjectDisplay, type Match } from "./extensions";
 import { Pagination } from "./pagination";
+import { FieldNameDialog } from "./InsertObject";
+import { dropUnusedVectors, requestVectors, retainVectors, resolveVectorHtml, resolveVectorModel, resolveVectorPrint, useVectorVersion, whenVectorsIdle, WordImage } from "./vectors";
+import { initialNoteHtml, noteParasPrintHtml, noteParasText } from "./NoteEditor";
 import { FootnoteAreas, NoteEditDialog, ObjectEditDialog, katexHtml, katexMathMl, revealNote, revealRef, usePageLayout, type ObjEdit } from "./NotesLayer";
 import { BigBtn, Dropdown, DxIcon, Group, HRuler, MenuItem, Swatches, TBtn, VRuler } from "./parts";
 import { DEFAULT_FONT, DEFAULT_SIZE_PT, FONTS, HIGHLIGHTS, MARGIN_PRESETS, SAVE_HINT, SIZES, STYLES, TEXT_COLORS, WARNING_TEXT, type StyleId } from "./strings";
@@ -96,11 +103,16 @@ function anchorVars(d: ReturnType<typeof pageDims>, slotTop: number): CSSPropert
 
 /** CSS kiểu chữ tài liệu — dùng chung cho trang soạn, xuất HTML và PDF. */
 /** Bản PrintInfo dùng chú thích đã sửa (PDF/In khớp nội dung sẽ lưu). */
-function printWithEdits(print: PrintInfo | undefined, edits: Record<string, string[]>): PrintInfo | undefined {
+function printWithEdits(print: PrintInfo | undefined, edits: Record<string, NotePara[]>): PrintInfo | undefined {
   if (!print || !Object.keys(edits).length) return print;
   const html = { ...(print.footnotesHtml ?? {}) };
-  for (const id of Object.keys(edits)) delete html[id];
-  return { ...print, footnotes: { ...print.footnotes, ...edits }, ...(print.footnotesHtml ? { footnotesHtml: html } : {}) };
+  const text: Record<string, string[]> = {};
+  // Chú thích đã sửa: HTML có định dạng từng chữ (PDF/In giữ đậm/nghiêng…), chữ thuần làm dự phòng.
+  for (const [id, paras] of Object.entries(edits)) {
+    html[id] = noteParasPrintHtml(paras);
+    text[id] = noteParasText(paras);
+  }
+  return { ...print, footnotes: { ...print.footnotes, ...text }, footnotesHtml: html };
 }
 
 const DOC_TYPO = `
@@ -155,6 +167,7 @@ export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref
   useEffect(() => {
     const doc = docRef.current;
     let alive = true;
+    let releaseVectors: (() => void) | null = null;
     (async () => {
       try {
         const fromDoc = doc.warnings.filter((w) => WARNING_KEYS.includes(w));
@@ -163,7 +176,13 @@ export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref
           return;
         }
         // Giữ gói gốc: lưu đè chỉ thay phần đã sửa, giữ phông/cỡ/màu/khoảng cách, header/footer, section…
-        const r = await importDocx(doc.bytes, { fidelity: true });
+        // EMF/WMF chuyển trong Web Worker (không chặn mở tệp/gõ phím): ảnh hiện ô "đang vẽ" rồi tự thay bằng SVG.
+        const r = await importDocx(doc.bytes, { fidelity: true, deferVectors: true });
+        if (alive && r.vectorJobs?.length) {
+          // Giữ kết quả ảnh đầu/chân trang/chú thích của tài liệu này tới khi đóng (không bị loại khỏi bộ nhớ đệm).
+          releaseVectors = retainVectors(r.vectorJobs.map((j) => j.key));
+          requestVectors(r.vectorJobs);
+        }
         const setup: FullSetup = {
           pageSize: r.page?.pageSize ?? "A4",
           landscape: r.page?.landscape ?? false,
@@ -178,6 +197,9 @@ export const WordEditor = forwardRef(function WordEditor(props: EditorProps, ref
     })();
     return () => {
       alive = false;
+      releaseVectors?.();
+      // Đóng/thay tài liệu: bỏ kết quả EMF/WMF không còn ai dùng (sau khi khung nhìn ảnh của trình soạn đã hủy).
+      setTimeout(dropUnusedVectors, 1500);
     };
   }, [doc.docId, doc.bytes]);
 
@@ -204,13 +226,15 @@ type InnerProps = EditorProps & { initialHtml: string; initialWarnings: string[]
 
 /** Đầu/chân trang hiển thị trong khung trang (chỉ đọc, bấm đúp để sửa). */
 function HfBand({ part, kind, page, total, onOpen }: { part: HFPart | undefined; kind: HFKind; page: number; total: number; onOpen: () => void }) {
+  const raw = part ? partHtml(part, { fields: "values", page, total }) : "";
+  useVectorVersion(raw.includes("data-tk-vkey")); // vẽ lại khi ảnh EMF/WMF của đầu/chân trang chuyển xong
   const label = kind === "header" ? "Đầu trang" : "Chân trang";
   return (
     <div
       className={`dx-hf-band is-${kind} ${part ? "" : "is-empty"}`}
       title={`${label} — bấm đúp để sửa`}
       onDoubleClick={onOpen}
-      dangerouslySetInnerHTML={{ __html: part ? partHtml(part, { fields: "values", page, total }) : `<span class="dx-hf-ph">${label}</span>` }}
+      dangerouslySetInnerHTML={{ __html: part ? resolveVectorHtml(raw) : `<span class="dx-hf-ph">${label}</span>` }}
     />
   );
 }
@@ -226,7 +250,11 @@ function storedAuthor(): string | null {
   }
 }
 
-const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml, initialWarnings, initialSetup, initialComments, source, initialHf, print }: InnerProps, ref: ForwardedRef<EditorHandle>) {
+const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml, initialWarnings, initialSetup, initialComments, source, initialHf, print: printRaw }: InnerProps, ref: ForwardedRef<EditorHandle>) {
+  // Chú thích có ảnh EMF/WMF: thay ô "đang vẽ" bằng SVG khi worker xong (chỉ hiển thị — không phải chỉnh sửa).
+  const hasPrintVectors = useMemo(() => Object.values(printRaw?.footnotesHtml ?? {}).some((h) => h.includes("data-tk-vkey")), [printRaw]);
+  const vectorVersion = useVectorVersion(hasPrintVectors);
+  const print = useMemo(() => resolveVectorPrint(printRaw), [printRaw, vectorVersion]);
   const readOnly = doc.readOnly;
   const [setup, setSetup] = useState<FullSetup>(initialSetup);
   const setupRef = useRef(setup);
@@ -268,13 +296,16 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
   const [pages, setPages] = useState({ count: 1, current: 1 });
   /** Chú thích cuối trang đã sửa (mã → đoạn chữ) và ô trường/công thức đã sửa (khóa → bản sửa). */
   // Nguồn thật: thuộc tính tkNotes của nút doc (nằm trong lịch sử hoàn tác); state này chỉ để vẽ lại.
-  const [noteEdits, setNoteEditsView] = useState<Record<string, string[]>>({});
+  const [noteEdits, setNoteEditsView] = useState<Record<string, NotePara[]>>({});
   const noteEditsRef = useRef(noteEdits);
   noteEditsRef.current = noteEdits;
   const objEditsRef = useRef<Record<string, ObjEdit[]>>({});
   const [noteEditing, setNoteEditing] = useState<{ id: string; label: string } | null>(null);
   const [objEditing, setObjEditing] = useState<{ key: string; pos: number; label: string; info: InlineObjInfo } | null>(null);
   const objInfoRef = useRef<Record<string, InlineObjInfo> | null>(null);
+  /** Chèn → Trường (MERGEFIELD/SEQ hỏi tên) / Chèn → Công thức (hộp LaTeX trống). */
+  const [fieldAsk, setFieldAsk] = useState<null | "MERGEFIELD" | "SEQ">(null);
+  const [eqInsert, setEqInsert] = useState(false);
   const measureRef = useRef<HTMLDivElement>(null);
   const [counts, setCounts] = useState({ words: 0, chars: 0 });
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -303,7 +334,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       Pagination,
       LockedBlock,
       DocLink,
-      DocImage,
+      WordImage,
       Table.configure({ resizable: !readOnly, HTMLAttributes: { class: "dx-table" } }),
       TableRow,
       TableHeader,
@@ -577,9 +608,53 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
     const n = updateAllTocs(editor);
     host.notify(n ? `Đã cập nhật ${n} mục lục.` : "Tài liệu chưa có mục lục. Dùng Tham chiếu → Mục lục để chèn.", "info");
   };
+  /**
+   * Đưa tiêu điểm về vùng soạn NGAY khi chèn từ menu/ruy-băng/hộp thoại: `chain().focus()` của TipTap hoãn tới khung
+   * hình kế (requestAnimationFrame) khi vùng soạn không có tiêu điểm → phím gõ ngay sau khi chèn rơi vào nút ruy-băng
+   * hoặc body và bị mất.
+   */
+  const focusNow = () => {
+    if (editor && !editor.isDestroyed && !editor.view.hasFocus()) editor.view.focus();
+  };
   const insertMergeField = (name: string) => {
     if (!editor || readOnly) return;
+    focusNow();
     editor.chain().focus().insertContent({ type: "mergeField", attrs: { name } }).run();
+  };
+
+  /** Chèn trường mới (Chèn → Trường): ô trường mang mã; khi lưu thành trường phức có kết quả đã tính, w:dirty. */
+  const insertField = (type: InsertFieldType, name = "") => {
+    if (!editor || readOnly) return;
+    const code = insertFieldCode(type, name);
+    let seq: Record<string, number> | undefined;
+    if (type === "SEQ") {
+      // Số thứ tự = số trường SEQ cùng dãy đứng trước con trỏ (trường mới và trường của tệp gốc) + 1.
+      const at = editor.state.selection.from;
+      const id = name.trim().toLowerCase();
+      let n = 0;
+      editor.state.doc.descendants((nd, pos) => {
+        if (pos >= at) return false;
+        if (nd.type.name !== "noteRef") return true;
+        const k = String(nd.attrs.key);
+        const c = k.startsWith("new:f:") ? String(nd.attrs.src ?? "") : k.startsWith("op:") ? (objInfoRef.current?.[k]?.code ?? "") : "";
+        // Tên dãy đã kiểm (chỉ chữ, số, gạch dưới) — so khớp theo từ đầu tiên sau SEQ.
+        if (/^\s*SEQ\s/i.test(c) && c.trim().split(/\s+/)[1]?.toLowerCase() === id) n++;
+        return true;
+      });
+      seq = { [name.trim()]: n };
+    }
+    const label = computeFieldResult(code, { page: pages.current, pages: pages.count, seq }) ?? code;
+    const key = newObjectKey("f");
+    focusNow();
+    editor.chain().focus().insertContent({ type: "noteRef", attrs: { key, label, src: code } }).run();
+  };
+
+  /** Chèn công thức mới (Chèn → Công thức): đứng riêng trong đoạn → công thức dạng khối khi lưu. */
+  const insertEquation = (latex: string) => {
+    if (!editor || readOnly || !latex.trim()) return;
+    const key = newObjectKey("eq");
+    focusNow();
+    editor.chain().focus().insertContent({ type: "noteRef", attrs: { key, label: latex.trim(), src: latex.trim() } }).run();
   };
 
   /* ------------ Chính tả: menu gợi ý ------------ */
@@ -919,7 +994,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
 
   const standaloneHtml = useCallback(
     (title: string) =>
-      `<!doctype html>\n<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><style>body{max-width:${pageDims(setupRef.current).w}px;margin:24px auto;padding:0 24px}${DOC_TYPO}</style></head><body class="dx-doc">\n${exportHtml()}\n</body></html>\n`,
+      `<!doctype html>\n<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title><style>body{max-width:${pageDims(setupRef.current).w}px;margin:24px auto;padding:0 24px}${DOC_TYPO}</style></head><body class="dx-doc">\n${resolveVectorHtml(exportHtml())}\n</body></html>\n`,
     [exportHtml],
   );
 
@@ -938,15 +1013,11 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
         if (n.type.name !== "noteRef") return true;
         const k = String(n.attrs.key);
         const i = info[k];
-        const l = (n.attrs.latex as string | null) ?? (i?.kind === "equation" && !i.lossy ? i.code : null);
+        const l = (n.attrs.latex as string | null) ?? (k.startsWith("new:eq:") ? (n.attrs.src as string | null) : null) ?? (i?.kind === "equation" && !i.lossy ? i.code : null);
         if (l) map.set(k, l);
         return true;
       });
-      if (!map.size) return html;
-      return html.replace(/<span\b[^>]*\bdata-tk-opaque="([^"]+)"[^>]*>[^<]*<\/span>/g, (m, k: string) => {
-        const l = map.get(k);
-        return l ? `<span class="dx-eq-print">${katexMathMl(l)}</span>` : m;
-      });
+      return equationsForPrint(html, map, katexMathMl);
     },
     [editor],
   );
@@ -981,6 +1052,12 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
         return pos < 0;
       });
     const node = pos >= 0 ? editor.state.doc.nodeAt(pos) : null;
+    // Trường/công thức chèn trong TAKI: mã nằm ngay trên nút.
+    if (node && key.startsWith("new:")) {
+      const isEq = key.startsWith("new:eq:");
+      setObjEditing({ key, pos, label: String(node.attrs.label), info: { kind: isEq ? "equation" : "field", code: String(node.attrs.src ?? "") } });
+      return;
+    }
     const base = objInfoRef.current?.[key];
     if (!node || !base) {
       host.notify("Ô này không sửa được trong TAKI (không tìm thấy mã gốc của trường/công thức).", "warning");
@@ -1002,6 +1079,17 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
     if (!node || node.attrs.key !== cur.key) return;
     // Mã không đổi → không ghi bản sửa, không đánh dấu tài liệu đã đổi.
     if (e.code.trim() === cur.info.code.trim()) return;
+    if (cur.key.startsWith("new:")) {
+      // Qua giao dịch → hoàn tác được; onUpdate gọi host.changed().
+      editor
+        .chain()
+        .command(({ tr }) => {
+          tr.setNodeMarkup(cur.pos, undefined, { ...node.attrs, src: e.code.trim(), label: e.kind === "equation" ? e.code.trim() : (e.result ?? String(node.attrs.label)) });
+          return true;
+        })
+        .run();
+      return;
+    }
     const list = (objEditsRef.current[cur.key] ??= []);
     list.push(e);
     const label = e.kind === "equation" ? e.code : (e.result ?? String(node.attrs.label));
@@ -1035,6 +1123,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       },
       async exportAs(format): Promise<ExportPayload> {
         const title = doc.displayName.replace(/\.[^.]+$/, "");
+        // Ảnh EMF/WMF đang chuyển trong worker: chờ (tối đa hạn chót của lô) để bản xuất có SVG.
+        if (format === "pdf" || format === "html") await whenVectorsIdle();
         if (format === "pdf") {
           warnMissingFonts();
           const s = setupRef.current;
@@ -1042,13 +1132,13 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
           // DOC-05: mỗi section dựng riêng (khổ/hướng trang, đầu/chân trang, đánh số của nó). Tài liệu một section,
           // không đầu/chân trang → một section duy nhất, kết quả như trước.
           const sections = buildPdfSections({
-            html: mathForPrint(contentHtml()),
-            model: m,
+            html: resolveVectorHtml(mathForPrint(contentHtml())),
+            model: resolveVectorModel(m),
             prefix: source?.prefix,
             setup: s,
             setupChanged: JSON.stringify(s) !== JSON.stringify(initialSetup),
             initialSetup,
-            print: printWithEdits(print, noteEditsRef.current),
+            print: resolveVectorPrint(printWithEdits(printRaw, noteEditsRef.current)),
             title,
             css: DOC_TYPO,
             final: editor ? !!trackKey.getState(editor.state)?.final : false,
@@ -1071,7 +1161,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       zoom: (dir) => zoomBy(dir),
       focus: () => editor?.commands.focus(),
     }),
-    [editor, contentHtml, exportHtml, doc.displayName, pageCss, standaloneHtml, saveWarnings, warnMissingFonts, zoomBy, readOnly, source, initialSetup, host],
+    [editor, contentHtml, exportHtml, doc.displayName, pageCss, standaloneHtml, saveWarnings, warnMissingFonts, zoomBy, readOnly, source, initialSetup, host, printRaw],
   );
 
   const changeSetup = (next: FullSetup) => {
@@ -1480,6 +1570,44 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
             <Group label="Liên kết">
               <BigBtn icon="link" label="Liên kết" disabled={disabled} onClick={() => setModal("link")} />
               {editor.isActive("link") && <TBtn icon="trash" label="Bỏ liên kết" disabled={disabled} onClick={() => editor.chain().focus().extendMarkRange("link").unsetDocLink().run()} />}
+            </Group>
+            <Group label="Trường & công thức">
+              <Dropdown
+                label="Trường"
+                disabled={disabled}
+                width={260}
+                button={
+                  <>
+                    <DxIcon name="field" />
+                    <span className="dx-dd-label">Trường</span>
+                  </>
+                }
+              >
+                {(close) =>
+                  (
+                    [
+                      ["DATE", "Ngày hiện tại (DATE)"],
+                      ["TIME", "Giờ hiện tại (TIME)"],
+                      ["PAGE", "Số trang (PAGE)"],
+                      ["NUMPAGES", "Tổng số trang (NUMPAGES)"],
+                      ["MERGEFIELD", "Trường trộn thư (MERGEFIELD)…"],
+                      ["SEQ", "Đánh số tự động (SEQ)…"],
+                    ] as [InsertFieldType, string][]
+                  ).map(([t, text]) => (
+                    <MenuItem
+                      key={t}
+                      onSelect={() => {
+                        close();
+                        if (t === "MERGEFIELD" || t === "SEQ") setFieldAsk(t);
+                        else insertField(t);
+                      }}
+                    >
+                      {text}
+                    </MenuItem>
+                  ))
+                }
+              </Dropdown>
+              <BigBtn icon="equation" label="Công thức" disabled={disabled} title="Chèn công thức (LaTeX → công thức Word); đứng riêng một đoạn thì thành công thức dạng khối" onClick={() => setEqInsert(true)} />
             </Group>
           </>
         )}
@@ -2015,7 +2143,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
         <NoteEditDialog
           id={noteEditing.id}
           label={noteEditing.label}
-          initial={(noteEdits[noteEditing.id] ?? print?.footnotes[noteEditing.id] ?? []).join("\n")}
+          initialHtml={initialNoteHtml(noteEditing.id, print, noteEdits)}
           onClose={() => setNoteEditing(null)}
           onSave={(paras) => {
             const id = noteEditing.id;
@@ -2024,6 +2152,29 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
             if (!editor || JSON.stringify(old) === JSON.stringify(paras)) return;
             // Qua giao dịch → vào lịch sử hoàn tác; onUpdate gọi host.changed().
             editor.view.dispatch(editor.state.tr.setDocAttribute("tkNotes", { ...docNoteEdits(editor.state.doc), [id]: paras }));
+          }}
+        />
+      )}
+      {fieldAsk && (
+        <FieldNameDialog
+          type={fieldAsk}
+          onClose={() => setFieldAsk(null)}
+          onSave={(name) => {
+            const t = fieldAsk;
+            setFieldAsk(null);
+            insertField(t, name);
+          }}
+        />
+      )}
+      {eqInsert && (
+        <ObjectEditDialog
+          info={{ kind: "equation", code: "" }}
+          label=""
+          ctx={{ page: pages.current, pages: pages.count }}
+          onClose={() => setEqInsert(false)}
+          onSave={(e) => {
+            setEqInsert(false);
+            insertEquation(e.code);
           }}
         />
       )}

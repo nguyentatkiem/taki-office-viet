@@ -10,16 +10,84 @@ import { findInlineObjects, opaqueKey } from "./inlineobj";
 import { attr, children, kids, unescapeXml } from "./xmlscan";
 
 const escXml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const CTRL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g;
+const CTRL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
 const tRun = (rPr: string, text: string) => `<w:r>${rPr}<w:t xml:space="preserve">${escXml(text.replace(CTRL, ""))}</w:t></w:r>`;
 
 /* ------------------------------- chú thích cuối trang ------------------------------- */
 
+/** Một đoạn chữ có định dạng của chú thích đã sửa (đậm/nghiêng/gạch chân/chỉ số trên-dưới/liên kết). */
+export interface NoteRun {
+  t: string;
+  b?: boolean;
+  i?: boolean;
+  u?: boolean;
+  sup?: boolean;
+  sub?: boolean;
+  href?: string;
+}
+/** Một đoạn của chú thích đã sửa: chữ thuần (phông/cỡ của run chữ đầu, không đậm/nghiêng/gạch/chỉ số) hoặc các run có định dạng riêng. */
+export type NotePara = string | NoteRun[];
+/** Mã chú thích → các đoạn đã sửa. */
+export type FootnoteEdits = Record<string, NotePara[]>;
+
+/** Thứ tự phần tử con của w:rPr theo lược đồ (Word đọc khắt khe). */
+const RPR_ORDER = ["w:rStyle", "w:rFonts", "w:b", "w:bCs", "w:i", "w:iCs", "w:caps", "w:smallCaps", "w:strike", "w:dstrike", "w:outline", "w:shadow", "w:emboss", "w:imprint", "w:noProof", "w:snapToGrid", "w:vanish", "w:webHidden", "w:color", "w:spacing", "w:w", "w:kern", "w:position", "w:sz", "w:szCs", "w:highlight", "w:u", "w:effect", "w:bdr", "w:shd", "w:fitText", "w:vertAlign", "w:rtl", "w:cs", "w:em", "w:lang", "w:eastAsianLayout", "w:specVanish", "w:oMath"];
+const RICH_PROPS = new Set(["w:b", "w:bCs", "w:i", "w:iCs", "w:u", "w:vertAlign"]);
+
+/** w:rPr của run có định dạng: nền là rPr của run chữ đầu (bỏ đậm/nghiêng/gạch/chỉ số) + định dạng của run. */
+function richRPr(base: string, r: NoteRun): string {
+  const inner = base ? kids(base).filter((k) => !RICH_PROPS.has(k.name) && !(r.href && (k.name === "w:color" || k.name === "w:u"))) : [];
+  const add: { name: string; xml: string }[] = [];
+  if (r.b) add.push({ name: "w:b", xml: "<w:b/>" }, { name: "w:bCs", xml: "<w:bCs/>" });
+  if (r.i) add.push({ name: "w:i", xml: "<w:i/>" }, { name: "w:iCs", xml: "<w:iCs/>" });
+  if (r.u || r.href) add.push({ name: "w:u", xml: '<w:u w:val="single"/>' });
+  if (r.href) add.push({ name: "w:color", xml: '<w:color w:val="0563C1"/>' });
+  if (r.sup || r.sub) add.push({ name: "w:vertAlign", xml: `<w:vertAlign w:val="${r.sup ? "superscript" : "subscript"}"/>` });
+  const all = [...inner.map((k) => ({ name: k.name, xml: k.xml })), ...add];
+  const rank = (n: string) => {
+    const i = RPR_ORDER.indexOf(n);
+    return i < 0 ? RPR_ORDER.length : i;
+  };
+  all.sort((a, b) => rank(a.name) - rank(b.name));
+  return all.length ? `<w:rPr>${all.map((k) => k.xml).join("")}</w:rPr>` : "";
+}
+
+/** Liên kết an toàn để ghi vào trường HYPERLINK (http/https/mailto). */
+function safeHref(h: string): string | null {
+  // Ký tự điều khiển (C0/C1) không hợp lệ trong XML 1.0 / URL → bỏ; khoảng trắng mã hóa; dấu nháy kép, gạch ngược bỏ
+  // (w:instr là chuỗi trong ngoặc kép).
+  const v = h.replace(/[\u0000-\u001F\u007F-\u009F\uFFFE\uFFFF]/g, "").trim();
+  if (!/^(https?:\/\/[^\s/?#]+|mailto:[^\s])/i.test(v)) return null;
+  const out = v.replace(/["\\]/g, "").replace(/\s/g, "%20");
+  return out.length <= 2048 ? out : null;
+}
+
+/** Các run của một đoạn có định dạng (liên kết → trường HYPERLINK đơn, không cần quan hệ mới). */
+function richRuns(base: string, runs: NoteRun[], lead: boolean): string {
+  const list = runs.filter((r) => r.t);
+  if (lead && list.length) list[0] = { ...list[0], t: ` ${list[0].t.replace(/^\s+/, "")}` };
+  let out = "";
+  for (let i = 0; i < list.length; ) {
+    const href = list[i].href ? safeHref(list[i].href!) : null;
+    if (!href) {
+      out += tRun(richRPr(base, { ...list[i], href: undefined }), list[i].t);
+      i++;
+      continue;
+    }
+    let inner = "";
+    while (i < list.length && list[i].href && safeHref(list[i].href!) === href) inner += tRun(richRPr(base, list[i]), list[i++].t);
+    out += `<w:fldSimple w:instr="${escXml(` HYPERLINK "${href}" `)}">${inner}</w:fldSimple>`;
+  }
+  return out;
+}
+
 /**
- * Thay nội dung các chú thích (mã → các đoạn chữ thuần). Đoạn đầu giữ w:pPr và run dấu tham chiếu (w:footnoteRef);
- * mọi đoạn dùng w:rPr của run chữ đầu tiên. Chú thích không có trong `edits` giữ nguyên từng byte.
+ * Thay nội dung các chú thích (mã → các đoạn). Đoạn đầu giữ w:pPr và run dấu tham chiếu (w:footnoteRef); mọi đoạn giữ
+ * w:pPr của đoạn đầu (kiểu đoạn chú thích). Đoạn chữ thuần dùng w:rPr của run chữ đầu tiên; đoạn có định dạng ghi từng
+ * run với w:rPr = rPr nền + đậm/nghiêng/gạch chân/chỉ số trên-dưới; liên kết thành trường HYPERLINK.
+ * Chú thích không có trong `edits` giữ nguyên từng byte.
  */
-export function editFootnotesXml(xml: string, edits: Record<string, string[]>, tag: "footnote" | "endnote" = "footnote"): string {
+export function editFootnotesXml(xml: string, edits: FootnoteEdits, tag: "footnote" | "endnote" = "footnote"): string {
   // Chú thích tự đóng (`<w:footnote …/>`) phải khớp riêng — nếu không, biểu thức nuốt luôn chú thích kế tiếp.
   return xml.replace(new RegExp(`<w:${tag}\\b((?:[^>"/]|"[^"]*"|/(?!>))*)(?:/>|>([\\s\\S]*?)</w:${tag}>)`, "g"), (whole, head: string, inner: string | undefined) => {
     inner ??= "";
@@ -34,14 +102,20 @@ export function editFootnotesXml(xml: string, edits: Record<string, string[]>, t
     const refRun = runs.find((r) => r.includes(`<${refTag}`)) ?? `<w:r><w:rPr><w:rStyle w:val="${tag === "footnote" ? "FootnoteReference" : "EndnoteReference"}"/></w:rPr><${refTag}/></w:r>`;
     const textRun = runs.find((r) => !r.includes(`<${refTag}`) && /<w:t\b/.test(r));
     const rPr = textRun ? (kids(textRun).find((k) => k.name === "w:rPr")?.xml ?? "") : "";
-    const lines = edits[id].length ? edits[id] : [""];
-    const out = lines.map((line, i) => `<w:p>${pPr}${i === 0 ? refRun + tRun(rPr, ` ${line.replace(/^\s+/, "")}`) : tRun(rPr, line)}</w:p>`);
+    const lines: NotePara[] = edits[id].length ? edits[id] : [""];
+    const out = lines.map((line, i) => {
+      // Đoạn chữ thuần = không định dạng riêng: bỏ đậm/nghiêng/gạch/chỉ số của run nền (như màn hình và PDF hiển thị;
+      // bỏ đậm cả đoạn trong trình sửa phải giữ được khi lưu). Giữ phông, cỡ, màu.
+      const plain = typeof line === "string" ? richRPr(rPr, { t: line }) : "";
+      const body = typeof line === "string" ? tRun(plain, i === 0 ? ` ${line.replace(/^\s+/, "")}` : line) : richRuns(rPr, line, i === 0);
+      return `<w:p>${pPr}${i === 0 ? refRun : ""}${body}</w:p>`;
+    });
     return `<w:${tag}${head}>${out.join("")}</w:${tag}>`;
   });
 }
 
 /** Áp chỉnh sửa chú thích vào gói DOCX (giữ nguyên mọi phần khác). */
-export async function applyFootnoteEdits(bytes: Uint8Array, edits: Record<string, string[]>): Promise<Uint8Array> {
+export async function applyFootnoteEdits(bytes: Uint8Array, edits: FootnoteEdits): Promise<Uint8Array> {
   if (!Object.keys(edits).length) return bytes;
   const zip = await JSZip.loadAsync(bytes);
   const f = zip.file("word/footnotes.xml");
@@ -610,4 +684,60 @@ export function applyOpaqueEdit(xml: string, e: OpaqueEdits[string]): string {
   }
   if (e.field && !xml.startsWith("<m:")) return rewriteField(xml, e.field);
   return xml;
+}
+
+/* ------------------------------ chèn trường / công thức mới ------------------------------ */
+
+/** Trường chèn được từ ruy-băng (Chèn → Trường). */
+export type InsertFieldType = "DATE" | "TIME" | "PAGE" | "NUMPAGES" | "MERGEFIELD" | "SEQ";
+export const INSERT_FIELD_TYPES: InsertFieldType[] = ["DATE", "TIME", "PAGE", "NUMPAGES", "MERGEFIELD", "SEQ"];
+
+/** Tên trường trộn / tên dãy SEQ hợp lệ: chữ (kể cả tiếng Việt), số, gạch dưới; bắt đầu bằng chữ; ≤ 40 ký tự. */
+export function fieldNameProblem(name: string): string | null {
+  const n = name.trim();
+  if (!n) return "Hãy nhập tên.";
+  if (n.length > 40) return "Tên dài quá 40 ký tự.";
+  if (!/^\p{L}[\p{L}\p{N}_]*$/u.test(n)) return "Tên chỉ gồm chữ, số và dấu gạch dưới, bắt đầu bằng chữ (không dấu cách).";
+  return null;
+}
+
+/** Mã trường cho một loại trường chèn mới (MERGEFIELD/SEQ cần tên). */
+export function insertFieldCode(type: InsertFieldType, name = ""): string {
+  switch (type) {
+    case "DATE":
+      return 'DATE \\@ "dd/MM/yyyy"';
+    case "TIME":
+      return 'TIME \\@ "HH:mm"';
+    case "PAGE":
+      return "PAGE";
+    case "NUMPAGES":
+      return "NUMPAGES";
+    case "MERGEFIELD":
+      return `MERGEFIELD ${name.trim()}`;
+    case "SEQ":
+      return `SEQ ${name.trim()} \\* ARABIC`;
+  }
+}
+
+/**
+ * Trường phức hoàn chỉnh (các run cùng cấp): begin (w:dirty="true" — Word tính lại khi mở) · instrText · separate ·
+ * kết quả đã tính · end. Mỗi run mở bằng đúng `<w:r>` (bộ ghi chèn định dạng run vào sau).
+ */
+export function complexFieldXml(code: string, result: string): string {
+  const c = code.replace(CTRL, "").trim();
+  if (!c || fieldEditProblem(c)) throw new Error("Mã trường không hợp lệ.");
+  return (
+    `<w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r>` +
+    `<w:r><w:instrText xml:space="preserve"> ${escXml(c)} </w:instrText></w:r>` +
+    `<w:r><w:fldChar w:fldCharType="separate"/></w:r>` +
+    tRun("", result || " ") +
+    `<w:r><w:fldChar w:fldCharType="end"/></w:r>`
+  );
+}
+
+/** Công thức chèn mới: OMML nội dòng (`m:oMath`) hoặc khối (`m:oMathPara`) có khai báo không gian tên trên phần tử gốc. */
+export function newObjectOmml(latex: string, display: boolean): string {
+  const omml = latexToOmml(latex.replace(CTRL, ""), display);
+  const m = display && !omml.startsWith("<m:oMathPara") ? `<m:oMathPara>${omml}</m:oMathPara>` : omml;
+  return m.replace(/^<(m:oMath(?:Para)?)>/, (_x, t: string) => `<${t} xmlns:m="${MATH_NS}">`);
 }

@@ -10,7 +10,7 @@
  * phần tử này ra khung trang; ảnh nằm sau chữ được vẽ DƯỚI nội dung. Ảnh neo không làm đầu trang cao thêm.
  */
 import type JSZip from "jszip";
-import { VectorSession, vectorPlaceholderUri } from "./emf";
+import { VectorSession, vectorKey, vectorPlaceholderUri, type VectorJob } from "./emf";
 
 /** Một phiên chuyển ảnh vector cho mỗi gói (hạn chót chung, bộ nhớ đệm theo nội dung). */
 const vectorSessions = new WeakMap<object, VectorSession>();
@@ -67,7 +67,29 @@ interface Ctx {
   y: number;
   numbering?: Record<string, HfListLevel[]>;
   counters: Map<string, number[]>;
+  /**
+   * Chuyển EMF/WMF ngoài luồng này: ảnh vector thành ô "đang vẽ" mang `data-tk-vkey` và được ghi vào đây; trình
+   * soạn chuyển trong Web Worker rồi thay bằng `applyVectorResults`. Không có → chuyển đồng bộ (CLI, test).
+   */
+  vectors?: Map<string, VectorJob>;
+  /** Chú thích: liên kết ngoài (r:id → URL) — liên kết in thành `<a href>` (giữ được khi sửa lại chú thích). */
+  links?: Map<string, string>;
 }
+
+/** URL liên kết an toàn để đưa vào HTML (http/https/mailto, không ký tự điều khiển). */
+const linkHref = (u: string | undefined): string | null => {
+  const v = (u ?? "").trim();
+  return /^(https?:\/\/|mailto:)/i.test(v) && !/[\u0000-\u001F\u007F-\u009F"<>\\]/.test(v) ? v : null;
+};
+
+/** Tùy chọn dựng HTML hiển thị. */
+export interface RenderOptions {
+  /** Thu thập ảnh EMF/WMF để chuyển trong worker thay vì chuyển đồng bộ (xem `Ctx.vectors`). */
+  vectors?: Map<string, VectorJob>;
+}
+
+/** Ô giữ chỗ của ảnh vector đang được chuyển trong worker. */
+export const VECTOR_PENDING_NOTE = "Đang vẽ ảnh EMF/WMF…";
 
 export interface RenderedPart {
   html: string;
@@ -112,7 +134,8 @@ export function imagePixels(b: Uint8Array): { w: number; h: number } | null {
   return null;
 }
 
-async function imageUri(ctx: Ctx, rid: string | undefined): Promise<string | null> {
+/** Thuộc tính `src="…"` (kèm `data-tk-vkey` khi ảnh vector chờ worker) của ảnh theo r:id; null nếu không dựng được. */
+async function imageSrc(ctx: Ctx, rid: string | undefined): Promise<string | null> {
   const target = rid ? ctx.rels.get(rid) : undefined;
   if (!target) return null;
   const ext = (/\.([a-z0-9]+)$/i.exec(target)?.[1] ?? "").toLowerCase();
@@ -126,14 +149,19 @@ async function imageUri(ctx: Ctx, rid: string | undefined): Promise<string | nul
     // EMF/WMF → SVG (có ngân sách); không vẽ được → ô thay thế có ghi chú.
     if (ctx.imgBytes + b.byteLength > MAX_IMG_BYTES) return null;
     ctx.imgBytes += b.byteLength;
-    return vectorSession(ctx.zip).uri(b, vec) ?? vectorPlaceholderUri();
+    if (ctx.vectors) {
+      const key = vectorKey(b, vec);
+      if (!ctx.vectors.has(key)) ctx.vectors.set(key, { key, kind: vec, bytes: b });
+      return `src="${vectorPlaceholderUri(VECTOR_PENDING_NOTE)}" data-tk-vkey="${key}"`;
+    }
+    return `src="${vectorSession(ctx.zip).uri(b, vec) ?? vectorPlaceholderUri()}"`;
   }
   if (ctx.imgBytes + b.byteLength > MAX_IMG_BYTES) return null;
   // Kiểm tra kích thước điểm ảnh trước khi nhúng (ảnh "bom" làm treo bộ dựng).
   const px = imagePixels(b);
   if (!px || !px.w || !px.h || px.w > MAX_SIDE || px.h > MAX_SIDE || px.w * px.h > MAX_PIXELS) return null;
   ctx.imgBytes += b.byteLength;
-  return `data:${mime};base64,${toBase64(b)}`;
+  return `src="data:${mime};base64,${toBase64(b)}"`;
 }
 
 const pt = (n: number) => `${n.toFixed(2)}pt`;
@@ -170,10 +198,10 @@ function anchorHtml(ctx: Ctx, xml: string, uri: string, w: number, h: number): s
   const H = part("positionH");
   const V = part("positionV");
   const size = `width:${w.toFixed(1)}pt;height:${h.toFixed(1)}pt`;
-  if (ctx.kind === "notes") return `<img src="${uri}" alt="" style="vertical-align:bottom;${size}">`;
+  if (ctx.kind === "notes") return `<img ${uri} alt="" style="vertical-align:bottom;${size}">`;
   // Bao chữ, căn trái/phải theo lề, dọc theo đoạn: thả nổi như trước (chữ đứng cạnh logo).
   if (!behind && wrap !== "None" && wrap !== "TopAndBottom" && (V.rel === "paragraph" || V.rel === "line") && (H.align === "left" || H.align === "right") && (H.rel === "margin" || H.rel === "column" || H.rel === "character")) {
-    return `<img src="${uri}" alt="" style="float:${H.align};margin-top:${pt(Math.max(0, V.off))};${size}">`;
+    return `<img ${uri} alt="" style="float:${H.align};margin-top:${pt(Math.max(0, V.off))};${size}">`;
   }
   const [hx, hw] = hFrame(H.rel || "column");
   const [vy, vh] = vFrame(V.rel || "paragraph", ctx);
@@ -182,7 +210,7 @@ function anchorHtml(ctx: Ctx, xml: string, uri: string, w: number, h: number): s
   const top =
     V.align === "center" ? `${vy} + (${vh} - ${pt(h)}) / 2` : V.align === "bottom" || V.align === "outside" ? `${vy} + ${vh} - ${pt(h)}` : V.align ? vy : `${vy} + ${pt(V.off)}`;
   const css = `position:absolute;left:calc(var(--tk-ox,0pt) + ${left});top:calc(var(--tk-oy,0pt) + ${top});${size};z-index:${behind ? -1 : 1}`;
-  return `<div class="tk-anc${behind ? " tk-behind" : ""}" style="${css}"><img src="${uri}" alt="" style="display:block;width:100%;height:100%"></div>`;
+  return `<div class="tk-anc${behind ? " tk-behind" : ""}" style="${css}"><img ${uri} alt="" style="display:block;width:100%;height:100%"></div>`;
 }
 
 /** Ảnh trong w:drawing (inline/anchor) hoặc VML w:pict. `h` chỉ tính ảnh nội tuyến (ảnh neo không đẩy chiều cao). */
@@ -192,10 +220,10 @@ async function imageHtml(ctx: Ctx, xml: string): Promise<{ html: string; h: numb
     const w = Number(attr(ext, "cx") ?? 0) / EMU_PT;
     const h = Number(attr(ext, "cy") ?? 0) / EMU_PT;
     const rid = /<a:blip\b[^>]*r:embed="([^"]+)"/.exec(xml)?.[1];
-    const uri = await imageUri(ctx, rid);
+    const uri = await imageSrc(ctx, rid);
     if (!uri || !w || !h) return { html: "", h: 0 };
     if (xml.includes("<wp:anchor")) return { html: anchorHtml(ctx, xml, uri, w, h), h: 0 };
-    return { html: `<img src="${uri}" alt="" style="vertical-align:bottom;width:${w.toFixed(1)}pt;height:${h.toFixed(1)}pt">`, h };
+    return { html: `<img ${uri} alt="" style="vertical-align:bottom;width:${w.toFixed(1)}pt;height:${h.toFixed(1)}pt">`, h };
   }
   // VML: <v:shape style="width:..pt;height:..pt"><v:imagedata r:id="…"/>
   const style = /<v:shape\b[^>]*style="([^"]*)"/.exec(xml)?.[1] ?? "";
@@ -206,7 +234,7 @@ async function imageHtml(ctx: Ctx, xml: string): Promise<{ html: string; h: numb
     return m[2] === "in" ? n * 72 : m[2] === "px" ? n * 0.75 : m[2] === "cm" ? (n * 72) / 2.54 : m[2] === "mm" ? (n * 72) / 25.4 : n;
   };
   const rid = /<v:imagedata\b[^>]*r:id="([^"]+)"/.exec(xml)?.[1];
-  const uri = await imageUri(ctx, rid);
+  const uri = await imageSrc(ctx, rid);
   const w = dim("width");
   const h = dim("height");
   if (!uri || !w || !h) return { html: "", h: 0 };
@@ -221,9 +249,9 @@ async function imageHtml(ctx: Ctx, xml: string): Promise<{ html: string; h: numb
     const [vy, vh] = vFrame(relV, ctx);
     const left = alH === "center" ? `${hx} + (${hw} - ${pt(w)}) / 2` : alH === "right" ? `${hx} + ${hw} - ${pt(w)}` : `${hx} + ${pt(dim("margin-left") || dim("left"))}`;
     const top = alV === "center" ? `${vy} + (${vh} - ${pt(h)}) / 2` : alV === "bottom" ? `${vy} + ${vh} - ${pt(h)}` : `${vy} + ${pt(dim("margin-top") || dim("top"))}`;
-    return { html: `<div class="tk-anc${behind ? " tk-behind" : ""}" style="position:absolute;left:calc(var(--tk-ox,0pt) + ${left});top:calc(var(--tk-oy,0pt) + ${top});width:${pt(w)};height:${pt(h)};z-index:${behind ? -1 : 1}"><img src="${uri}" alt="" style="display:block;width:100%;height:100%"></div>`, h: 0 };
+    return { html: `<div class="tk-anc${behind ? " tk-behind" : ""}" style="position:absolute;left:calc(var(--tk-ox,0pt) + ${left});top:calc(var(--tk-oy,0pt) + ${top});width:${pt(w)};height:${pt(h)};z-index:${behind ? -1 : 1}"><img ${uri} alt="" style="display:block;width:100%;height:100%"></div>`, h: 0 };
   }
-  return { html: `<img src="${uri}" alt="" style="vertical-align:bottom;width:${w.toFixed(1)}pt;height:${h.toFixed(1)}pt">`, h };
+  return { html: `<img ${uri} alt="" style="vertical-align:bottom;width:${w.toFixed(1)}pt;height:${h.toFixed(1)}pt">`, h };
 }
 
 function runStyle(rPr: string): { css: string; sz?: number } {
@@ -262,9 +290,23 @@ async function inlineHtml(ctx: Ctx, xml: string, line: Line): Promise<void> {
   for (const k of children(xml)) {
     if (k.name === "w:pPr" || k.name === "w:del" || k.name === "w:moveFrom" || k.name === "w:proofErr" || k.name === "w:bookmarkStart" || k.name === "w:bookmarkEnd") continue;
     if (k.name === "w:fldSimple") {
-      const code = fieldCode(attr(k.xml, "w:instr") ?? "");
+      const instr = unescapeXml(attr(k.xml, "w:instr") ?? "");
+      const code = fieldCode(instr);
+      const href = ctx.links && code === "HYPERLINK" && !/\\l\b/.test(instr) ? linkHref(/HYPERLINK\s+"([^"]*)"/i.exec(instr)?.[1]) : null;
       if (FIELD_SPAN[code]) line.html += FIELD_SPAN[code];
-      else await inlineHtml(ctx, innerOf(k.xml), line);
+      else if (href) {
+        line.html += `<a href="${esc(href)}">`;
+        await inlineHtml(ctx, innerOf(k.xml), line);
+        line.html += "</a>";
+      } else await inlineHtml(ctx, innerOf(k.xml), line);
+      continue;
+    }
+    if (k.name === "w:hyperlink" && ctx.links) {
+      const rid = attr(k.xml, "r:id");
+      const href = rid ? linkHref(ctx.links.get(rid)) : null;
+      if (href) line.html += `<a href="${esc(href)}">`;
+      await inlineHtml(ctx, innerOf(k.xml), line);
+      if (href) line.html += "</a>";
       continue;
     }
     if (k.name === "w:hyperlink" || k.name === "w:smartTag" || k.name === "w:ins" || k.name === "w:moveTo" || k.name === "w:customXml" || k.name === "w:dir" || k.name === "w:bdo") {
@@ -471,11 +513,24 @@ export async function partRels(zip: JSZip, partPath: string): Promise<Map<string
   return out;
 }
 
+/** Quan hệ ngoài (TargetMode="External") của một phần: r:id → URL. */
+async function externalRels(zip: JSZip, partPath: string): Promise<Map<string, string>> {
+  const dir = partPath.slice(0, partPath.lastIndexOf("/") + 1);
+  const xml = (await zip.file(`${dir}_rels/${partPath.slice(dir.length)}.rels`)?.async("string")) ?? "";
+  const out = new Map<string, string>();
+  for (const m of xml.matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = attr(m[0], "Id");
+    const t = attr(m[0], "Target");
+    if (id && t && attr(m[0], "TargetMode") === "External") out.set(id, unescapeXml(t));
+  }
+  return out;
+}
+
 /** XML của w:hdr/w:ftr → HTML hiển thị (ảnh dạng data URI, bảng, trường số trang thành chỗ giữ). */
-export async function renderPartXml(xml: string, zip: JSZip, partPath: string, numbering?: Record<string, HfListLevel[]>): Promise<RenderedPart> {
+export async function renderPartXml(xml: string, zip: JSZip, partPath: string, numbering?: Record<string, HfListLevel[]>, opts: RenderOptions = {}): Promise<RenderedPart> {
   const root = children(xml).find((k) => k.name === "w:hdr" || k.name === "w:ftr");
   if (!root) return { html: "", heightPt: 0 };
-  const ctx: Ctx = { rels: await partRels(zip, partPath), zip, imgBytes: 0, missing: 0, fields: [], kind: root.name === "w:ftr" ? "ftr" : "hdr", y: 0, numbering, counters: new Map() };
+  const ctx: Ctx = { rels: await partRels(zip, partPath), zip, imgBytes: 0, missing: 0, fields: [], kind: root.name === "w:ftr" ? "ftr" : "hdr", y: 0, numbering, counters: new Map(), vectors: opts.vectors };
   const r = await blocksHtml(ctx, innerOf(root.xml));
   return { html: r.html.split(PART_H).join(r.heightPt.toFixed(2)), heightPt: r.heightPt, incomplete: ctx.missing > 0 };
 }
@@ -484,11 +539,11 @@ export async function renderPartXml(xml: string, zip: JSZip, partPath: string, n
  * footnotes.xml / endnotes.xml → HTML từng chú thích (định dạng chữ, xuống dòng, bảng, ảnh, đánh số danh sách).
  * Dấu tham chiếu trong chú thích (w:footnoteRef) là `<sup class="tk-fnlabel"></sup>` để điền nhãn khi in.
  */
-export async function renderNotesXml(xml: string, zip: JSZip, partPath: string, tag: "footnote" | "endnote", numbering?: Record<string, HfListLevel[]>): Promise<Record<string, string>> {
+export async function renderNotesXml(xml: string, zip: JSZip, partPath: string, tag: "footnote" | "endnote", numbering?: Record<string, HfListLevel[]>, opts: RenderOptions = {}): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   const root = children(xml).find((k) => k.name === `w:${tag}s`);
   if (!root) return out;
-  const ctx: Ctx = { rels: await partRels(zip, partPath), zip, imgBytes: 0, missing: 0, fields: [], kind: "notes", y: 0, numbering, counters: new Map() };
+  const ctx: Ctx = { rels: await partRels(zip, partPath), zip, imgBytes: 0, missing: 0, fields: [], kind: "notes", y: 0, numbering, counters: new Map(), vectors: opts.vectors, links: await externalRels(zip, partPath) };
   for (const n of kids(root.xml)) {
     if (n.name !== `w:${tag}`) continue;
     const type = attr(n.xml, "w:type");

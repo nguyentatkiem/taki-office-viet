@@ -27,14 +27,58 @@ export interface Workbook {
 }
 
 export type Run = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; color?: string; sizePt?: number; font?: string; link?: string };
-/** Ảnh trong đoạn; EMF/WMF giữ nguyên dạng siêu tệp (phần ảnh image/x-emf, image/x-wmf). */
-export type ImageRun = { image: Uint8Array; ext: "png" | "jpg" | "gif" | "bmp" | "emf" | "wmf"; widthPx: number; heightPx: number };
+/**
+ * Vị trí hình nổi (neo tại đoạn chứa run): độ lệch/khung theo twip so với mốc ngang/dọc, kiểu bao chữ, lớp.
+ */
+export type FloatAnchor = {
+  xTw: number;
+  yTw: number;
+  wTw: number;
+  hTw: number;
+  relH: "margin" | "page" | "column" | "character";
+  relV: "margin" | "page" | "paragraph" | "line";
+  /** Căn theo mốc (thay cho độ lệch). */
+  alignH?: "left" | "center" | "right" | "inside" | "outside";
+  alignV?: "top" | "center" | "bottom" | "inside" | "outside";
+  wrap: "square" | "topAndBottom" | "none" | "tight" | "through";
+  /** Phía bao chữ (wrap square). */
+  side?: "bothSides" | "left" | "right" | "largest";
+  /** Nằm sau chữ (wrap none). */
+  behind?: boolean;
+  /** Thứ tự lớp (tăng dần). */
+  z?: number;
+};
+/** Ảnh trong đoạn; EMF/WMF giữ nguyên dạng siêu tệp (phần ảnh image/x-emf, image/x-wmf). `anchor`: ảnh nổi. */
+export type ImageRun = { image: Uint8Array; ext: "png" | "jpg" | "gif" | "bmp" | "emf" | "wmf"; widthPx: number; heightPx: number; anchor?: FloatAnchor; /** Ảnh nổi: xoay (độ), lật. */ rotate?: number; flipH?: boolean; flipV?: boolean };
+/** Hình vẽ nổi (hình khối/đường/hộp chữ) → DrawingML wps:wsp (dự phòng VML). */
+export type ShapeRun = {
+  shape: {
+    /** prstGeom OOXML (rect, ellipse, line, roundRect, …). */
+    geom: string;
+    fill?: string;
+    line?: string;
+    /** Độ dày viền (pt). */
+    lineWidth?: number;
+    flipH?: boolean;
+    flipV?: boolean;
+    /** Độ xoay (độ). */
+    rotate?: number;
+    /** Chữ trong hình (hộp chữ). */
+    text?: Para[];
+    /** Lề chữ EMU: trái, trên, phải, dưới. */
+    inset?: [number, number, number, number];
+    valign?: "top" | "middle" | "bottom";
+    anchor: FloatAnchor;
+  };
+};
+/** Nhận xét (comment): đầu/cuối phạm vi và dấu tham chiếu (id trong TextDoc.comments). */
+export type CommentMarkRun = { comment: number; mark: "start" | "end" | "ref" };
 /** Dấu tham chiếu chú thích (id trong TextDoc.footnotes/endnotes) hoặc trường số trang. */
 export type NoteRefRun = { noteRef: number; endnote?: boolean };
 export type FieldRun = { field: "page" | "numpages" };
 export type Para = {
   type: "p";
-  runs: (Run | ImageRun | NoteRefRun | FieldRun)[];
+  runs: (Run | ImageRun | NoteRefRun | FieldRun | ShapeRun | CommentMarkRun)[];
   heading?: 1 | 2 | 3 | 4 | 5 | 6;
   align?: "left" | "center" | "right" | "justify";
   /** id: danh sách riêng (đánh số lại từ đầu); format: kiểu số của mức này (mặc định thập phân). */
@@ -75,6 +119,8 @@ export type TextDoc = {
   /** Nội dung chú thích cuối trang / cuối tài liệu theo id (≥ 1). */
   footnotes?: Map<number, Para[]>;
   endnotes?: Map<number, Para[]>;
+  /** Nhận xét theo id (≥ 0): tác giả, chữ viết tắt, nội dung. */
+  comments?: Map<number, { author: string; initials?: string; paras: Para[] }>;
 };
 
 export interface SlideBox {
@@ -100,7 +146,7 @@ export interface SlideBox {
     sizePt?: number;
     align?: "left" | "center" | "right" | "justify";
     /** Đoạn có nhiều kiểu chữ (PPT): khi có thì dùng thay cho `text`. */
-    runs?: { text: string; bold?: boolean; italic?: boolean; underline?: boolean; sizePt?: number; color?: string; font?: string }[];
+    runs?: { text: string; bold?: boolean; italic?: boolean; underline?: boolean; sizePt?: number; color?: string; font?: string; field?: "slidenum" | "datetime"; dateFormat?: number }[];
   }[];
   image?: { data: Uint8Array; ext: "png" | "jpg" | "gif" | "svg" | "bmp" | "emf" | "wmf" };
   /** Hình có tô/viền (RRGGBB): tên hình dựng sẵn OOXML (prstGeom), ví dụ rect, ellipse, rightArrow, line. */
@@ -112,6 +158,8 @@ export interface SlideBox {
   /** Đường viền hình tự do (geom "custGeom"): tọa độ 0–1 theo khung; c = hai điểm điều khiển Bézier bậc ba. */
   path?: { x: number; y: number; move?: boolean; close?: boolean; c?: [number, number, number, number] }[];
   valign?: "top" | "middle" | "bottom";
+  /** Chỗ dành sẵn chân trang (ghi p:ph type tương ứng). */
+  footer?: "dt" | "sldNum" | "ftr";
 }
 export interface Deck {
   widthIn: number;

@@ -4,6 +4,7 @@ import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { Fragment, Slice, type Node as PMNode } from "@tiptap/pm/model";
 import { foldForSearch, removeDiacritics } from "@taki/vn-tools";
+import type { NotePara } from "@taki/docx-engine";
 import { trackDelAttrs } from "./review";
 
 declare module "@tiptap/core" {
@@ -365,11 +366,37 @@ export const SourceId = Extension.create({
   },
 });
 
-/** Bỏ thuộc tính mã khối nguồn trong một đoạn nội dung (dùng khi dán). */
+/** Giá trị thuộc tính HTML (đã thoát) → chuỗi gốc. */
+function unescapeAttr(v: string): string {
+  return v.replace(/&(lt|gt|quot|#39|apos|amp);/g, (m, e: string) => ({ lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", amp: "&" })[e] ?? m);
+}
+
+/**
+ * PDF/In: ô công thức → MathML. Công thức chèn mới (`new:eq:`) dựng từ LaTeX của CHÍNH ô đó (`data-tk-src`) — bản
+ * sao cũ có thể trùng khóa; ô công thức của tệp gốc tra theo khóa trong `latexByKey`.
+ */
+export function equationsForPrint(html: string, latexByKey: Map<string, string>, render: (latex: string) => string): string {
+  if (!latexByKey.size && !html.includes('data-tk-opaque="new:eq:')) return html;
+  return html.replace(/<span\b([^>]*)\bdata-tk-opaque="([^"]+)"([^>]*)>[^<]*<\/span>/g, (m, pre: string, k: string, post: string) => {
+    const own = k.startsWith("new:eq:") ? /\bdata-tk-src="([^"]*)"/.exec(pre + post)?.[1] : undefined;
+    const l = own !== undefined ? unescapeAttr(own) : latexByKey.get(k);
+    return l ? `<span class="dx-eq-print">${render(l)}</span>` : m;
+  });
+}
+
+/** Khóa của trường (`new:f:…`) / công thức (`new:eq:…`) chèn mới trong TAKI. */
+export function newObjectKey(kind: "f" | "eq"): string {
+  return `new:${kind}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 9)}`;
+}
+
+/** Bỏ thuộc tính mã khối nguồn trong một đoạn nội dung (dùng khi dán); đổi khóa trường/công thức chèn mới. */
 export function stripSourceIds(f: Fragment): Fragment {
   const nodes: PMNode[] = [];
   f.forEach((n) => {
-    const attrs = n.attrs && ("tkId" in n.attrs || "tkTable" in n.attrs) ? { ...n.attrs, ...("tkId" in n.attrs ? { tkId: null } : {}), ...("tkTable" in n.attrs ? { tkTable: null } : {}) } : n.attrs;
+    let attrs = n.attrs && ("tkId" in n.attrs || "tkTable" in n.attrs) ? { ...n.attrs, ...("tkId" in n.attrs ? { tkId: null } : {}), ...("tkTable" in n.attrs ? { tkTable: null } : {}) } : n.attrs;
+    // Bản dán của trường/công thức chèn mới là ô MỚI: khóa riêng (mỗi ô in/sửa theo mã của chính nó).
+    const key = n.type.name === "noteRef" ? String(n.attrs.key ?? "") : "";
+    if (key.startsWith("new:f:") || key.startsWith("new:eq:")) attrs = { ...attrs, key: newObjectKey(key.startsWith("new:eq:") ? "eq" : "f") };
     nodes.push(n.isText ? n : n.type.create(attrs, stripSourceIds(n.content), n.marks));
   });
   return Fragment.fromArray(nodes);
@@ -430,10 +457,10 @@ export const NoteEditsAttr = Extension.create({
 });
 
 /** Các chú thích đã sửa trong tài liệu hiện tại. */
-export function docNoteEdits(doc: { attrs: Record<string, unknown> }): Record<string, string[]> {
-  return (doc.attrs.tkNotes as Record<string, string[]> | null) ?? EMPTY_NOTES;
+export function docNoteEdits(doc: { attrs: Record<string, unknown> }): Record<string, NotePara[]> {
+  return (doc.attrs.tkNotes as Record<string, NotePara[]> | null) ?? EMPTY_NOTES;
 }
-const EMPTY_NOTES: Record<string, string[]> = Object.freeze({}) as Record<string, string[]>;
+const EMPTY_NOTES: Record<string, NotePara[]> = Object.freeze({}) as Record<string, NotePara[]>;
 
 export const NoteRef = Node.create({
   name: "noteRef",
@@ -449,6 +476,8 @@ export const NoteRef = Node.create({
       edit: { default: null, parseHTML: (el) => (el as HTMLElement).getAttribute("data-tk-edit"), renderHTML: (a) => (a.edit ? { "data-tk-edit": a.edit } : {}) },
       // LaTeX của công thức đã sửa (chỉ để hiển thị trong phiên).
       latex: { default: null, parseHTML: () => null, renderHTML: () => ({}) },
+      // Trường/công thức chèn mới (khóa "new:f:…" / "new:eq:…"): mã trường hoặc LaTeX — bộ ghi dựng XML từ đây.
+      src: { default: null, parseHTML: (el) => (el as HTMLElement).getAttribute("data-tk-src"), renderHTML: (a) => (a.src ? { "data-tk-src": a.src } : {}) },
     };
   },
   parseHTML() {
@@ -457,26 +486,29 @@ export const NoteRef = Node.create({
   renderHTML({ HTMLAttributes, node }) {
     const key = String(node.attrs.key);
     // Trường (ngày, tham chiếu, trộn thư…) / công thức trong đoạn: ô chỉ đọc, giữ nguyên XML gốc khi lưu.
-    if (key.startsWith("op:"))
-      return ["span", { ...HTMLAttributes, class: "dx-field", contenteditable: "false", title: "Trường hoặc công thức của tệp gốc — bấm đúp để sửa" }, String(node.attrs.label)];
+    if (key.startsWith("op:") || key.startsWith("new:"))
+      return ["span", { ...HTMLAttributes, class: "dx-field", contenteditable: "false", title: key.startsWith("new:") ? "Trường hoặc công thức — bấm đúp để sửa" : "Trường hoặc công thức của tệp gốc — bấm đúp để sửa" }, String(node.attrs.label)];
     const kind = key.startsWith("en:") ? "chú thích cuối tài liệu" : "chú thích cuối trang";
     return ["span", { ...HTMLAttributes, class: "dx-noteref", title: `Tham chiếu ${kind} ${node.attrs.label}${key.startsWith("fn:") ? " — bấm để xem chú thích" : ""}` }, String(node.attrs.label)];
   },
   addNodeView() {
-    return ({ node }) => {
+    return ({ node, decorations }) => {
       const dom = document.createElement("span");
       let cur = node;
+      // Nhãn hiển thị do dàn trang đặt (đánh số chú thích lại mỗi trang) — node decoration, không đổi tài liệu.
+      const decoLabel = (ds: readonly unknown[]) => (ds as { spec?: { tkLabel?: string } }[]).find((d) => d.spec?.tkLabel !== undefined)?.spec?.tkLabel;
+      let shown = decoLabel(decorations ?? []);
       const render = () => {
         const key = String(cur.attrs.key);
-        const label = String(cur.attrs.label);
-        const isOp = key.startsWith("op:");
+        const label = shown ?? String(cur.attrs.label);
+        const isOp = key.startsWith("op:") || key.startsWith("new:");
         dom.setAttribute("data-tk-opaque", key);
         dom.setAttribute("data-label", label);
         if (isOp) {
           dom.className = "dx-field";
           dom.contentEditable = "false";
-          dom.title = "Trường hoặc công thức của tệp gốc — bấm đúp để sửa";
-          const latex = (cur.attrs.latex as string | null) ?? objLatex.get(key);
+          dom.title = key.startsWith("new:") ? "Trường hoặc công thức — bấm đúp để sửa" : "Trường hoặc công thức của tệp gốc — bấm đúp để sửa";
+          const latex = (cur.attrs.latex as string | null) ?? (key.startsWith("new:eq:") ? (cur.attrs.src as string | null) : null) ?? objLatex.get(key);
           if (latex && katexRender) {
             dom.classList.add("dx-eq");
             dom.innerHTML = katexRender(latex);
@@ -493,9 +525,10 @@ export const NoteRef = Node.create({
       objViews.add(render);
       return {
         dom,
-        update: (n) => {
+        update: (n, ds) => {
           if (n.type !== cur.type) return false;
           cur = n;
+          shown = String(n.attrs.key).startsWith("fn:") ? decoLabel(ds ?? []) : undefined;
           render();
           return true;
         },
@@ -505,6 +538,7 @@ export const NoteRef = Node.create({
     };
   },
   renderText({ node }) {
-    return String(node.attrs.key).startsWith("op:") ? String(node.attrs.label) : `[${node.attrs.label}]`;
+    const k = String(node.attrs.key);
+    return k.startsWith("op:") || k.startsWith("new:") ? String(node.attrs.label) : `[${node.attrs.label}]`;
   },
 });

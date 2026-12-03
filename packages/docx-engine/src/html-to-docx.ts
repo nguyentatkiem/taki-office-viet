@@ -1,4 +1,5 @@
-import { applyFootnoteEdits, type OpaqueEdits } from "./edits";
+import { applyFootnoteEdits, complexFieldXml, newObjectOmml, type FootnoteEdits, type OpaqueEdits } from "./edits";
+import { vectorSizePx, type VectorKind } from "./emf";
 import {
   AlignmentType,
   BorderStyle,
@@ -30,7 +31,7 @@ import JSZip from "jszip";
 import { base64ToBytes, bytesToBase64, imageSize } from "./bytes";
 import { escapeXml, type CommentInfo } from "./review";
 import { applyHeaderFooter, hasChanges, type HeaderFooterModel } from "./headerfooter";
-import { assertWellFormedPackage, decideBlocks, encodeDecision, maxAnnotationId, mergeIntoSource, OPAQUE_CLOSE, OPAQUE_OPEN, type BlockDecision, type BlockSnapshot, type DocxSource } from "./fidelity";
+import { addContentTypeDefault, assertWellFormedPackage, decideBlocks, encodeDecision, maxAnnotationId, mergeIntoSource, OPAQUE_CLOSE, OPAQUE_OPEN, type BlockDecision, type BlockSnapshot, type DocxSource } from "./fidelity";
 
 /** Kích thước trang (twips). 1 inch = 1440 twips, 1 cm ≈ 567 twips. */
 export const PAGE_SIZES = {
@@ -69,7 +70,7 @@ export interface ExportOptions extends PageSetup {
   /** Đầu trang/chân trang (DOC-05): phần đã sửa được ghi vào gói. */
   headerFooter?: HeaderFooterModel;
   /** Chú thích cuối trang đã sửa (mã → các đoạn chữ) — ghi vào word/footnotes.xml của gói gốc. */
-  footnoteEdits?: Record<string, string[]>;
+  footnoteEdits?: FootnoteEdits;
   /** Ô trường/công thức đã sửa (khóa ô → mã trường mới / OMML mới). */
   opaqueEdits?: OpaqueEdits;
 }
@@ -118,6 +119,80 @@ interface DocState {
   trackedImgs: { kind: "ins" | "del"; author: string; date: string; id: number; name: string }[];
   /** Quyết định giữ nguyên/gộp của từng khối có mã nguồn (chỉ khi lưu đè có gói gốc). */
   decisions: Map<HTMLElement, BlockDecision> | null;
+  /**
+   * Ảnh EMF/WMF (thư viện docx chỉ nhận ảnh điểm): ghi PNG đánh dấu rồi ở bước hậu xử lý thay bằng siêu tệp gốc
+   * (đổi đuôi, đích quan hệ, kiểu nội dung). Khi lưu đè, phần media trùng nội dung của gói gốc được dùng lại.
+   */
+  vectorImgs: { kind: VectorKind; bytes: Uint8Array }[];
+  /** Ảnh vector đã gặp (base64 → số thứ tự): cùng một siêu tệp dùng nhiều lần → một phần media. */
+  vectorSeen: Map<string, number>;
+  /** Trường/công thức chèn mới (`data-tk-opaque="new:…"`): XML thay cho run đánh dấu ở bước hậu xử lý. */
+  newObjs: { xml: string; label: string }[];
+  /** Số ngẫu nhiên của lần lưu này trong run đánh dấu — chữ người dùng không thể trùng dấu (kể cả có \uE00A). */
+  nonce: string;
+}
+
+function saveNonce(): string {
+  const a = new Uint32Array(2);
+  const c = (globalThis as { crypto?: { getRandomValues?: (x: Uint32Array) => Uint32Array } }).crypto;
+  if (c?.getRandomValues) c.getRandomValues(a);
+  else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 2 ** 32);
+  return [...a].map((x) => x.toString(36)).join("");
+}
+
+/** Dấu run của đối tượng chèn mới (trường/công thức) — thay bằng XML thật sau khi đóng gói. */
+const NEWOBJ_OPEN = "\uE00A";
+const NEWOBJ_CLOSE = "\uE00B";
+
+/** CRC-32 (PNG). */
+function crc32(b: Uint8Array): number {
+  let c = ~0;
+  for (let i = 0; i < b.length; i++) {
+    c ^= b[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return ~c >>> 0;
+}
+
+const VEC_MARK = "takiVectorImage";
+/** PNG 1×1 hợp lệ mang số thứ tự ảnh vector trong khối tEXt (mỗi ảnh một tệp riêng — thư viện không gộp nhầm). */
+function vectorMarkerPng(index: number): Uint8Array {
+  const chunk = (type: string, data: Uint8Array) => {
+    const td = new Uint8Array(4 + data.length);
+    td.set(new TextEncoder().encode(type), 0);
+    td.set(data, 4);
+    const out = new Uint8Array(12 + data.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, data.length);
+    out.set(td, 4);
+    dv.setUint32(8 + data.length, crc32(td));
+    return out;
+  };
+  const ihdr = new Uint8Array([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]);
+  const text = new TextEncoder().encode(`${VEC_MARK}\0${index}`);
+  // IDAT: zlib (lưu, không nén) của 1 dòng = byte lọc 0 + 1 điểm ảnh xám 0xff.
+  const idat = new Uint8Array([0x78, 0x01, 0x01, 0x02, 0x00, 0xfd, 0xff, 0x00, 0xff, 0x01, 0x01, 0x01, 0x00]);
+  // Adler-32 của [0x00, 0xff]: a = 1+0+255 = 256, b = 1 + 256 = 257 → 0x01010100.
+  idat.set([0x01, 0x01, 0x01, 0x00], 9);
+  const parts = [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("tEXt", text), chunk("IDAT", idat), chunk("IEND", new Uint8Array(0))];
+  const out = new Uint8Array(parts.reduce((a, x) => a + x.length, 0));
+  let o = 0;
+  for (const x of parts) {
+    out.set(x, o);
+    o += x.length;
+  }
+  return out;
+}
+
+/** Số thứ tự ảnh vector nếu `b` ĐÚNG TỪNG BYTE là PNG đánh dấu (không nhận nhầm ảnh PNG của người dùng); ngược lại -1. */
+function vectorMarkerIndex(b: Uint8Array): number {
+  if (b.length > 200 || b[0] !== 0x89 || b[1] !== 0x50) return -1;
+  const s = new TextDecoder("latin1").decode(b);
+  const m = new RegExp(`${VEC_MARK}\\0(\\d{1,9})`).exec(s);
+  if (!m) return -1;
+  const i = Number(m[1]);
+  const want = vectorMarkerPng(i);
+  return want.length === b.length && want.every((x, k) => x === b[k]) ? i : -1;
 }
 
 function markerRun(d: BlockDecision): TextRun {
@@ -316,17 +391,33 @@ function decodeText(n: Node): string {
 
 function imageRun(el: HTMLElement, ctx: Ctx, rev0?: RunStyle["rev"]): ImageRun | null {
   const src = el.getAttribute("src") ?? "";
-  const m = /^data:image\/(png|jpe?g|gif|bmp);base64,(.+)$/i.exec(src.replace(/\s/g, ""));
-  if (!m) return null;
-  const type = (m[1].toLowerCase() === "jpeg" ? "jpg" : m[1].toLowerCase()) as "png" | "jpg" | "gif" | "bmp";
+  const clean = src.replace(/\s/g, "");
+  // Ảnh EMF/WMF (trình soạn giữ dữ liệu siêu tệp gốc, chỉ hiển thị bản SVG): ghi lại đúng siêu tệp.
+  const vm = /^data:image\/(x-emf|emf|x-wmf|wmf|x-msmetafile);base64,(.+)$/i.exec(clean);
+  const m = vm ? null : /^data:image\/(png|jpe?g|gif|bmp);base64,(.+)$/i.exec(clean);
+  if (!m && !vm) return null;
+  const type = vm ? "png" : ((m![1].toLowerCase() === "jpeg" ? "jpg" : m![1].toLowerCase()) as "png" | "jpg" | "gif" | "bmp");
   let data: Uint8Array;
+  let intrinsic: { width: number; height: number } | null;
   try {
-    data = base64ToBytes(m[2]);
+    if (vm) {
+      const bytes = base64ToBytes(vm[2]);
+      const kind: VectorKind = /wmf|msmetafile/i.test(vm[1]) ? "wmf" : "emf";
+      intrinsic = vectorSizePx(bytes, kind);
+      let idx = ctx.st.vectorSeen.get(vm[2]);
+      if (idx === undefined) {
+        idx = ctx.st.vectorImgs.push({ kind, bytes }) - 1;
+        ctx.st.vectorSeen.set(vm[2], idx);
+      }
+      data = vectorMarkerPng(idx);
+    } else {
+      data = base64ToBytes(m![2]);
+      intrinsic = imageSize(data);
+    }
   } catch {
     return null;
   }
   const st = parseStyle(el);
-  const intrinsic = imageSize(data);
   let w = Number(el.getAttribute("width")) || Number.parseFloat(st["width"] ?? "") || intrinsic?.width || 300;
   let h = Number(el.getAttribute("height")) || Number.parseFloat(st["height"] ?? "") || 0;
   if (!h) h = intrinsic ? Math.round((w * intrinsic.height) / intrinsic.width) : Math.round(w * 0.75);
@@ -392,6 +483,21 @@ function inlines(nodes: Node[], s: RunStyle, ctx: Ctx, pre = false): ParagraphCh
     if (opaque) {
       // Trường/công thức: ô của chính tài liệu này (kể cả bản sao trong tài liệu) ghi lại XML gốc — sao chép trường
       // như Word; ô dán từ tài liệu khác (khóa khác tiền tố) hoặc lưu không có gói gốc: ghi chữ hiển thị.
+      // Trường/công thức chèn mới trong TAKI: trường phức (begin/separate/end, w:dirty) hoặc OMML — XML thật thay vào
+      // sau khi đóng gói (thư viện docx không có trường tùy ý / OMML).
+      if (opaque.startsWith("new:")) {
+        const code = n.getAttribute("data-tk-src") ?? "";
+        const label = n.getAttribute("data-label") ?? "";
+        let xml: string | null = null;
+        try {
+          xml = opaque.startsWith("new:eq:") ? newObjectOmml(code, aloneInParagraph(n)) : complexFieldXml(code, label);
+        } catch {
+          xml = null;
+        }
+        if (xml === null) out.push(textRun(ctx, label, s));
+        else out.push(textRun(ctx, `${NEWOBJ_OPEN}${ctx.st.nonce}.${ctx.st.newObjs.push({ xml, label }) - 1}${NEWOBJ_CLOSE}`, s));
+        continue;
+      }
       if (opaque.startsWith("op:")) {
         const own = ctx.st.decisions && ctx.st.opPrefix !== null && opaque.startsWith(`op:${ctx.st.opPrefix}:`);
         out.push(new TextRun({ text: own ? `${OPAQUE_OPEN}${opaque}${OPAQUE_CLOSE}` : n.getAttribute("data-label") ?? "" }));
@@ -764,7 +870,7 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
   }
   const review = prepareReview(body, opts.comments ?? [], !!source, srcCommentMax);
   if (source) review.revCounter = maxAnnotationId(srcDocXml) + 1;
-  const st: DocState = { review, usedStarts: new Set(), opaqueSeen: new Set(), opPrefix: source?.prefix ?? null, instanceCounter: 0, trackedImgs: [], decisions: source ? decideBlocks(body, source.prefix, opts.snapshot!) : null };
+  const st: DocState = { review, usedStarts: new Set(), opaqueSeen: new Set(), opPrefix: source?.prefix ?? null, instanceCounter: 0, trackedImgs: [], decisions: source ? decideBlocks(body, source.prefix, opts.snapshot!) : null, vectorImgs: [], vectorSeen: new Map(), newObjs: [], nonce: saveNonce() };
   const ctx: Ctx = { listDepth: 0, listRef: null, listInstance: 0, blockquote: 0, contentWidthPx, st };
   let children = blocks(body.childNodes, ctx);
   if (!children.length || !(children[children.length - 1] instanceof Paragraph)) children = [...children, new Paragraph({ children: [] })];
@@ -827,7 +933,10 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
   const bytes = base64ToBytes(b64);
   const needToc = review.tocs.length > 0;
   const needExt = commentList.some((c) => c.parentId || c.done);
-  const done = !needToc && !needExt && !st.trackedImgs.length ? bytes : await postProcess(bytes, { tocs: review.tocs, comments: needExt ? commentList : [], num: review.num, imgs: st.trackedImgs });
+  const done =
+    !needToc && !needExt && !st.trackedImgs.length && !st.vectorImgs.length && !st.newObjs.length
+      ? bytes
+      : await postProcess(bytes, { tocs: review.tocs, comments: needExt ? commentList : [], num: review.num, imgs: st.trackedImgs, vectors: st.vectorImgs, newObjs: st.newObjs, nonce: st.nonce });
   const merged = source
     ? await mergeIntoSource(done, source, { page: { pageSize: opts.pageSize ?? "A4", landscape: !!opts.landscape, margins }, comments: (opts.comments ?? []).map((c) => c.id), ...(opts.opaqueEdits ? { opaqueEdits: opts.opaqueEdits } : {}) })
     : done;
@@ -904,12 +1013,74 @@ function prepareReview(body: HTMLElement, comments: CommentInfo[], keepIds = fal
   return st;
 }
 
+/** Phần tử là nội dung duy nhất của đoạn (công thức đứng riêng → dạng khối m:oMathPara). */
+function aloneInParagraph(el: HTMLElement): boolean {
+  const p = el.parentNode as HTMLElement | null;
+  if (!p || !isElement(p) || !/^(p|h[1-6])$/.test(tagOf(p))) return false;
+  return p.childNodes.every((c) => c === el || (c.nodeType === NodeType.TEXT_NODE && !decodeText(c).trim()) || (isElement(c) && tagOf(c) === "br"));
+}
+
+/** PNG đánh dấu → siêu tệp EMF/WMF gốc: đổi tên phần media, đích quan hệ và khai báo kiểu nội dung. */
+async function restoreVectorMedia(zip: JSZip, vectors: { kind: VectorKind; bytes: Uint8Array }[]): Promise<void> {
+  const renamed = new Map<string, string>();
+  const used = new Set<VectorKind>();
+  for (const name of Object.keys(zip.files).filter((n) => /^word\/media\/[^/]+\.png$/i.test(n))) {
+    const b = await zip.file(name)!.async("uint8array");
+    const v = vectors[vectorMarkerIndex(b)];
+    if (!v) continue;
+    const next = name.replace(/\.png$/i, `.${v.kind}`);
+    zip.remove(name);
+    zip.file(next, v.bytes);
+    renamed.set(name.slice("word/".length), next.slice("word/".length));
+    used.add(v.kind);
+  }
+  if (!renamed.size) return;
+  for (const relsPath of Object.keys(zip.files).filter((n) => /^word\/_rels\/[^/]+\.rels$/.test(n))) {
+    const rels = (await zip.file(relsPath)!.async("string")) as string;
+    const next = rels.replace(/(Target=")(?:\/word\/)?([^"]+)(")/g, (m, a: string, t: string, z: string) => (renamed.has(t) ? `${a}${renamed.get(t)}${z}` : m));
+    if (next !== rels) zip.file(relsPath, next);
+  }
+  let ct = (await zip.file("[Content_Types].xml")?.async("string")) ?? "";
+  for (const k of used) ct = addContentTypeDefault(ct, k, `image/x-${k}`);
+  zip.file("[Content_Types].xml", ct);
+}
+
 /** Hậu xử lý gói: chèn trường Mục lục (TOC) có nội dung lưu sẵn; commentsExtended cho trả lời/đã giải quyết. */
 async function postProcess(
   bytes: Uint8Array,
-  p: { tocs: { level: number; text: string }[][]; comments: CommentInfo[]; num: Map<string, number>; imgs: DocState["trackedImgs"] },
+  p: { tocs: { level: number; text: string }[][]; comments: CommentInfo[]; num: Map<string, number>; imgs: DocState["trackedImgs"]; vectors?: DocState["vectorImgs"]; newObjs?: DocState["newObjs"]; nonce?: string },
 ): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(bytes);
+  if (p.newObjs?.length) {
+    // Run đánh dấu → XML trường/công thức. Định dạng của run (đậm, cỡ chữ…) áp cho các run của trường.
+    let xml = (await zip.file("word/document.xml")!.async("string")) as string;
+    const mark = `${NEWOBJ_OPEN}${p.nonce ?? ""}\\.(\\d+)${NEWOBJ_CLOSE}`;
+    const run = `<w:r(?:\\s[^>]*)?>((?:(?!</w:r>)[\\s\\S])*?)${mark}(?:(?!</w:r>)[\\s\\S])*?</w:r>`;
+    const objs = p.newObjs;
+    const rPrOf = (head: string) => /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(head)?.[0] ?? "";
+    // Trong thay đổi được theo dõi: trường → các run nằm trong <w:ins>/<w:del> (bị xóa thì w:delInstrText/w:delText);
+    // công thức (OMML không đặt được trong w:ins/w:del ở cấp này): chèn → công thức thường; xóa → chữ hiển thị bị xóa.
+    xml = xml.replace(new RegExp(`<(w:ins|w:del)(\\s[^>]*)?>\\s*${run}\\s*</\\1>`, "g"), (all, tag: string, attrs: string | undefined, head: string, k: string) => {
+      const obj = objs[Number(k)];
+      if (!obj) return all;
+      if (obj.xml.startsWith("<m:")) return tag === "w:ins" ? obj.xml : all.replace(new RegExp(mark), escapeXml(obj.label));
+      let runs = obj.xml.split("<w:r>").join(`<w:r>${rPrOf(head)}`);
+      if (tag === "w:del")
+        runs = runs
+          .replace(/<w:instrText\b/g, "<w:delInstrText")
+          .replace(/<\/w:instrText>/g, "</w:delInstrText>")
+          .replace(/<w:t( |>)/g, "<w:delText$1")
+          .replace(/<\/w:t>/g, "</w:delText>");
+      return `<${tag}${attrs ?? ""}>${runs}</${tag}>`;
+    });
+    xml = xml.replace(new RegExp(run, "g"), (all, head: string, k: string) => {
+      const obj = objs[Number(k)];
+      if (!obj) return all;
+      return obj.xml.startsWith("<m:") ? obj.xml : obj.xml.split("<w:r>").join(`<w:r>${rPrOf(head)}`);
+    });
+    zip.file("word/document.xml", xml);
+  }
+  if (p.vectors?.length) await restoreVectorMedia(zip, p.vectors);
   if (p.imgs.length) {
     // Run chứa ảnh có thay đổi: bọc <w:del>/<w:ins> (hợp lệ theo OOXML) và trả lại tên ảnh thật.
     let xml = (await zip.file("word/document.xml")!.async("string")) as string;

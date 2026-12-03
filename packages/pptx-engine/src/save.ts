@@ -6,7 +6,7 @@ import { coverage } from "./table";
 import { CT_SLIDE, fromBase64, IMAGE_MIME, readRels, readXml, REL_IMAGE, REL_LAYOUT, REL_NOTES, REL_SLIDE, REL_THEME, relativePath, relsPathOf, resolvePath, type Rel } from "./opc";
 import { patchThemeXml } from "./theme";
 import { writeTransition } from "./transitions";
-import { pruneTimingTargets, writeSlideAnimations } from "./animations";
+import { iterateUnits, pruneTimingTargets, writeSlideAnimations } from "./animations";
 import { attr, child, childrenNamed, clone, el, els, findAll, parseXml, path, removeChild, serializeXml, setAttr, text, type XDoc, type XEl, type XNode } from "./xml";
 
 const REL_NOTES_MASTER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster";
@@ -863,7 +863,14 @@ function patchSlide(doc: XDoc, slide: Slide, original: Map<string, string>, ctx:
     });
     walkP(slide.shapes);
     const animsOk = (slide.anims ?? []).filter((a) => a.para === undefined || a.raw || a.para < (paraCount.get(a.target) ?? 0));
-    writeSlideAnimations(doc.root, animsOk, (id) => spids.get(id), textSpids, new Set(spids.values()));
+    const shapeById = new Map<string, Shape>();
+    const walkS = (list: Shape[]) => list.forEach((x) => {
+      shapeById.set(x.id, x);
+      if (x.children) walkS(x.children);
+    });
+    walkS(slide.shapes);
+    // Chạy theo từ/chữ cái: thời điểm "sau hiệu ứng trước" tính cả trễ giữa các phần tử chữ.
+    writeSlideAnimations(doc.root, animsOk, (id) => spids.get(id), textSpids, new Set(spids.values()), (a) => iterateUnits(a, shapeById.get(a.target)));
     changed = true;
   }
   // Chỉ sắp lại các node đã được đánh chỉ mục; node không có trong model (p:contentPart…) giữ nguyên chỗ.

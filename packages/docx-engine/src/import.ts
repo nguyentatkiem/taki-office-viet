@@ -2,7 +2,7 @@ import JSZip from "jszip";
 import { sectionList } from "./headerfooter";
 import mammoth from "mammoth";
 import { base64ToBytes } from "./bytes";
-import { VectorSession, vectorPlaceholderUri } from "./emf";
+import { VectorSession, vectorPlaceholderUri, type VectorJob } from "./emf";
 import type { PageSetup } from "./html-to-docx";
 import { applyReviewMarkers, parseComments, preprocessReviewXml, type CommentInfo } from "./review";
 import { annotateHtml, directAlignments, markDocumentXml, newPrefix, type DocxSource } from "./fidelity";
@@ -43,6 +43,11 @@ export interface ImportResult {
   headerFooter?: HeaderFooterModel;
   /** Đánh số danh sách và chú thích cho bản PDF / In (chỉ khi `fidelity`). */
   print?: PrintInfo;
+  /**
+   * Chỉ khi `deferVectors`: ảnh EMF/WMF của đầu/chân trang và chú thích (HTML mang `data-tk-vkey`) cần chuyển
+   * trong worker. Ảnh EMF/WMF trong thân giữ nguyên data URI gốc (`data:image/x-emf;base64,…`).
+   */
+  vectorJobs?: VectorJob[];
 }
 
 export interface ImportOptions {
@@ -51,6 +56,11 @@ export interface ImportOptions {
    * Tham chiếu chú thích cuối trang thành phần tử giữ chỗ; danh sách chú thích không còn nối cuối HTML.
    */
   fidelity?: boolean;
+  /**
+   * Không chuyển EMF/WMF → SVG khi mở (trình soạn chuyển trong Web Worker, hủy cứng được). Ảnh trong thân giữ dữ
+   * liệu siêu tệp gốc (để lưu lại được); ảnh trong đầu/chân trang/chú thích thành ô chờ, liệt kê ở `vectorJobs`.
+   */
+  deferVectors?: boolean;
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -157,7 +167,8 @@ export async function importDocx(bytes: Uint8Array, opts: ImportOptions = {}): P
     input = await zip.generateAsync({ type: "uint8array" });
   }
   const res = await mammoth.convertToHtml(mammothInput(input), { styleMap: STYLE_MAP, includeDefaultStyleMap: true, ignoreEmptyParagraphs: false });
-  let html = convertVectorImages(hasReview ? applyReviewMarkers(res.value, revisions) : res.value);
+  const raw = hasReview ? applyReviewMarkers(res.value, revisions) : res.value;
+  let html = opts.deferVectors ? raw : convertVectorImages(raw);
   const commentsXml = await zip.file("word/comments.xml")?.async("string");
   const extXml = await zip.file("word/commentsExtended.xml")?.async("string");
   const comments = commentsXml ? parseComments(commentsXml, extXml) : [];
@@ -167,7 +178,10 @@ export async function importDocx(bytes: Uint8Array, opts: ImportOptions = {}): P
   const warnings = info.warnings
     .filter((w) => w !== "headerFooter" && w !== "sections" && w !== "footnotes")
     .map((w): ImportWarning => (w === "fields" ? "fieldsKept" : w === "unsupportedObjects" ? "objectsKept" : w));
-  return { html, warnings, page: info.page, comments, source: { bytes, prefix, page: info.page }, headerFooter: await readHeaderFooter(bytes), print: await readPrintInfo(bytes) };
+  const vectors = opts.deferVectors ? new Map<string, VectorJob>() : undefined;
+  const headerFooter = await readHeaderFooter(bytes, { vectors });
+  const print = await readPrintInfo(bytes, { vectors });
+  return { html, warnings, page: info.page, comments, source: { bytes, prefix, page: info.page }, headerFooter, print, ...(vectors ? { vectorJobs: [...vectors.values()] } : {}) };
 }
 
 export async function docxToText(bytes: Uint8Array): Promise<string> {

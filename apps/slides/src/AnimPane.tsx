@@ -49,7 +49,7 @@ export function AnimPane({ d, a, readOnly, onClose }: { d: DesignState; a: Slide
               <span className="ps-anim-n" title={x.onShape ? `Khi bấm vào ${names[x.onShape] ?? "hình"}` : nums[i] ? `Lần bấm ${nums[i]}` : "Tự chạy khi vào slide"}>{x.onShape ? "⚡" : x.trigger === "click" || list.filter((y) => !y.onShape)[0] === x ? nums[i] : ""}</span>
               <span className="ps-anim-text">
                 <b>{names[x.target] ?? "Đối tượng"}{x.para !== undefined ? ` · đoạn ${x.para + 1}` : ""}</b>
-                <small>{animLabel(x)}{fxNote(x)} · {x.onShape ? `Khi bấm vào “${names[x.onShape] ?? "hình"}”` : x.trigger === "click" ? "Khi bấm" : x.trigger === "with" ? "Cùng lúc" : "Sau"}</small>
+                <small>{animLabel(x)}{x.iterate ? ` · theo ${x.iterate.type === "lt" ? "chữ cái" : "từ"}` : ""}{fxNote(x)} · {x.onShape ? `Khi bấm vào “${names[x.onShape] ?? "hình"}”` : x.trigger === "click" ? "Khi bấm" : x.trigger === "with" ? "Cùng lúc" : "Sau"}</small>
               </span>
               <span className="ps-anim-btns">
                 <button type="button" className="tk-tool" aria-label={`Đưa hiệu ứng ${i + 1} lên`} disabled={readOnly || i === 0} onClick={(e) => { e.stopPropagation(); a.moveAnim(x.id, -1); }}><Icon name="up" size={12} /></button>
@@ -106,6 +106,31 @@ export function AnimPane({ d, a, readOnly, onClose }: { d: DesignState; a: Slide
             <label className="ps-check">
               <input type="checkbox" aria-label="Dựng theo đoạn văn" checked={sel.para !== undefined} disabled={readOnly} onChange={(e) => a.animByParagraph(sel.id, e.target.checked)} /> Theo đoạn văn (mỗi đoạn một lần bấm)
             </label>
+          )}
+          {((d.paraCounts[sel.target] ?? 0) > 0 || sel.iterate) && (
+            <label>Chạy chữ
+              <select aria-label="Chạy chữ" value={sel.iterate?.type ?? "p"} disabled={ro} onChange={(e) => {
+                const v = e.target.value;
+                a.updateAnim(sel.id, { iterate: v === "wd" || v === "lt" ? { type: v, ...(sel.iterate?.ms !== undefined ? { ms: sel.iterate.ms } : { pct: sel.iterate?.pct ?? 0.1 }) } : null });
+              }}>
+                <option value="p">Theo đoạn</option>
+                <option value="wd">Theo từ</option>
+                <option value="lt">Theo chữ cái</option>
+              </select>
+            </label>
+          )}
+          {sel.iterate && (
+            sel.iterate.ms !== undefined ? (
+              <label>Trễ giữa các {sel.iterate.type === "lt" ? "chữ" : "từ"} (giây)
+                <input type="number" aria-label="Trễ giữa các phần tử (giây)" min={0} max={60} step={0.05} disabled={ro} value={sec(sel.iterate.ms)}
+                  onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0) a.updateAnim(sel.id, { iterate: { type: sel.iterate!.type, ms: v * 1000 } }); }} />
+              </label>
+            ) : (
+              <label>Trễ giữa các {sel.iterate.type === "lt" ? "chữ" : "từ"} (% thời lượng)
+                <input type="number" aria-label="Trễ giữa các phần tử (%)" min={0} max={100} step={1} disabled={ro} value={Math.round((sel.iterate.pct ?? 0.1) * 1000) / 10}
+                  onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= 0) a.updateAnim(sel.id, { iterate: { type: sel.iterate!.type, pct: Math.min(100, v) / 100 } }); }} />
+              </label>
+            )
           )}
           <label>Thời lượng (giây)
             <input type="number" aria-label="Thời lượng hiệu ứng (giây)" min={0} max={60} step={0.25} disabled={ro || sel.preset === "appear"} value={sec(sel.duration)}

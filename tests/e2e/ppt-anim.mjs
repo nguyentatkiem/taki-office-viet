@@ -52,9 +52,19 @@ const file = path.join(work, "Giới thiệu sản phẩm.pptx");
   let xml = await zip.file(sp).async("string");
   const ids = [...xml.matchAll(/<p:cNvPr id="(\d+)"/g)].map((m) => m[1]);
   const note = ids[ids.length - 1];
-  const timing = `<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="5" presetID="0" presetClass="path" presetSubtype="0" accel="50000" decel="50000" fill="hold" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animMotion origin="layout" path="M 0 0 L 0.2 0 E" pathEditMode="relative" ptsTypes=""><p:cBhvr><p:cTn id="6" dur="2000" fill="hold"/><p:tgtEl><p:spTgt spid="${note}"/></p:tgtEl><p:attrNameLst><p:attrName>ppt_x</p:attrName><p:attrName>ppt_y</p:attrName></p:attrNameLst></p:cBhvr></p:animMotion></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>`;
+  const timing = `<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="5" presetID="0" presetClass="path" presetSubtype="0" accel="50000" decel="50000" fill="hold" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animMotion origin="layout" path="M 0 0 L 0.2 0 E" pathEditMode="relative" ptsTypes=""><p:cBhvr><p:cTn id="6" dur="2000" fill="hold"/><p:tgtEl><p:spTgt spid="${note}"/></p:tgtEl><p:attrNameLst><p:attrName>ppt_x</p:attrName><p:attrName>ppt_y</p:attrName></p:attrNameLst></p:cBhvr></p:animMotion></p:childTnLst><p:subTnLst><p:audio><p:cMediaNode vol="80000"><p:cTn id="7" fill="hold" display="0"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst></p:cTn><p:tgtEl><p:sndTgt r:embed="rIdTakiSnd" name="chuong"/></p:tgtEl></p:cMediaNode></p:audio></p:subTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>`;
   xml = xml.replace(/(<\/p:clrMapOvr>|<\/p:cSld>)(?![\s\S]*(<\/p:clrMapOvr>|<\/p:cSld>))/, `$1${timing}`);
   zip.file(sp, xml);
+  // Âm thanh nhúng của đường chuyển động (WAV hư cấu: 0,1 s im lặng) — phát khi trình chiếu và khi xem trước.
+  const rate = 8000, n = 800;
+  const wav = Buffer.alloc(44 + n);
+  wav.write("RIFF", 0); wav.writeUInt32LE(36 + n, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write("data", 36); wav.writeUInt32LE(n, 40); wav.fill(128, 44);
+  zip.file("ppt/media/chuong.wav", wav);
+  const relsPath = "ppt/slides/_rels/slide1.xml.rels";
+  zip.file(relsPath, (await zip.file(relsPath).async("string")).replace("</Relationships>", '<Relationship Id="rIdTakiSnd" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/audio" Target="../media/chuong.wav"/></Relationships>'));
+  const ct = await zip.file("[Content_Types].xml").async("string");
+  if (!/Extension="wav"/.test(ct)) zip.file("[Content_Types].xml", ct.replace("<Default ", '<Default Extension="wav" ContentType="audio/wav"/><Default '));
   writeFileSync(file, await zip.generateAsync({ type: "nodebuffer" }));
 }
 
@@ -257,7 +267,98 @@ await step("Xem trước trên vùng soạn; kích hoạt khi bấm vào hình; 
   }
 });
 
-check("Không có lỗi JavaScript", errors.length === 0, errors.join(" | "));
+await step("Chạy chữ theo từ: ngăn hoạt ảnh, xem trước (kèm âm thanh nhúng), trình chiếu, lưu → python-pptx, mở lại", async () => {
+  await view().locator(".ps-tab", { hasText: "Hoạt ảnh" }).click();
+  if (!(await pane().count())) await view().locator(".ps-ribbon button", { hasText: "Ngăn hoạt ảnh" }).click();
+  const items = pane().locator(".ps-anim-item");
+  const idx = (await items.allInnerTexts()).findIndex((t) => t.includes("Bay vào"));
+  await items.nth(idx).click();
+  const ed = pane().getByRole("group", { name: "Tùy chọn hiệu ứng" });
+  check("Ngăn hoạt ảnh: có lựa chọn Theo đoạn / Theo từ / Theo chữ cái", JSON.stringify(await ed.getByLabel("Chạy chữ").locator("option").allTextContents()) === JSON.stringify(["Theo đoạn", "Theo từ", "Theo chữ cái"]));
+  await ed.getByLabel("Chạy chữ").selectOption("wd");
+  await ed.getByLabel("Trễ giữa các phần tử (%)").fill("20");
+  await ed.getByLabel("Thời lượng hiệu ứng (giây)").fill("1");
+  await page.waitForTimeout(150);
+  check("Nhãn hiệu ứng ghi “theo từ”", (await items.nth(idx).innerText()).includes("theo từ"));
+  check("Đổi chạy chữ đánh dấu thay đổi", await dirty());
+  check("Vùng soạn không tách chữ khi không xem trước", (await view().locator(".ps-stage [data-anim-u]").count()) === 0);
+  // Xem trước: ghi lại lời gọi phát/dừng âm thanh (không cần thiết bị âm thanh dưới xvfb).
+  await page.evaluate(() => {
+    const P = HTMLMediaElement.prototype;
+    window.__snd = { play: 0, pause: 0, blob: 0 };
+    P.play = function () {
+      window.__snd.play++;
+      if (String(this.src).startsWith("blob:")) window.__snd.blob++;
+      return Promise.resolve();
+    };
+    P.pause = function () {
+      window.__snd.pause++;
+    };
+  });
+  await view().locator(".ps-ribbon button", { hasText: "Xem trước" }).click();
+  await page.waitForFunction(() => document.querySelectorAll("section.sh-view:not([hidden]) .ps-stage [data-anim-u]").length > 0, null, { timeout: 5000 });
+  const units = await view().locator(".ps-stage [data-anim-u]").allTextContents();
+  check("Xem trước: chữ của “Nội dung chính” tách theo từ", JSON.stringify(units) === JSON.stringify(["Nội", "dung", "chính"]), JSON.stringify(units));
+  await page.waitForFunction(() => !document.querySelector("section.sh-view:not([hidden]) .ps-stage[data-anim-scope]"), null, { timeout: 20000 });
+  const snd = await page.evaluate(() => window.__snd);
+  check("Xem trước phát âm thanh nhúng của hiệu ứng (blob từ gói)", snd.play >= 1 && snd.blob >= 1, JSON.stringify(snd));
+  check("Xem trước xong: dừng âm thanh", snd.pause >= 1, JSON.stringify(snd));
+  check("Xem trước xong: bỏ tách chữ (mô hình không đổi)", (await view().locator(".ps-stage [data-anim-u]").count()) === 0);
+  // Xem trước rồi đổi slide giữa chừng: dừng xem trước và âm thanh.
+  await page.evaluate(() => (window.__snd = { play: 0, pause: 0, blob: 0 }));
+  await view().locator(".ps-ribbon button", { hasText: "Xem trước" }).click();
+  await page.waitForFunction(() => window.__snd.play > 0, null, { timeout: 5000 }).catch(() => undefined);
+  await view().locator(".ps-thumbs li").nth(1).click();
+  await page.waitForTimeout(300);
+  const snd2 = await page.evaluate(() => window.__snd);
+  check("Đổi slide khi đang xem trước: dừng âm thanh", snd2.play >= 1 && snd2.pause >= 1 && !(await view().locator(".ps-stage[data-anim-scope]").count()), JSON.stringify(snd2));
+  await view().locator(".ps-thumbs li").first().click();
+  // Trình chiếu: bước 2 = Mờ dần tiêu đề (500 ms), sau đó Bay vào theo từ (độ trễ 0,5 s đặt ở bước trước; 1 s, trễ 20 % = 200 ms giữa các từ).
+  await view().locator(".ps-tab", { hasText: "Trình chiếu" }).click();
+  await view().locator(".ps-ribbon button", { hasText: "Từ đầu" }).click();
+  await page.locator(".ps-present").waitFor({ timeout: 5000 });
+  await page.waitForTimeout(300);
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(200);
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(100);
+  const timing = await page.locator(".ps-present .ps-single [data-anim-u]").evaluateAll((els) => els.map((e) => [e.textContent, e.getAnimations()[0]?.effect?.getTiming().delay ?? -1]));
+  check("Trình chiếu: Bay vào chạy từng từ, lệch nhau 200 ms, sau Mờ dần + độ trễ (1000 ms)", JSON.stringify(timing) === JSON.stringify([["Nội", 1000], ["dung", 1200], ["chính", 1400]]), JSON.stringify(timing));
+  await page.screenshot({ path: path.join(shots, "chay-chu-theo-tu.png") });
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(400);
+  await save();
+  const xml = await (await JSZip.loadAsync(readFileSync(file))).file("ppt/slides/slide1.xml").async("string");
+  check("Lưu: p:iterate type=wd, tmPct 20000 đúng chỗ", /presetID="2" presetClass="entr"[^>]*><p:stCondLst><p:cond delay="\d+"\/><\/p:stCondLst><p:iterate type="wd"><p:tmPct val="20000"\/><\/p:iterate><p:childTnLst>/.test(xml));
+  check("Lưu: giữ âm thanh nhúng của đường chuyển động", xml.includes('r:embed="rIdTakiSnd"'));
+  if (PYPPTX) {
+    const py = `
+import sys, json
+from pptx import Presentation
+P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+s = Presentation(sys.argv[1]).slides[0]
+print(json.dumps([[i.get("type"), [c.get("val") for c in i]] for i in s._element.iter(P + "iterate")]))
+`;
+    const its = execFileSync("python3", ["-I", "-c", py, file]).toString().trim();
+    check("python-pptx (-I): đọc được p:iterate theo từ 20 %", JSON.stringify(JSON.parse(its)) === JSON.stringify([["wd", ["20000"]]]), its);
+  }
+  await menu("close-tab");
+  await page.waitForTimeout(800);
+  await send({ type: "open-paths", paths: [file] });
+  await view().locator(".ps-stage .ps-slide").first().waitFor({ timeout: 30000 });
+  await view().locator(".ps-tab", { hasText: "Hoạt ảnh" }).click();
+  if (!(await pane().count())) await view().locator(".ps-ribbon button", { hasText: "Ngăn hoạt ảnh" }).click();
+  const again = await pane().locator(".ps-anim-item").allInnerTexts();
+  check("Mở lại: hiệu ứng vẫn chạy theo từ", again.some((t) => t.includes("Bay vào") && t.includes("theo từ")), JSON.stringify(again));
+  check("Mở lại không đánh dấu thay đổi", !(await dirty()));
+});
+
+// CSP của giao diện (apps/shell/src/renderer/index.html) chưa có media-src → Chromium chặn nạp âm thanh blob: của gói.
+// Báo thành một kiểm tra riêng (nêu đúng nguyên nhân) thay vì lẫn vào lỗi JavaScript chung.
+const cspMedia = errors.filter((e) => /Refused to load media from 'blob:/.test(e));
+check("Âm thanh hiệu ứng nạp được (CSP cho phép media blob:)", cspMedia.length === 0, cspMedia.length ? `${cspMedia.length} lần bị CSP chặn — cần media-src 'self' blob: trong apps/shell/src/renderer/index.html` : "");
+const otherErrors = errors.filter((e) => !cspMedia.includes(e));
+check("Không có lỗi JavaScript", otherErrors.length === 0, otherErrors.join(" | "));
 await Promise.race([app.close(), new Promise((r) => setTimeout(r, 5000))]);
 try {
   app.process().kill("SIGKILL");

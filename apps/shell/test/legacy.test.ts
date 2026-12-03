@@ -39,10 +39,14 @@ describe("mở tệp cũ ở tiến trình Main", () => {
   it.skipIf(!hasLo || process.platform === "win32")("LibreOffice quá hạn: giết cả nhóm tiến trình, không còn soffice, thư mục tạm bị xóa", async () => {
     const before = new Set(readdirSync(os.tmpdir()).filter((n) => n.startsWith("taki-lo-")));
     const bytes = new Uint8Array(readFileSync(path.join(FX, "bao-gia.doc")));
-    await expect(runLibreOffice(bytes, "bao-gia.doc", 300)).rejects.toMatchObject({ detail: "legacy.timeout" });
+    // Tiến trình LibreOffice của lần chạy KHÁC (test/E2E song song) không tính: chỉ xét dòng mới xuất hiện.
+    const own = (l: string) => /^\S*(soffice(\.bin)?|oosplash)\s.*UserInstallation=\S*taki-lo-/.test(l);
+    const psBefore = new Set(execSync("ps -eo args").toString().split("\n").filter(own));
+    // 50 ms: LibreOffice không thể xong kịp kể cả khi máy nhanh/đã nạp sẵn (300 ms từng đua với lần chuyển thật ~400 ms).
+    await expect(runLibreOffice(bytes, "bao-gia.doc", 50)).rejects.toMatchObject({ detail: "legacy.timeout" });
     const ps = execSync("ps -eo args").toString();
     // Chỉ dòng lệnh của chính tiến trình soffice/oosplash (đối số đầu là tệp chạy), không phải shell chứa chữ "soffice".
-    expect(ps.split("\n").filter((l) => /^\S*(soffice(\.bin)?|oosplash)\s.*UserInstallation=\S*taki-lo-/.test(l))).toEqual([]);
+    expect(ps.split("\n").filter((l) => own(l) && !psBefore.has(l))).toEqual([]);
     await new Promise((r) => setTimeout(r, 1500));
     expect(readdirSync(os.tmpdir()).filter((n) => n.startsWith("taki-lo-") && !before.has(n))).toEqual([]);
   }, 60000);

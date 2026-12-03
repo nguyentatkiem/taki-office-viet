@@ -38,7 +38,8 @@ export interface CanvasProps {
   /** Ghi thay đổi hình học (một bước hoàn tác). */
   onGeometry: (changes: Map<string, Partial<Geo>>) => void;
   onText: (id: string, paras: Para[]) => void;
-  onKeyCommand: (cmd: "delete" | "duplicate" | "copy" | "paste" | "cut" | "selectAll") => void;
+  /** "pasteKey": Ctrl+V — không chặn phím để sự kiện paste (bảng tạm hệ thống) chạy; trình biên tập dán bảng tạm trong cửa sổ nếu không có sự kiện. */
+  onKeyCommand: (cmd: "delete" | "duplicate" | "copy" | "paste" | "pasteKey" | "cut" | "selectAll") => void;
   editorRef: React.MutableRefObject<HTMLDivElement | null>;
   readOnly: boolean;
   /** Ô bảng đang chọn/sửa (null = không). */
@@ -234,8 +235,7 @@ export function Canvas(p: CanvasProps) {
       return;
     }
     if (mod && e.key.toLowerCase() === "v") {
-      e.preventDefault();
-      p.onKeyCommand("paste");
+      p.onKeyCommand("pasteKey");
       return;
     }
     if (mod && e.key.toLowerCase() === "a") {

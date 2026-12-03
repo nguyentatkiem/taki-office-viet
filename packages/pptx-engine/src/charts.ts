@@ -112,7 +112,8 @@ export function buildChartXml(m: ChartModel, opts: { embedRid?: string } = {}): 
   const sers = m.series
     .map((s, i) => {
       const col = colName(i + 1);
-      const color = s.color ?? DEFAULT_COLORS[i % DEFAULT_COLORS.length];
+      // Chỉ nhận hex 6 ký tự (giá trị từ bảng tạm/tệp lạ không được chèn thẳng vào XML).
+      const color = typeof s.color === "string" && /^[0-9A-Fa-f]{6}$/.test(s.color) ? s.color : DEFAULT_COLORS[i % DEFAULT_COLORS.length];
       const spPr =
         m.type === "line"
           ? `<c:spPr><a:ln w="28575" cap="rnd"><a:solidFill><a:srgbClr val="${color}"/></a:solidFill><a:round/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="5"/></c:marker>`

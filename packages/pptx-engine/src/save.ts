@@ -855,7 +855,15 @@ function patchSlide(doc: XDoc, slide: Slide, original: Map<string, string>, ctx:
     walkKids(s.children);
   }
   if ((o.an ?? "[]") !== n.an || (slide.anims ?? []).some((a) => a.target !== "" && !spids.has(a.target))) {
-    writeSlideAnimations(doc.root, slide.anims ?? [], (id) => spids.get(id), textSpids);
+    // Hiệu ứng theo đoạn trỏ ra ngoài số đoạn hiện có (chữ đã sửa) → bỏ, không ghi p:pRg lỗi.
+    const paraCount = new Map<string, number>();
+    const walkP = (list: Shape[]) => list.forEach((x) => {
+      paraCount.set(x.id, x.paragraphs?.length ?? 0);
+      if (x.children) walkP(x.children);
+    });
+    walkP(slide.shapes);
+    const animsOk = (slide.anims ?? []).filter((a) => a.para === undefined || a.raw || a.para < (paraCount.get(a.target) ?? 0));
+    writeSlideAnimations(doc.root, animsOk, (id) => spids.get(id), textSpids, new Set(spids.values()));
     changed = true;
   }
   // Chỉ sắp lại các node đã được đánh chỉ mục; node không có trong model (p:contentPart…) giữ nguyên chỗ.

@@ -3,7 +3,7 @@
  * Dùng thuộc tính riêng `translate`/`scale` để không đè `transform: rotate()` của đối tượng.
  * ===================================================================== */
 
-import { animationSteps, hiddenAfter, type Shape, type SlideAnimation } from "@taki/pptx-engine";
+import { animTargetKey, animationSteps, heldEffects, hiddenAfter, interactiveSteps, motionPoints, type AnimStepEffect, type Shape, type SlideAnimation } from "@taki/pptx-engine";
 import { px } from "./render";
 
 export interface AnimView {
@@ -12,6 +12,50 @@ export interface AnimView {
   step: number;
   /** Chỉ số bước đang chạy hiệu ứng (null: hiển thị trạng thái tĩnh). */
   play: number | null;
+  /** Số bước đã chạy của từng chuỗi tương tác (theo hình kích hoạt). */
+  inter?: Record<string, number>;
+  /** Bước đang chạy của chuỗi tương tác. */
+  iplay?: { shape: string; step: number } | null;
+}
+
+/** Bộ chọn CSS (trong phạm vi) của đích hiệu ứng: hình, hoặc đoạn văn thứ n của hình. */
+export function targetSelector(key: string): string {
+  const m = /^(.*)#(\d+)$/.exec(key);
+  return m ? `[data-shape="${CSS.escape(m[1])}"] [data-para="${m[2]}"]` : `[data-shape="${CSS.escape(key)}"]`;
+}
+
+/** Các hiệu ứng đang chạy (chuỗi chính hoặc chuỗi tương tác). */
+function playingEffects(v: AnimView): AnimStepEffect[] {
+  if (v.iplay) return interactiveSteps(v.anims, v.iplay.shape)[v.iplay.step] ?? [];
+  if (v.play !== null) return animationSteps(v.anims).steps[v.play] ?? [];
+  return [];
+}
+
+/** Số bước "đã xong" dùng cho trạng thái tĩnh: bước đang chạy chưa tính (hiệu ứng tự dựng từ đầu tới cuối). */
+function settled(v: AnimView): { done: number; inter: Record<string, number> } {
+  const inter = { ...(v.inter ?? {}) };
+  if (v.iplay) inter[v.iplay.shape] = v.iplay.step;
+  return { done: v.play ?? v.step, inter };
+}
+
+/** CSS trạng thái tĩnh: ẩn/hiện và trạng thái giữ lại (dời, xoay, phóng, đổi màu) trong phạm vi `scope`. */
+export function staticCss(v: AnimView, scope: string, size: { cx: number; cy: number }): string {
+  const sc = `[data-anim-scope="${scope}"] `;
+  const out = [...hiddenShapes(v)].map((k) => `${sc}${targetSelector(k)}{visibility:hidden}`);
+  const { done, inter } = settled(v);
+  const W = px(size.cx), H = px(size.cy);
+  for (const [k, h] of heldEffects(v.anims, done, inter)) {
+    const decl: string[] = [];
+    if (h.dx || h.dy) decl.push(`translate:${(h.dx * W).toFixed(2)}px ${(h.dy * H).toFixed(2)}px`);
+    if (h.rot % 360) decl.push(`rotate:${h.rot}deg`);
+    if (h.sx !== 1 || h.sy !== 1) decl.push(`scale:${h.sx} ${h.sy}`);
+    if (h.color && !/^[0-9A-Fa-f]{6}$/.test(h.color.value)) delete h.color;
+    if (h.color?.prop === "text") decl.push(`-webkit-text-fill-color:#${h.color.value}`);
+    if (decl.length) out.push(`${sc}${targetSelector(k)}{${decl.join(";")}}`);
+    if (h.color?.prop === "fill") out.push(`${sc}${targetSelector(k)}>:first-child{box-shadow:inset 0 0 0 9999px #${h.color.value}}`);
+    if (h.color?.prop === "line") out.push(`${sc}${targetSelector(k)}>:first-child{outline:2px solid #${h.color.value}}`);
+  }
+  return out.join("");
 }
 
 /** Số bước bấm của slide và số bước tự chạy khi vào slide (0 hoặc 1). */
@@ -23,11 +67,8 @@ export function stepInfo(anims: SlideAnimation[] | undefined): { total: number; 
 
 /** Đối tượng ẩn ở trạng thái hiện tại; hiệu ứng thoát đang chạy vẫn hiện cho đến khi chạy xong. */
 export function hiddenShapes(v: AnimView): Set<string> {
-  const hidden = hiddenAfter(v.anims, v.step);
-  if (v.play !== null) {
-    const { steps } = animationSteps(v.anims);
-    for (const { anim } of steps[v.play] ?? []) if (anim.cls === "exit") hidden.delete(anim.target);
-  }
+  const hidden = hiddenAfter(v.anims, v.step, v.inter);
+  for (const { anim } of playingEffects(v)) if (anim.cls === "exit") hidden.delete(animTargetKey(anim));
   return hidden;
 }
 
@@ -50,6 +91,22 @@ export function effectKeyframes(a: SlideAnimation, s: Shape | undefined, slide: 
   const H = px(slide.cy);
   const dir = a.dir ?? "b";
   let kf: Keyframe[];
+  const fx = a.fx;
+  if (a.preset === "spin") return [{ rotate: "0deg" }, { rotate: "360deg" }];
+  if (a.preset === "grow") return [{ scale: "1" }, { scale: "1.5" }];
+  if (!a.preset && fx) {
+    // Hiệu ứng giữ nguyên XML: phát theo thông tin đọc được (đường chuyển động, xoay, phóng, đổi màu).
+    if (fx.motion) {
+      const pts = motionPoints(fx.motion);
+      if (pts.length) return pts.map(([mx, my], i) => ({ translate: `${(mx * W).toFixed(2)}px ${(my * H).toFixed(2)}px`, offset: pts.length > 1 ? i / (pts.length - 1) : 1 }));
+    }
+    if (fx.rotate) return [{ rotate: "0deg" }, { rotate: `${fx.rotate}deg` }];
+    if (fx.scale) return [{ scale: "1 1" }, { scale: `${fx.scale[0]} ${fx.scale[1]}` }];
+    if (fx.color && !/^[0-9A-Fa-f]{6}$/.test(fx.color)) return [];
+    if (fx.color && fx.colorProp === "line") return [{ outline: `2px solid #${fx.color}00` }, { outline: `2px solid #${fx.color}` }];
+    if (fx.color && fx.colorProp === "text") return [{ webkitTextFillColor: "currentcolor" } as Keyframe, { webkitTextFillColor: `#${fx.color}` } as Keyframe];
+    if (fx.color) return [{ boxShadow: `inset 0 0 0 9999px #${fx.color}00` }, { boxShadow: `inset 0 0 0 9999px #${fx.color}` }];
+  }
   switch (a.cls === "emph" ? a.preset : a.preset ?? "appear") {
     case "pulse":
       return [{ scale: "1" }, { scale: "1.05" }, { scale: "1" }];
@@ -77,18 +134,84 @@ export function effectKeyframes(a: SlideAnimation, s: Shape | undefined, slide: 
   return a.cls === "exit" ? [...kf].reverse().map((k, i, arr) => ({ ...k, offset: k.offset !== undefined ? 1 - (k.offset as number) : i / (arr.length - 1) })) : kf;
 }
 
-/** Chạy hiệu ứng của bước `v.play` trên các phần tử [data-shape] trong `root`. Trả hàm hủy. */
-export function playStep(root: HTMLElement, v: AnimView, shapes: Shape[], size: { cx: number; cy: number }): () => void {
-  if (v.play === null || typeof (root as HTMLElement & { animate?: unknown }).animate !== "function") return () => {};
-  const { steps } = animationSteps(v.anims);
+/** Phát âm thanh nhúng của hiệu ứng (đường dẫn part) — trả hàm dừng. */
+export type SoundPlayer = (part: string) => (() => void) | void;
+
+/** Chạy hiệu ứng của bước đang chạy (`v.play` hoặc `v.iplay`) trên các phần tử [data-shape] trong `root`. Trả hàm hủy. */
+export function playStep(root: HTMLElement, v: AnimView, shapes: Shape[], size: { cx: number; cy: number }, sound?: SoundPlayer): () => void {
+  if (typeof (root as HTMLElement & { animate?: unknown }).animate !== "function") return () => {};
   const running: Animation[] = [];
-  for (const { anim, start } of steps[v.play] ?? []) {
-    const node = root.querySelector<HTMLElement>(`[data-shape="${CSS.escape(anim.target)}"]`);
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  for (const { anim, start } of playingEffects(v)) {
+    if (anim.fx?.soundPart && sound) {
+      const part = anim.fx.soundPart;
+      timers.push(setTimeout(() => void sound(part), start));
+    }
+    const node = root.querySelector<HTMLElement>(targetSelector(animTargetKey(anim)));
     if (!node) continue;
     const kf = effectKeyframes(anim, findShape(shapes, anim.target), size);
     if (!kf.length) continue;
-    const quick = anim.preset === "appear" || !anim.preset;
-    running.push(node.animate(kf, { duration: quick ? 1 : Math.max(1, anim.duration), delay: start, fill: anim.cls === "entr" ? "backwards" : anim.cls === "exit" ? "forwards" : "none", easing: quick ? "linear" : "ease-out" }));
+    const quick = anim.preset === "appear" || (!anim.preset && !anim.fx);
+    const fx = anim.fx;
+    // Đổi màu nền: áp lên lớp nền (phần tử con đầu) của hình.
+    const el = fx?.color && fx.colorProp !== "text" && !anim.preset && !fx.motion && !fx.rotate && !fx.scale ? (node.firstElementChild as HTMLElement | null) ?? node : node;
+    const iterations = fx?.repeat === "indefinite" ? Infinity : Math.max(1, fx?.repeat ?? 1) * (fx?.autoRev ? 2 : 1);
+    const total = Math.max(1, anim.duration);
+    const pass = fx?.autoRev ? total / 2 : total;
+    const additive = !!(anim.preset === "spin" || anim.preset === "grow" || (!anim.preset && fx && (fx.motion || fx.rotate || fx.scale)));
+    running.push(el.animate(kf, {
+      duration: quick ? 1 : Math.max(1, pass),
+      delay: start,
+      iterations,
+      direction: fx?.autoRev ? "alternate" : "normal",
+      composite: additive ? "add" : "replace",
+      fill: anim.cls === "entr" ? "backwards" : anim.cls === "exit" || additive || fx?.color ? "forwards" : "none",
+      easing: quick ? "linear" : "ease-out",
+    }));
   }
-  return () => running.forEach((r) => r.cancel());
+  // Âm thanh đã bắt đầu phát tiếp sang bước sau (như PowerPoint); chỉ hủy âm thanh chưa tới lượt.
+  return () => {
+    timers.forEach(clearTimeout);
+    running.forEach((r) => r.cancel());
+  };
+}
+
+/**
+ * Xem trước hoạt ảnh của slide trên vùng soạn ("Xem trước"): chạy lần lượt mọi bước chuỗi chính rồi trả về trạng thái soạn.
+ * `root` chứa các phần tử [data-shape]; trạng thái ẩn/giữ được áp bằng thẻ <style> tạm. Trả hàm dừng.
+ */
+export function previewAnimations(root: HTMLElement, anims: SlideAnimation[], shapes: Shape[], size: { cx: number; cy: number }, onEnd?: () => void): () => void {
+  const scope = `pv${Math.random().toString(36).slice(2, 8)}`;
+  root.setAttribute("data-anim-scope", scope);
+  const style = document.createElement("style");
+  root.appendChild(style);
+  const total = animationSteps(anims).steps.length;
+  let stopped = false;
+  let cancel: () => void = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finish = () => {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    cancel();
+    style.remove();
+    root.removeAttribute("data-anim-scope");
+    onEnd?.();
+  };
+  const run = (i: number) => {
+    if (stopped) return;
+    if (i >= total) {
+      timer = setTimeout(finish, 600);
+      return;
+    }
+    const v: AnimView = { anims, step: i + 1, play: i };
+    style.textContent = staticCss(v, scope, size);
+    cancel();
+    cancel = playStep(root, v, shapes, size);
+    const len = Math.max(0, ...(animationSteps(anims).steps[i] ?? []).map((e) => e.start + Math.max(1, e.anim.duration) * (e.anim.fx?.repeat === "indefinite" ? 1 : Math.max(1, e.anim.fx?.repeat ?? 1))));
+    timer = setTimeout(() => run(i + 1), Math.min(len, 20000) + 350);
+  };
+  style.textContent = staticCss({ anims, step: 0, play: null }, scope, size);
+  timer = setTimeout(() => run(0), 250);
+  return finish;
 }

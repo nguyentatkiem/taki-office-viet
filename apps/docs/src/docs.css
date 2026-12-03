@@ -261,3 +261,26 @@
 .dx-hf-text { width: 100%; box-sizing: border-box; font: 13px/1.4 "Times New Roman", "Noto Serif", serif; padding: 6px 8px; border: 1px solid var(--border-strong, #bbb); border-radius: 5px; resize: vertical; background: var(--surface, #fff); color: var(--text, #000); }
 .dx-hf-preview { padding: 6px 8px; font-family: "Times New Roman", serif; border: 1px dashed var(--border, #ccc); border-radius: 5px; margin-top: 6px; }
 .dx-hf-para { margin-bottom: 6px; }
+
+/* Dàn trang + chú thích cuối trang trên màn hình (pagination.ts, NotesLayer.tsx) */
+.dx-pgsp { display: block; pointer-events: none; user-select: none; }
+.dx-fnarea { position: absolute; font-family: "Times New Roman", "Noto Serif", serif; font-size: 9pt; line-height: 1.25; color: #000; z-index: 1; }
+.dx-fnmeasure { visibility: hidden; top: 0; left: 0; pointer-events: none; z-index: -1; }
+.dx-fnsep { width: 144pt; max-width: 40%; border-top: 0.5pt solid #000; height: 0; margin: 0 0 4px; }
+.dx-fnsep.is-cont { width: 100%; max-width: none; }
+.dx-fnote { cursor: pointer; padding: 0 0 2px; border-radius: 2px; }
+.dx-fnote p, .dx-fnote div { margin: 0; }
+.dx-fnote:hover { background: rgba(31, 78, 156, 0.07); }
+.dx-fnote .dx-fnlab, .dx-fnote sup { font-size: 70%; vertical-align: super; line-height: 0; }
+.dx-fnote.is-flash, .dx-doc .dx-noteref.is-flash { animation: dx-flash 1.2s ease-out; }
+@keyframes dx-flash { 0% { background: #ffe08a; } 100% { background: transparent; } }
+.dx-doc .dx-noteref { cursor: pointer; }
+.dx-doc .dx-field.dx-eq { background: none; padding: 0 1px; }
+.dx-doc .dx-field.dx-eq .katex { font-size: 1.05em; }
+.dx-note-edit, .dx-eq-edit { width: 100%; font-family: inherit; resize: vertical; }
+.dx-eq-edit, .dx-field-edit { font-family: ui-monospace, "DejaVu Sans Mono", monospace; }
+.dx-eq-preview { min-height: 48px; padding: 8px; border: 1px solid var(--line, #ddd); border-radius: 6px; margin-top: 8px; overflow-x: auto; background: #fff; color: #000; }
+.dx-eq-err { color: #b3261e; font-size: 12px; }
+.dx-eq-warn { color: #8a5a00; font-size: 12px; margin: 6px 0 0; }
+.dx-field-result { font-size: 13px; margin: 8px 0 0; }
+@media print { .dx-pgsp, .dx-fnarea { display: none; } }

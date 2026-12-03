@@ -1,6 +1,8 @@
 import JSZip from "jszip";
 import { sectionList } from "./headerfooter";
 import mammoth from "mammoth";
+import { base64ToBytes } from "./bytes";
+import { VectorSession, vectorPlaceholderUri } from "./emf";
 import type { PageSetup } from "./html-to-docx";
 import { applyReviewMarkers, parseComments, preprocessReviewXml, type CommentInfo } from "./review";
 import { annotateHtml, directAlignments, markDocumentXml, newPrefix, type DocxSource } from "./fidelity";
@@ -107,6 +109,31 @@ export async function inspectDocx(bytes: Uint8Array): Promise<{ warnings: Import
   return { warnings: [...warnings], page };
 }
 
+/**
+ * Ảnh EMF/WMF (Chromium không vẽ được) → SVG; không chuyển được → ô thay thế có ghi chú. Một phiên cho cả tài liệu:
+ * hạn chót chung, ảnh trùng nội dung chỉ chuyển một lần, tổng dung lượng ảnh vector có trần.
+ */
+function convertVectorImages(html: string): string {
+  const session = new VectorSession();
+  let budgetLeft = 60 * 1024 * 1024;
+  const seen = new Map<string, string | null>();
+  return html.replace(/(<img\b[^>]*?)\ssrc="data:image\/(x-emf|emf|x-wmf|wmf|x-msmetafile);base64,([^"]*)"/gi, (_m, head: string, kind: string, data: string) => {
+    let uri: string | null | undefined = seen.get(data);
+    if (uri === undefined) {
+      uri = null;
+      try {
+        const bytes = base64ToBytes(data);
+        budgetLeft -= bytes.length;
+        if (budgetLeft >= 0) uri = session.uri(bytes, /wmf|msmetafile/i.test(kind) ? "wmf" : "emf");
+      } catch {
+        uri = null;
+      }
+      seen.set(data, uri);
+    }
+    return `${head} data-tk-vector="${uri ? "1" : "0"}" src="${uri ?? vectorPlaceholderUri()}"`;
+  });
+}
+
 /** DOCX → HTML (ảnh nội tuyến dạng data URI) kèm cảnh báo năng lực. */
 export async function importDocx(bytes: Uint8Array, opts: ImportOptions = {}): Promise<ImportResult> {
   const info = await inspectDocx(bytes);
@@ -130,7 +157,7 @@ export async function importDocx(bytes: Uint8Array, opts: ImportOptions = {}): P
     input = await zip.generateAsync({ type: "uint8array" });
   }
   const res = await mammoth.convertToHtml(mammothInput(input), { styleMap: STYLE_MAP, includeDefaultStyleMap: true, ignoreEmptyParagraphs: false });
-  let html = hasReview ? applyReviewMarkers(res.value, revisions) : res.value;
+  let html = convertVectorImages(hasReview ? applyReviewMarkers(res.value, revisions) : res.value);
   const commentsXml = await zip.file("word/comments.xml")?.async("string");
   const extXml = await zip.file("word/commentsExtended.xml")?.async("string");
   const comments = commentsXml ? parseComments(commentsXml, extXml) : [];

@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { TakiError } from "@taki/core";
 import zlib from "node:zlib";
-import { ImageBatch, imageInfo, imagesToPdf, inflateCapped, requiresDecode, sniffImage, tiffPages } from "../src/index";
+import { ImageBatch, decodeTiffJpeg, imageInfo, imagesToPdf, inflateCapped, requiresDecode, sniffImage, tiffPages } from "../src/index";
 
 /** TIFF → PDF (PDF-05): tệp mẫu tạo lúc chạy bằng Pillow (libtiff) từ ảnh scan tiếng Việt hư cấu. */
 const tmp = mkdtempSync(path.join(os.tmpdir(), "taki-tiff-"));
@@ -221,6 +221,124 @@ describe.skipIf(!havePil)("TIFF · giải nén riêng khớp từng điểm ản
     const b = new Uint8Array(readFileSync(f));
     expect(tiffPages(b)[0].tiled).toBe(true);
     expect(samePixels(f, (await imagesToPdf([{ bytes: b }])).bytes)).toBeLessThanOrEqual(1);
+  });
+});
+
+describe.skipIf(!havePil)("TIFF · JPEG (nén 7) và PlanarConfiguration 2", () => {
+  const im = (args: string[], f: string) => {
+    try {
+      execFileSync("convert", [scan, ...args, f]);
+      return new Uint8Array(readFileSync(f));
+    } catch {
+      return null; // không có ImageMagick
+    }
+  };
+  /** So với ảnh tham chiếu do ImageMagick đổi sang PNG 8 bit (Pillow không đọc đúng RGB/xám 16 bit). */
+  const sameIM = (f: string, pdf: Uint8Array) => {
+    execFileSync("convert", [f, "-depth", "8", `${f}.ref.png`]);
+    return samePixels(`${f}.ref.png`, pdf);
+  };
+  it("JPEG kiểu mới (Pillow/libtiff, YCbCr, JPEGTables) → điểm ảnh gần đúng bản gốc", async () => {
+    for (const mode of ["RGB", "L"]) {
+      const b = makeTiff(`jpeg-${mode}.tif`, [{ mode, compression: "jpeg" }]);
+      const pg = tiffPages(b)[0];
+      expect(pg.compression).toBe(7);
+      const pdf = (await imagesToPdf([{ bytes: b }])).bytes;
+      // Bộ giải mã JPEG khác nhau làm tròn khác nhau một chút (pdf.js vs libjpeg)
+      expect(samePixels(path.join(tmp, `jpeg-${mode}.tif`), pdf)).toBeLessThanOrEqual(24);
+    }
+  });
+  it("JPEG chia ô 64×64 (ImageMagick)", async () => {
+    const f = path.join(tmp, "jpeg-tiled.tif");
+    const b = im(["-define", "tiff:tile-geometry=64x64", "-compress", "JPEG", "-quality", "92"], f);
+    if (!b) return;
+    expect(tiffPages(b)[0]).toMatchObject({ compression: 7, tiled: true });
+    expect(samePixels(f, (await imagesToPdf([{ bytes: b }])).bytes)).toBeLessThanOrEqual(24);
+  });
+  it("PlanarConfiguration 2: RGB LZW + predictor, RGB 16 bit big-endian, chia ô", async () => {
+    const cases: [string, string[]][] = [
+      ["planar-lzw.tif", ["-type", "TrueColor", "-interlace", "plane", "-define", "tiff:predictor=2", "-compress", "LZW"]],
+      ["planar-16.tif", ["-type", "TrueColor", "-interlace", "plane", "-depth", "16", "-endian", "MSB", "-compress", "Zip"]],
+      ["planar-tiled.tif", ["-type", "TrueColor", "-interlace", "plane", "-define", "tiff:tile-geometry=64x64", "-compress", "None"]],
+    ];
+    for (const [name, args] of cases) {
+      const f = path.join(tmp, name);
+      const b = im(args, f);
+      if (!b) return;
+      expect(tiffPages(b)[0].planar).toBe(true);
+      expect(sameIM(f, (await imagesToPdf([{ bytes: b }])).bytes), name).toBeLessThanOrEqual(1);
+    }
+  });
+  it("đối chiếu với ImageMagick (rà soát 4): planar 16 bit + predictor LSB/MSB, ô lẻ, JPEG dải/ô lẻ, xám, không lấy mẫu con, CMYK", async () => {
+    const crop = ["-crop", "301x97+0+0", "+repage"];
+    const cases: [string, string[], number][] = [
+      ["r4-p16pred-lsb.tif", [...crop, "-type", "TrueColor", "-interlace", "plane", "-depth", "16", "-endian", "LSB", "-define", "tiff:predictor=2", "-compress", "LZW"], 1],
+      ["r4-p16pred-msb.tif", [...crop, "-type", "TrueColor", "-interlace", "plane", "-depth", "16", "-endian", "MSB", "-define", "tiff:predictor=2", "-compress", "Zip"], 1],
+      ["r4-ptile-odd.tif", [...crop, "-type", "TrueColor", "-interlace", "plane", "-depth", "16", "-define", "tiff:tile-geometry=64x48", "-compress", "None"], 1],
+      ["r4-jpeg-rps.tif", [...crop, "-type", "TrueColor", "-define", "tiff:rows-per-strip=16", "-compress", "JPEG"], 2],
+      ["r4-jpeg-tile-odd.tif", [...crop, "-type", "TrueColor", "-define", "tiff:tile-geometry=32x32", "-compress", "JPEG"], 2],
+      ["r4-jpeg-gray-odd.tif", [...crop, "-type", "Grayscale", "-define", "tiff:rows-per-strip=8", "-compress", "JPEG"], 2],
+      ["r4-jpeg-rgb-nosub.tif", [...crop, "-type", "TrueColor", "-sampling-factor", "1x1", "-compress", "JPEG"], 2],
+      ["r4-cmyk-planar.tif", [...crop, "-colorspace", "CMYK", "-interlace", "plane", "-compress", "LZW"], 1],
+    ];
+    for (const [name, args, tol] of cases) {
+      const f = path.join(tmp, name);
+      const b = im(args, f);
+      if (!b) return;
+      expect(sameIM(f, (await imagesToPdf([{ bytes: b }])).bytes), name).toBeLessThanOrEqual(tol);
+    }
+  });
+  it("JPEG lũy tiến quá nhiều lượt quét trong TIFF → từ chối trước khi giải mã", () => {
+    const f = path.join(tmp, "r4-prog.jpg");
+    try {
+      execFileSync("convert", [scan, "-crop", "64x64+0+0", "+repage", "-type", "TrueColor", "-interlace", "JPEG", f]);
+    } catch {
+      return;
+    }
+    const jpg = new Uint8Array(readFileSync(f));
+    expect(decodeTiffJpeg(jpg, { off: 0, len: jpg.length }, undefined, 64, 64, 64, 3).length).toBeGreaterThanOrEqual(64 * 64 * 3);
+    const pad = new Uint8Array(100 * 4);
+    for (let k = 0; k < 100; k++) pad.set([0xff, 0xda, 0, 2], k * 4);
+    const bomb = new Uint8Array(jpg.length + pad.length);
+    bomb.set(jpg.subarray(0, jpg.length - 2));
+    bomb.set(pad, jpg.length - 2);
+    bomb.set(jpg.subarray(jpg.length - 2), jpg.length - 2 + pad.length);
+    expect(() => decodeTiffJpeg(bomb, { off: 0, len: bomb.length }, undefined, 64, 64, 64, 3)).toThrow(/image.tiffJpeg/);
+  });
+  it("16 bit big-endian LZW (thứ tự byte giữ đúng sau khi giải nén riêng)", async () => {
+    const f = path.join(tmp, "be16.tif");
+    const b = im(["-type", "TrueColor", "-depth", "16", "-endian", "MSB", "-compress", "LZW"], f);
+    if (!b) return;
+    expect(sameIM(f, (await imagesToPdf([{ bytes: b }])).bytes)).toBeLessThanOrEqual(1);
+  });
+  it("JPEG trong TIFF khai SOF khổng lồ / hỏng → từ chối trước khi giải mã; đột biến: chỉ TakiError", async () => {
+    const b = makeTiff("jpeg-bomb.tif", [{ mode: "RGB", compression: "jpeg" }]);
+    const pg = tiffPages(b)[0];
+    const c = pg.chunks[0];
+    // Tìm SOF0 trong dải đầu và sửa kích thước thành 60000×60000.
+    const bomb = b.slice();
+    for (let i = c.off; i < c.off + c.len - 9; i++)
+      if (bomb[i] === 0xff && bomb[i + 1] === 0xc0) {
+        bomb[i + 5] = 0xea;
+        bomb[i + 6] = 0x60;
+        bomb[i + 7] = 0xea;
+        bomb[i + 8] = 0x60;
+        break;
+      }
+    const t = Date.now();
+    await expect(imagesToPdf([{ bytes: bomb }])).rejects.toMatchObject({ detail: "image.tiffJpeg" });
+    expect(Date.now() - t).toBeLessThan(2000);
+    let seed = 9;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    for (let k = 0; k < 150; k++) {
+      const m = b.slice();
+      for (let j = 0; j < 6; j++) m[c.off + Math.floor(rnd() * c.len)] = Math.floor(rnd() * 256);
+      try {
+        await imagesToPdf([{ bytes: m }]);
+      } catch (e) {
+        expect(e).toBeInstanceOf(TakiError);
+      }
+    }
   });
 });
 

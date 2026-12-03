@@ -1,15 +1,17 @@
 /**
  * Word 97–2003 (.doc/.dot) → mô hình trung gian: bảng mảnh (piece table), định dạng ký tự (CHPX), đoạn (PAPX), kiểu (STSH),
  * danh sách, bảng (độ rộng cột), ảnh nội dòng PNG/JPEG/DIB (luồng Data) — [MS-DOC].
- * Không chuyển: đầu/chân trang, chú thích, hình vẽ nổi (Office Art), ảnh EMF/WMF.
+ * Phần (PlcfSed/SEPX: khổ giấy, hướng, lề, trang đầu riêng), đầu/chân trang (PlcfHdd: chẵn/lẻ/trang đầu, kế thừa phần
+ * trước), chú thích cuối trang/cuối tài liệu (PlcffndRef/Txt, PlcfendRef/Txt), nền ô bảng (SHD), ảnh EMF/WMF (giữ dạng siêu tệp).
+ * Không chuyển: hình vẽ nổi (Office Art), hộp chữ, chú thích lề (comment).
  */
 import { Cfb } from "./cfb";
-import { applyChp, applyPap, readInlineImage, readLists, readStyles, type CharProps, type ParaProps } from "./docfmt";
-import type { Run } from "./model";
+import { applyChp, applyPap, docBlipStore, eachSprm, INFLATE_BUDGET, readInlineImage, readLists, readStyles, type BlipImage, type CharProps, type ListFormat, type ParaProps } from "./docfmt";
+import type { FieldRun, NoteRefRun, Run } from "./model";
 
 export class DocError extends Error {}
 
-export type DocRunOut = Run | { image: Uint8Array; ext: "png" | "jpg" | "bmp"; widthPx: number; heightPx: number };
+export type DocRunOut = Run | { image: Uint8Array; ext: "png" | "jpg" | "bmp" | "emf" | "wmf"; widthPx: number; heightPx: number } | NoteRefRun | FieldRun;
 export interface DocPara {
   type: "p";
   /** Chữ thuần của đoạn (để tương thích/kiểm thử). */
@@ -17,11 +19,22 @@ export interface DocPara {
   runs: DocRunOut[];
   align?: "left" | "center" | "right" | "justify";
   heading?: 1 | 2 | 3 | 4 | 5 | 6;
-  list?: { level: number; ordered: boolean };
+  list?: { level: number; ordered: boolean; id?: number; format?: Exclude<ListFormat, "bullet"> };
   indent?: { left?: number; right?: number; firstLine?: number; hanging?: number };
   spacing?: { before?: number; after?: number; line?: number; lineRule?: "auto" | "exact" | "atLeast" };
+  pageBreakBefore?: boolean;
 }
-export type DocBlock = DocPara | { type: "table"; rows: DocPara[][][]; colWidthsTw?: number[]; spans?: number[][] };
+export type DocBlock = DocPara | { type: "table"; rows: DocPara[][][]; colWidthsTw?: number[]; spans?: number[][]; shades?: (string | undefined)[][] };
+export type DocHeaderSet = { default?: DocBlock[]; first?: DocBlock[]; even?: DocBlock[] };
+export interface DocSection {
+  /** Phần gồm các khối blocks[trước đó, blockEnd). */
+  blockEnd: number;
+  page: { widthTw: number; heightTw: number; landscape: boolean; margin: { top: number; right: number; bottom: number; left: number; header: number; footer: number } };
+  titlePage: boolean;
+  start: "continuous" | "nextPage" | "evenPage" | "oddPage";
+  headers: DocHeaderSet;
+  footers: DocHeaderSet;
+}
 
 export interface DocText {
   /** Đoạn văn và bảng theo thứ tự (bảng dựng lại từ dấu kết thúc ô/hàng). */
@@ -35,8 +48,13 @@ export interface DocText {
   images: number;
   /** Có bảng. */
   tables: boolean;
-  /** Có header/footer/chú thích không được chuyển. */
+  /** Có đầu/chân trang hoặc chú thích không chuyển được (cấu trúc hỏng hoặc vượt ngân sách). */
   extraStories: boolean;
+  /** Các phần theo thứ tự (luôn ≥ 1 khi đọc được). */
+  sections: DocSection[];
+  evenAndOdd: boolean;
+  footnotes: Map<number, DocPara[]>;
+  endnotes: Map<number, DocPara[]>;
 }
 
 const CP1252: Record<number, number> = {
@@ -61,7 +79,7 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
   const flags = dv.getUint16(0x0a, true);
   const encrypted = (flags & 0x0100) !== 0;
   const macros = cfb.has("Macros") || cfb.has("_VBA_PROJECT");
-  const base = { fonts: [] as string[], encrypted, macros, objects: 0, images: 0, tables: false, extraStories: false };
+  const base = { fonts: [] as string[], encrypted, macros, objects: 0, images: 0, tables: false, extraStories: false, sections: [] as DocSection[], evenAndOdd: false, footnotes: new Map<number, DocPara[]>(), endnotes: new Map<number, DocPara[]>() };
   if (encrypted) return { ...base, blocks: [] };
   const tableName = flags & 0x0200 ? "1Table" : "0Table";
   const table = cfb.read(tableName);
@@ -77,13 +95,22 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
   const ccpText = dv.getInt32(lwOff + 3 * 4, true);
   const ccpFtn = dv.getInt32(lwOff + 4 * 4, true);
   const ccpHdd = dv.getInt32(lwOff + 5 * 4, true);
+  const lw = (i: number) => (i < cslw ? Math.max(0, dv.getInt32(lwOff + i * 4, true)) : 0);
+  const ccpMcr = lw(6);
+  const ccpAtn = lw(7);
+  const ccpEdn = lw(8);
   off = lwOff + cslw * 4;
   const cbRgFcLcb = dv.getUint16(off, true);
   const fcLcb = off + 2;
   const pair = (i: number) => (i < cbRgFcLcb ? { fc: dv.getUint32(fcLcb + i * 8, true), lcb: dv.getUint32(fcLcb + i * 8 + 4, true) } : { fc: 0, lcb: 0 });
   const clx = pair(33);
   const ffn = pair(15);
-  base.extraStories = ccpFtn > 0 || ccpHdd > 0;
+  if (ccpText < 0 || ccpText > MAX_CHARS) throw new DocError("tooLarge");
+  // Vị trí bắt đầu các mạch chữ (story) trong không gian CP: chính, chú thích, đầu/chân trang, macro, comment, chú thích cuối.
+  const ftnStart = ccpText;
+  const hddStart = ftnStart + Math.max(0, ccpFtn);
+  const ednStart = hddStart + Math.max(0, ccpHdd) + ccpMcr + ccpAtn;
+  const cpWanted = Math.min(MAX_CHARS, ednStart + ccpEdn + 1);
 
   // Phông chữ (SttbfFfn): chỉ số ftc → tên.
   const ffnNames: string[] = [];
@@ -128,15 +155,19 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
   let text = "";
   /** Ánh xạ vị trí ký tự → offset trong WordDocument (để tra thuộc tính đoạn). */
   const pieces: { cp: number; len: number; off: number; step: number }[] = [];
-  for (let i = 0; i < n && text.length < ccpText; i++) {
+  for (let i = 0; i < n && text.length < cpWanted; i++) {
     const fcRaw = tdv.getUint32(pcdOff + i * 8 + 2, true);
     const compressed = (fcRaw & 0x40000000) !== 0;
     const fc = fcRaw & 0x3fffffff;
-    const len = Math.max(0, Math.min(cps[i + 1] - cps[i], ccpText - text.length, MAX_CHARS));
+    const len = Math.max(0, Math.min(cps[i + 1] - cps[i], cpWanted - text.length, MAX_CHARS));
     pieces.push({ cp: text.length, len, off: compressed ? fc / 2 : fc, step: compressed ? 1 : 2 });
     if (compressed) {
       const start = fc / 2;
-      if (start + len > wd.length) throw new DocError("pieceOutOfRange");
+      if (start + len > wd.length) {
+        // Mảnh ngoài phạm vi: lỗi nếu thuộc phần chính; nếu thuộc mạch phụ thì dừng ở đây.
+        if (text.length < ccpText) throw new DocError("pieceOutOfRange");
+        break;
+      }
       let s = "";
       for (let k = 0; k < len; k++) {
         const b = wd[start + k];
@@ -144,7 +175,10 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
       }
       text += s;
     } else {
-      if (fc + len * 2 > wd.length) throw new DocError("pieceOutOfRange");
+      if (fc + len * 2 > wd.length) {
+        if (text.length < ccpText) throw new DocError("pieceOutOfRange");
+        break;
+      }
       let s = "";
       for (let k = 0; k < len; k++) s += String.fromCharCode(dv.getUint16(fc + k * 2, true));
       text += s;
@@ -158,6 +192,29 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
   const chpx = readChpxRuns(wd, table, pair(12));
   const listOrdered = readLists(table, pair(73), pair(74));
   const dataStream = cfb.read("Data");
+  // Ảnh đặt qua kho BStore (Word 2000+/LibreOffice): pib trong hình nội dòng → FBSE trong DggInfo (cặp 50).
+  // Hình nổi (ký tự 0x08) trong phần chính: PlcSpaMom (cặp 40) — cp + FSPA 26 byte (spid, khung twip).
+  const spa = new Map<number, { spid: number; w: number; h: number }>();
+  try {
+    const sp = pair(40);
+    const nSpa = (sp.lcb - 4) / 30;
+    if (Number.isInteger(nSpa) && nSpa > 0 && sp.fc + sp.lcb <= table.length) {
+      for (let i = 0; i < nSpa && i < 10_000; i++) {
+        const q = sp.fc + (nSpa + 1) * 4 + i * 26;
+        spa.set(tdv.getInt32(sp.fc + i * 4, true), { spid: tdv.getUint32(q, true), w: tdv.getInt32(q + 12, true) - tdv.getInt32(q + 4, true), h: tdv.getInt32(q + 16, true) - tdv.getInt32(q + 8, true) });
+      }
+    }
+  } catch {
+    spa.clear();
+  }
+  const inflate = { left: INFLATE_BUDGET };
+  const store = docBlipStore(table, pair(50), wd, { left: IMAGE_BUDGET }, MAX_IMAGE, inflate);
+  // Ảnh nội dòng ghi nhớ theo picLocation (nhiều ký tự ảnh trỏ cùng PICF: đọc/giải nén một lần).
+  const inlineMemo = new Map<number, (BlipImage & { widthPx: number; heightPx: number }) | null>();
+  const inlineAt = (fc: number) => {
+    if (!inlineMemo.has(fc)) inlineMemo.set(fc, dataStream ? readInlineImage(dataStream, fc, MAX_IMAGE, store.byPib, store.pibOfSpid, inflate) : null);
+    return inlineMemo.get(fc)!;
+  };
   let imageBytes = 0;
   // Tra cứu nhị phân (mảnh theo cp tăng dần; PAPX/CHPX đã sắp theo fc).
   const fcOf = (cp: number): number => {
@@ -211,150 +268,350 @@ export function readDoc(bytes: Uint8Array, cfb = new Cfb(bytes)): DocText {
   });
   const runKey = (r: Run) => `${r.bold ? 1 : 0}${r.italic ? 1 : 0}${r.underline ? 1 : 0}${r.strike ? 1 : 0}|${r.color ?? ""}|${r.sizePt ?? ""}|${r.font ?? ""}`;
 
-  // Đoạn đang dựng.
-  let runs: DocRunOut[] = [];
-  let curText = "";
-  let curRun: Run | null = null;
-  let paraStartCp = 0;
-  const pushChar = (s: string, c: CharProps) => {
-    const r = toRun(s, c);
-    if (curRun && runKey(curRun) === runKey(r)) curRun.text += s;
-    else {
-      curRun = r;
-      runs.push(r);
+  /** Ngân sách ký tự cho mọi lần đọc mạch chữ (PlcfHdd/PlcffndTxt hỏng có thể trỏ nhiều lần vào cùng một vùng). */
+  let parseBudget = MAX_CHARS * 2;
+  const noteRefs = new Map<number, NoteRefRun>();
+  /** Đọc một mạch chữ [start, end) → khối. Ngoài phạm vi hoặc hết ngân sách → rỗng. */
+  const parseRange = (start: number, end: number, story: "main" | "hdr" | "note"): DocBlock[] => {
+    end = Math.min(end, text.length);
+    if (!(start >= 0 && end > start)) return [];
+    if (end - start > parseBudget) {
+      base.extraStories = true;
+      return [];
     }
-    curText += s;
-  };
-  const finishPara = (markCp: number): DocPara => {
-    const pp = paraAt(markCp) ?? paraAt(paraStartCp);
-    const para: DocPara = { type: "p", text: curText, runs: runs.filter((r) => !("text" in r) || r.text) };
-    if (pp) {
-      const h = styles.heading(pp.istd) ?? (pp.outline !== undefined && pp.outline < 9 ? pp.outline + 1 : undefined);
-      if (h && h <= 6) para.heading = h as DocPara["heading"];
-      if (pp.align && pp.align !== "left") para.align = pp.align;
-      if (pp.ilfo && pp.ilfo > 0 && pp.ilfo < 2047) para.list = { level: Math.min(pp.ilvl ?? 0, 8), ordered: listOrdered(pp.ilfo, pp.ilvl ?? 0) ?? false };
+    parseBudget -= end - start;
+    // Đoạn đang dựng.
+    let runs: DocRunOut[] = [];
+    let curText = "";
+    let curRun: Run | null = null;
+    let paraStartCp = start;
+    const pushChar = (s: string, c: CharProps) => {
+      const r = toRun(s, c);
+      if (curRun && runKey(curRun) === runKey(r)) curRun.text += s;
       else {
-        const ind: NonNullable<DocPara["indent"]> = {};
-        if (pp.left) ind.left = pp.left;
-        if (pp.right) ind.right = pp.right;
-        if (pp.firstLine && pp.firstLine > 0) ind.firstLine = pp.firstLine;
-        else if (pp.firstLine && pp.firstLine < 0) ind.hanging = -pp.firstLine;
-        if (Object.keys(ind).length) para.indent = ind;
+        curRun = r;
+        runs.push(r);
       }
-      const sp: NonNullable<DocPara["spacing"]> = {};
-      if (pp.before) sp.before = pp.before;
-      if (pp.after) sp.after = pp.after;
-      if (pp.line && pp.line.value > 0 && !(pp.line.rule === "auto" && pp.line.value === 240)) {
-        sp.line = pp.line.value;
-        sp.lineRule = pp.line.rule;
+      curText += s;
+    };
+    const finishPara = (markCp: number): DocPara => {
+      const pp = paraAt(markCp) ?? paraAt(paraStartCp);
+      const para: DocPara = { type: "p", text: curText, runs: runs.filter((r) => !("text" in r) || r.text) };
+      if (pp) {
+        const h = styles.heading(pp.istd) ?? (pp.outline !== undefined && pp.outline < 9 ? pp.outline + 1 : undefined);
+        if (h && h <= 6) para.heading = h as DocPara["heading"];
+        if (pp.align && pp.align !== "left") para.align = pp.align;
+        if (pp.pageBreakBefore) para.pageBreakBefore = true;
+      const fmt = pp.ilfo && pp.ilfo > 0 && pp.ilfo < 2047 ? listOrdered(pp.ilfo, pp.ilvl ?? 0) : null;
+      if (fmt !== null) para.list = { level: Math.min(pp.ilvl ?? 0, 8), ordered: !!fmt && fmt !== "bullet", ...(fmt && fmt !== "bullet" ? { id: pp.ilfo, format: fmt } : {}) };
+        else {
+          const ind: NonNullable<DocPara["indent"]> = {};
+          if (pp.left) ind.left = pp.left;
+          if (pp.right) ind.right = pp.right;
+          if (pp.firstLine && pp.firstLine > 0) ind.firstLine = pp.firstLine;
+          else if (pp.firstLine && pp.firstLine < 0) ind.hanging = -pp.firstLine;
+          if (Object.keys(ind).length) para.indent = ind;
+        }
+        const sp: NonNullable<DocPara["spacing"]> = {};
+        if (pp.before) sp.before = pp.before;
+        if (pp.after) sp.after = pp.after;
+        if (pp.line && pp.line.value > 0 && !(pp.line.rule === "auto" && pp.line.value === 240)) {
+          sp.line = pp.line.value;
+          sp.lineRule = pp.line.rule;
+        }
+        if (Object.keys(sp).length) para.spacing = sp;
       }
-      if (Object.keys(sp).length) para.spacing = sp;
+      runs = [];
+      curText = "";
+      curRun = null;
+      paraStartCp = markCp + 1;
+      return para;
+    };
+
+    // Trường: \x13 mã \x14 kết quả \x15 → giữ kết quả (lồng nhau được).
+    const blocks: DocBlock[] = [];
+    let cellParas: DocPara[] = [];
+    let row: DocPara[][] = [];
+    let rows: DocPara[][][] = [];
+    let expectedCols: number | null = null;
+    // Mép ô từng hàng (sprmTDefTable) → lưới cột chung + số cột gộp mỗi ô (ô gộp ngang).
+    let rowEdges: (number[] | null)[] = [];
+    let rowShades: ((string | undefined)[] | null)[] = [];
+    const flushTable = () => {
+      if (row.length) {
+        rows.push(row);
+        rowEdges.push(null);
+        rowShades.push(null);
+      }
+      if (rows.length) {
+        const shades = rowShades.some((r) => r?.some(Boolean)) && rowShades.length === rows.length ? rowShades.map((r, i) => rows[i].map((_, ci) => r?.[ci])) : undefined;
+        blocks.push({ type: "table", rows, ...tableGrid(rows, rowEdges), ...(shades ? { shades } : {}) });
+      }
+      rows = [];
+      row = [];
+      cellParas = [];
+      rowEdges = [];
+      rowShades = [];
+      expectedCols = null;
+    };
+    // Trường lồng nhau: ngăn xếp cờ "đang ở phần mã" + bộ đếm số tầng đang ở phần mã (O(1) mỗi ký tự).
+    const stack: boolean[] = [];
+    /** Mã trường đang đọc (tầng trên cùng) — nhận PAGE/NUMPAGES ở đầu/chân trang. */
+    const codes: string[] = [];
+    let codeDepth = 0;
+    const MAX_FIELD_DEPTH = 10_000;
+    let istd = 0;
+    let shapeImageCp = -2;
+    for (let cp = start; cp < end; cp++) {
+      const ch = text[cp];
+      const c = ch.charCodeAt(0);
+      if (cp === paraStartCp) istd = paraAt(cp)?.istd ?? 0;
+      if (c === 0x13) {
+        if (stack.length >= MAX_FIELD_DEPTH) throw new DocError("tooManyFields");
+        stack.push(true);
+        codes.push("");
+        codeDepth++;
+        continue;
+      }
+      if (c === 0x14) {
+        if (stack.length && stack[stack.length - 1]) {
+          const code = codes[codes.length - 1].trim().toUpperCase();
+          const field = story === "hdr" && codeDepth === 1 ? (/^PAGE\b/.test(code) ? "page" : /^(NUMPAGES|SECTIONPAGES)\b/.test(code) ? "numpages" : null) : null;
+          if (field) {
+            // Trường số trang ở đầu/chân trang: thay kết quả lưu sẵn bằng trường thật (kết quả bị bỏ qua như phần mã).
+            runs.push({ field });
+            curRun = null;
+            continue;
+          }
+          stack[stack.length - 1] = false;
+          codeDepth--;
+        }
+        continue;
+      }
+      if (c === 0x15) {
+        codes.pop();
+        if (stack.length && stack.pop()) codeDepth--;
+        continue;
+      }
+      if (codeDepth > 0) {
+        const top = codes.length - 1;
+        if (stack[top] && codes[top].length < 64) codes[top] += ch;
+        continue;
+      }
+      if (c === 0x02 && story === "main") {
+        // Dấu chú thích tự đánh số (PlcffndRef/PlcfendRef trỏ đúng vị trí này).
+        const fn = noteRefs.get(cp);
+        if (fn) {
+          runs.push(fn);
+          curRun = null;
+          continue;
+        }
+      }
+      if (c === 0x01 || c === 0x08) {
+        // Trường SHAPE: "\x08\x01" — ảnh nội dòng 0x01 chỉ là bản dự phòng của hình 0x08 vừa chuyển.
+        if (c === 0x01 && shapeImageCp === cp - 1) continue;
+        const chp = c === 0x01 ? chpAt(cp, istd) : null;
+        let img = chp?.picLocation !== undefined && dataStream && imageBytes < IMAGE_BUDGET ? inlineAt(chp.picLocation) : null;
+        if (c === 0x08 && story === "main" && imageBytes < IMAGE_BUDGET) {
+          // Ảnh nổi: đặt nội dòng tại điểm neo, giữ kích thước khung (hình vẽ không phải ảnh thì vẫn bỏ).
+          const f = spa.get(cp);
+          const pib = f ? store.pibOfSpid(f.spid) : undefined;
+          const bi = pib ? store.byPib(pib) : null;
+          if (bi && f) img = { ...bi, widthPx: Math.max(1, Math.round(Math.abs(f.w) / 15)), heightPx: Math.max(1, Math.round(Math.abs(f.h) / 15)) };
+        }
+        if (img && imageBytes + img.data.length <= IMAGE_BUDGET) {
+          if (c === 0x08) shapeImageCp = cp;
+          imageBytes += img.data.length;
+          runs.push({ image: img.data, ext: img.ext, widthPx: Math.min(img.widthPx, 1600), heightPx: Math.min(img.heightPx, 2400) });
+          curRun = null;
+          base.images++;
+        } else base.objects++;
+        continue;
+      }
+      if (c === 0x07) {
+        base.tables = true;
+        // Dấu kết thúc hàng: đoạn có thuộc tính fTtp (đọc từ PAPX); không đọc được thì đoán theo số cột.
+        const ttp = isRowEnd(cp);
+        const cellEmpty = !curText && !runs.length && !cellParas.length;
+        const para = finishPara(cp);
+        if (ttp === true || (ttp === null && cellEmpty && row.length > 0 && (expectedCols === null || row.length >= expectedCols))) {
+          const edges = ttp === true ? paraAt(cp)?.colEdges : undefined;
+          rowEdges.push(edges && edges.length === row.length + 1 && edges.every((e, i) => i === 0 || (e > edges[i - 1] && e - edges[i - 1] < 31680)) ? edges : null);
+          rowShades.push(ttp === true ? (paraAt(cp)?.cellShades ?? null) : null);
+          rows.push(row);
+          expectedCols ??= row.length;
+          row = [];
+          cellParas = [];
+        } else {
+          row.push([...cellParas, para]);
+          cellParas = [];
+        }
+        continue;
+      }
+      if (c === 0x0d || c === 0x0c || c === 0x0e) {
+        const para = finishPara(cp);
+        if (row.length > 0 || cellParas.length > 0 || (paraAt(cp)?.inTable && rows.length + row.length > 0)) cellParas.push(para);
+        else {
+          if (rows.length) flushTable();
+          blocks.push(para);
+        }
+        continue;
+      }
+      const chp = chpAt(cp, istd);
+      if (chp.hidden) continue;
+      if (c === 0x0b) pushChar("\n", chp);
+      else if (c === 0x1e) pushChar("\u2011", chp);
+      else if (c === 0x1f || c < 0x09 || (c >= 0x10 && c <= 0x1d) || c === 0xfffe || c === 0xffff) continue;
+      else pushChar(ch, chp);
     }
-    runs = [];
-    curText = "";
-    curRun = null;
-    paraStartCp = markCp + 1;
-    return para;
+    if (curText || runs.length) cellParas.push(finishPara(end - 1));
+    if (rows.length || row.length) flushTable();
+    else for (const p of cellParas) blocks.push(p);
+    while (blocks.length && blocks[blocks.length - 1].type === "p" && !(blocks[blocks.length - 1] as DocPara).runs.length) blocks.pop();
+    return blocks;
   };
 
-  // Trường: \x13 mã \x14 kết quả \x15 → giữ kết quả (lồng nhau được).
-  const blocks: DocBlock[] = [];
-  let cellParas: DocPara[] = [];
-  let row: DocPara[][] = [];
-  let rows: DocPara[][][] = [];
-  let expectedCols: number | null = null;
-  // Mép ô từng hàng (sprmTDefTable) → lưới cột chung + số cột gộp mỗi ô (ô gộp ngang).
-  let rowEdges: (number[] | null)[] = [];
-  const flushTable = () => {
-    if (row.length) {
-      rows.push(row);
-      rowEdges.push(null);
+  // Chú thích: PLC tham chiếu (cp trong phần chính, FRD 2 byte) + PLC nội dung (cp tương đối trong mạch chú thích).
+  const readNotes = (refPair: { fc: number; lcb: number }, txtPair: { fc: number; lcb: number }, storyStart: number, storyLen: number, endnote: boolean, into: Map<number, DocPara[]>) => {
+    try {
+      if (refPair.lcb < 6 || txtPair.lcb < 8 || refPair.fc + refPair.lcb > table.length || txtPair.fc + txtPair.lcb > table.length) return;
+      const nRef = (refPair.lcb - 4) / 6;
+      const nTxt = txtPair.lcb / 4 - 1;
+      if (!Number.isInteger(nRef) || !Number.isInteger(nTxt) || nTxt < nRef) return;
+      for (let i = 0; i < nRef && i < 10_000; i++) {
+        const cp = tdv.getInt32(refPair.fc + i * 4, true);
+        const auto = tdv.getInt16(refPair.fc + (nRef + 1) * 4 + i * 2, true);
+        const a = tdv.getInt32(txtPair.fc + i * 4, true);
+        const b = tdv.getInt32(txtPair.fc + (i + 1) * 4, true);
+        if (cp < 0 || cp >= ccpText || auto === 0 || !(a >= 0 && b > a && b <= storyLen)) continue;
+        // Mỗi chú thích đọc riêng: lỗi ở một chú thích không làm mất các chú thích sau; dấu tham chiếu chỉ ghi khi đọc được nội dung.
+        let paras: DocPara[];
+        try {
+          paras = parseRange(storyStart + a, storyStart + b, "note").flatMap((bl) => (bl.type === "p" ? [bl] : bl.rows.flat(2)));
+        } catch {
+          base.extraStories = true;
+          continue;
+        }
+        // Sau dấu chú thích thường có tab/khoảng trắng: bộ ghi tự thêm dấu, nên bỏ khoảng trắng đầu.
+        const r0 = paras[0]?.runs[0];
+        if (r0 && "text" in r0) r0.text = r0.text.replace(/^[\t ]+/, "");
+        const id = into.size + 1;
+        into.set(id, paras.length ? paras : [{ type: "p", text: "", runs: [] }]);
+        noteRefs.set(cp, endnote ? { noteRef: id, endnote: true } : { noteRef: id });
+      }
+    } catch {
+      base.extraStories = true;
     }
-    if (rows.length) blocks.push({ type: "table", rows, ...tableGrid(rows, rowEdges) });
-    rows = [];
-    row = [];
-    cellParas = [];
-    rowEdges = [];
-    expectedCols = null;
   };
-  // Trường lồng nhau: ngăn xếp cờ "đang ở phần mã" + bộ đếm số tầng đang ở phần mã (O(1) mỗi ký tự).
-  const stack: boolean[] = [];
-  let codeDepth = 0;
-  const MAX_FIELD_DEPTH = 10_000;
-  let istd = 0;
-  for (let cp = 0; cp < text.length; cp++) {
-    const ch = text[cp];
-    const c = ch.charCodeAt(0);
-    if (cp === paraStartCp) istd = paraAt(cp)?.istd ?? 0;
-    if (c === 0x13) {
-      if (stack.length >= MAX_FIELD_DEPTH) throw new DocError("tooManyFields");
-      stack.push(true);
-      codeDepth++;
-      continue;
-    }
-    if (c === 0x14) {
-      if (stack.length && stack[stack.length - 1]) {
-        stack[stack.length - 1] = false;
-        codeDepth--;
+  if (ccpFtn > 0) readNotes(pair(2), pair(3), ftnStart, ccpFtn, false, base.footnotes);
+  if (ccpEdn > 0) readNotes(pair(46), pair(47), ednStart, ccpEdn, true, base.endnotes);
+  if ((ccpFtn > 0 && !base.footnotes.size) || (ccpEdn > 0 && !base.endnotes.size)) base.extraStories = true;
+
+  // Phần: PlcfSed (cp + SED 12 byte: fcSepx tại byte 2) → SEPX trong WordDocument (cb 2 byte + grpprl).
+  const sedPlc = pair(6);
+  const secs: { cpEnd: number; sepx: number }[] = [];
+  try {
+    const ns = (sedPlc.lcb - 4) / 16;
+    if (Number.isInteger(ns) && ns >= 1 && sedPlc.fc + sedPlc.lcb <= table.length) {
+      let prev = 0;
+      for (let i = 0; i < ns && i < 1000; i++) {
+        const cpEnd = tdv.getInt32(sedPlc.fc + (i + 1) * 4, true);
+        if (cpEnd <= prev || prev >= ccpText) break;
+        secs.push({ cpEnd: Math.min(cpEnd, ccpText), sepx: tdv.getUint32(sedPlc.fc + (ns + 1) * 4 + i * 12 + 2, true) });
+        prev = cpEnd;
       }
-      continue;
     }
-    if (c === 0x15) {
-      if (stack.length && stack.pop()) codeDepth--;
-      continue;
-    }
-    if (codeDepth > 0) continue;
-    if (c === 0x01 || c === 0x08) {
-      const chp = c === 0x01 ? chpAt(cp, istd) : null;
-      const img = chp?.picLocation !== undefined && dataStream && imageBytes < IMAGE_BUDGET ? readInlineImage(dataStream, chp.picLocation, MAX_IMAGE) : null;
-      if (img && imageBytes + img.data.length <= IMAGE_BUDGET) {
-        imageBytes += img.data.length;
-        runs.push({ image: img.data, ext: img.ext, widthPx: Math.min(img.widthPx, 1600), heightPx: Math.min(img.heightPx, 2400) });
-        curRun = null;
-        base.images++;
-      } else base.objects++;
-      continue;
-    }
-    if (c === 0x07) {
-      base.tables = true;
-      // Dấu kết thúc hàng: đoạn có thuộc tính fTtp (đọc từ PAPX); không đọc được thì đoán theo số cột.
-      const ttp = isRowEnd(cp);
-      const cellEmpty = !curText && !runs.length && !cellParas.length;
-      const para = finishPara(cp);
-      if (ttp === true || (ttp === null && cellEmpty && row.length > 0 && (expectedCols === null || row.length >= expectedCols))) {
-        const edges = ttp === true ? paraAt(cp)?.colEdges : undefined;
-        rowEdges.push(edges && edges.length === row.length + 1 && edges.every((e, i) => i === 0 || (e > edges[i - 1] && e - edges[i - 1] < 31680)) ? edges : null);
-        rows.push(row);
-        expectedCols ??= row.length;
-        row = [];
-        cellParas = [];
-      } else {
-        row.push([...cellParas, para]);
-        cellParas = [];
-      }
-      continue;
-    }
-    if (c === 0x0d || c === 0x0c || c === 0x0e) {
-      const para = finishPara(cp);
-      if (row.length > 0 || cellParas.length > 0 || (paraAt(cp)?.inTable && rows.length + row.length > 0)) cellParas.push(para);
-      else {
-        if (rows.length) flushTable();
-        blocks.push(para);
-      }
-      continue;
-    }
-    const chp = chpAt(cp, istd);
-    if (chp.hidden) continue;
-    if (c === 0x0b) pushChar("\n", chp);
-    else if (c === 0x1e) pushChar("\u2011", chp);
-    else if (c === 0x1f || c < 0x09 || (c >= 0x10 && c <= 0x1d) || c === 0xfffe || c === 0xffff) continue;
-    else pushChar(ch, chp);
+  } catch {
+    secs.length = 0;
   }
-  if (curText || runs.length) cellParas.push(finishPara(text.length - 1));
-  if (rows.length || row.length) flushTable();
-  else for (const p of cellParas) blocks.push(p);
+  if (!secs.length || secs[secs.length - 1].cpEnd < ccpText) secs.push({ cpEnd: ccpText, sepx: 0xffffffff });
+  // Đầu/chân trang: PlcfHdd — 6 mạch phân cách, rồi mỗi phần 6 mạch: chẵn-đầu, lẻ-đầu, chẵn-chân, lẻ-chân, đầu trang 1, chân trang 1.
+  const hddPlc = pair(11);
+  const hdd: number[] = [];
+  if (ccpHdd > 0 && hddPlc.lcb >= 8 && hddPlc.fc + hddPlc.lcb <= table.length && hddPlc.lcb % 4 === 0) {
+    for (let i = 0; i < Math.min(hddPlc.lcb / 4, 6 + 6 * 1000 + 2); i++) hdd.push(tdv.getInt32(hddPlc.fc + i * 4, true));
+  }
+  const hddMemo = new Map<string, DocBlock[]>();
+  const story = (k: number): DocBlock[] | null | undefined => {
+    // undefined = không có (kế thừa phần trước); null = PLC không đủ.
+    if (k + 1 >= hdd.length) return null;
+    const a = hdd[k];
+    const b = hdd[k + 1];
+    if (!(a >= 0 && b >= a && b <= ccpHdd)) return null;
+    if (b === a) return undefined;
+    const key = `${a}:${b}`;
+    let bl = hddMemo.get(key);
+    if (!bl) {
+      bl = parseRange(hddStart + a, hddStart + b, "hdr");
+      hddMemo.set(key, bl);
+    }
+    return bl;
+  };
+  try {
+    const dop = pair(31);
+    if (dop.lcb >= 2 && dop.fc + 2 <= table.length) base.evenAndOdd = (table[dop.fc] & 1) === 1;
+  } catch {
+    /* Dop hỏng */
+  }
+  const blocks: DocBlock[] = [];
+  let secStart = 0;
+  let hddMissing = false;
+  secs.forEach((sec, si) => {
+    for (const b of parseRange(secStart, sec.cpEnd, "main")) blocks.push(b); // không dùng push(...mảng lớn): RangeError
+    secStart = sec.cpEnd;
+    const sep = readSepx(wd, sec.sepx);
+    // Chỉ ghi mạch phần này tự định nghĩa; mạch rỗng = kế thừa phần trước — để OOXML tự kế thừa
+    // (không chép lại cùng nội dung/ảnh cho mỗi phần: N phần × ảnh lớn trong đầu trang làm phình tệp).
+    const pick = (k: number): DocBlock[] | undefined => {
+      const v = story(6 + si * 6 + k);
+      if (v === null) {
+        if (ccpHdd > 0) hddMissing = true;
+        return undefined;
+      }
+      return v;
+    };
+    const set = (h: DocHeaderSet): DocHeaderSet => Object.fromEntries(Object.entries(h).filter(([, v]) => v)) as DocHeaderSet;
+    base.sections.push({ blockEnd: blocks.length, ...sep, headers: set({ even: pick(0), default: pick(1), first: pick(4) }), footers: set({ even: pick(2), default: pick(3), first: pick(5) }) });
+  });
+  if (hddMissing) base.extraStories = true;
+  // Bỏ đoạn rỗng ở cuối phần cuối (như trước).
   while (blocks.length && blocks[blocks.length - 1].type === "p" && !(blocks[blocks.length - 1] as DocPara).runs.length) blocks.pop();
+  for (const s of base.sections) s.blockEnd = Math.min(s.blockEnd, blocks.length);
   return { ...base, blocks };
+}
+
+/** SEPX → khổ giấy, lề, trang đầu riêng, kiểu ngắt phần ([MS-DOC] Sprm nhóm S). Mặc định theo SEP. */
+function readSepx(wd: Uint8Array, fc: number): Omit<DocSection, "blockEnd" | "headers" | "footers"> {
+  const s = { widthTw: 12240, heightTw: 15840, orient: 1, left: 1800, right: 1800, top: 1440, bottom: 1440, header: 720, footer: 720, titlePage: false, bkc: 2 };
+  if (fc !== 0xffffffff && fc + 2 <= wd.length) {
+    const cb = wd[fc] | (wd[fc + 1] << 8);
+    const i16 = (q: number) => ((wd[q] | (wd[q + 1] << 8)) << 16) >> 16;
+    const u16 = (q: number) => wd[q] | (wd[q + 1] << 8);
+    eachSprm(wd, fc + 2, Math.min(wd.length, fc + 2 + cb), (op, q) => {
+      switch (op) {
+        case 0xb01f: s.widthTw = u16(q); break;
+        case 0xb020: s.heightTw = u16(q); break;
+        case 0x301d: s.orient = wd[q]; break;
+        case 0xb021: s.left = u16(q); break;
+        case 0xb022: s.right = u16(q); break;
+        case 0x9023: s.top = Math.abs(i16(q)); break;
+        case 0x9024: s.bottom = Math.abs(i16(q)); break;
+        case 0xb017: s.header = u16(q); break;
+        case 0xb018: s.footer = u16(q); break;
+        case 0x300a: s.titlePage = wd[q] !== 0; break;
+        case 0x3009: s.bkc = wd[q]; break;
+      }
+    });
+  }
+  const tw = (v: number, lo: number, hi: number, d: number) => (Number.isFinite(v) && v >= lo && v <= hi ? v : d);
+  const widthTw = tw(s.widthTw, 1440, 31680, 12240);
+  const heightTw = tw(s.heightTw, 1440, 31680, 15840);
+  const m = (v: number, d: number) => tw(v, 0, 15840, d);
+  return {
+    page: { widthTw, heightTw, landscape: s.orient === 2 || widthTw > heightTw, margin: { top: m(s.top, 1440), right: m(s.right, 1800), bottom: m(s.bottom, 1440), left: m(s.left, 1800), header: m(s.header, 720), footer: m(s.footer, 720) } },
+    titlePage: s.titlePage,
+    start: (["continuous", "nextPage", "nextPage", "evenPage", "oddPage"] as const)[s.bkc] ?? "nextPage",
+  };
 }
 
 /** Đọc PlcfBtePapx → FKP → thuộc tính từng đoạn (kiểu + sprm). null nếu không đọc được. */

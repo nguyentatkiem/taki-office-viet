@@ -2,10 +2,12 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import type { Deck, Shape, Slide } from "@taki/pptx-engine";
 import { Icon } from "@taki/ui";
 import { px, SlideView } from "./render";
-import { hiddenShapes, playStep, stepInfo, type AnimView } from "./animPlay";
+import { triggerShapes, interactiveSteps } from "@taki/pptx-engine";
+import { playStep, staticCss, stepInfo, targetSelector, type AnimView, type SoundPlayer } from "./animPlay";
 
 /** Đọc dữ liệu media trong gói (đường dẫn part) — trả null nếu không có. */
-export type MediaLoader = (partPath: string) => Promise<Uint8Array | null>;
+/** `maxBytes`: bỏ (trả null) nếu part lớn hơn — kiểm trước khi đọc. */
+export type MediaLoader = (partPath: string, maxBytes?: number) => Promise<Uint8Array | null>;
 
 function allShapes(shapes: Shape[]): Shape[] {
   return shapes.flatMap((s) => [s, ...(s.children ? allShapes(s.children) : [])]);
@@ -22,8 +24,8 @@ function MediaLayer({ slide, loader }: { slide: Slide; loader?: MediaLoader }) {
       const next: Record<string, string> = {};
       for (const s of medias) {
         const m = s.media!;
-        if (m.external) next[s.id] = m.external;
-        else if (m.target && loader) {
+        // Liên kết media ngoài (http/file) không được nạp: không gọi ra mạng/ổ đĩa ngoài gói.
+        if (m.target && !m.external && loader) {
           const data = await loader(m.target).catch(() => null);
           if (!data) continue;
           const url = URL.createObjectURL(new Blob([data as BlobPart], { type: m.mime ?? (m.kind === "video" ? "video/mp4" : "audio/mpeg") }));
@@ -63,6 +65,40 @@ export function transitionStyle(slide: Slide | undefined): { className: string; 
   return { className: `ps-tr ps-tr-${t.type}${dir}`, style: { animationDuration: `${Math.max(100, t.duration)}ms` } };
 }
 
+/** Âm thanh hiệu ứng đang phát (của cả buổi trình chiếu): phát tiếp qua các bước bấm như PowerPoint, dừng khi thoát trình chiếu. */
+const liveSounds = new Set<() => void>();
+export const SOUND_MAX_BYTES = 50 * 1024 * 1024;
+
+/** Âm thanh của hiệu ứng: đọc part trong gói (≤ 50 MB, kiểm trước khi đọc), phát bằng blob URL. Phát trong lượt bấm/phím của người dùng; bị chặn thì bỏ qua. */
+export function soundPlayer(loader: MediaLoader | undefined): SoundPlayer | undefined {
+  if (!loader) return undefined;
+  return (part) => {
+    let audio: HTMLAudioElement | null = null;
+    let url = "";
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      liveSounds.delete(stop);
+      audio?.pause();
+      if (url) URL.revokeObjectURL(url);
+    };
+    liveSounds.add(stop);
+    void loader(part, SOUND_MAX_BYTES).then((data) => {
+      if (!data || stopped) return;
+      url = URL.createObjectURL(new Blob([data as BlobPart], { type: /\.mp3$/i.test(part) ? "audio/mpeg" : /\.m4a$/i.test(part) ? "audio/mp4" : "audio/wav" }));
+      audio = new Audio(url);
+      audio.onended = stop;
+      void audio.play().catch(stop);
+    }).catch(stop);
+    return stop;
+  };
+}
+
+/** Dừng mọi âm thanh hiệu ứng (thoát trình chiếu). */
+export function stopAllSounds() {
+  [...liveSounds].forEach((s) => s());
+}
+
 function ScaledSlide({ slide, deck, width, loader, animate, media, anim }: { slide: Slide; deck: Deck; width: number; loader?: MediaLoader; animate?: boolean; media?: boolean; anim?: AnimView }) {
   const sw = px(deck.size.cx);
   const sh = px(deck.size.cy);
@@ -70,18 +106,20 @@ function ScaledSlide({ slide, deck, width, loader, animate, media, anim }: { sli
   const tr = animate ? transitionStyle(slide) : { className: "", style: {} };
   const host = useRef<HTMLDivElement>(null);
   const scope = useId();
-  const hidden = anim?.anims.length ? hiddenShapes(anim) : null;
-  const latest = useRef({ anim, slide, size: deck.size });
-  latest.current = { anim, slide, size: deck.size };
+  const css = anim?.anims.length ? staticCss(anim, scope, deck.size) : "";
+  const triggers = anim?.anims.length ? triggerShapes(anim.anims) : [];
+  const latest = useRef({ anim, slide, size: deck.size, sound: media ? soundPlayer(loader) : undefined });
+  latest.current = { anim, slide, size: deck.size, sound: media ? soundPlayer(loader) : undefined };
   // Chạy hiệu ứng của bước vừa bấm; đổi bước/slide thì hủy hiệu ứng cũ. Không chạy lại khi chỉ vẽ lại (đồng hồ…).
   useLayoutEffect(() => {
     const l = latest.current;
-    if (!l.anim || l.anim.play === null || !host.current) return;
-    return playStep(host.current, l.anim, l.slide.shapes, l.size);
-  }, [anim?.play, anim?.step, slide.key]);
+    if (!l.anim || (l.anim.play === null && !l.anim.iplay) || !host.current) return;
+    return playStep(host.current, l.anim, l.slide.shapes, l.size, l.sound);
+  }, [anim?.play, anim?.step, anim?.iplay?.shape, anim?.iplay?.step, anim?.iplay ? anim.inter?.[anim.iplay.shape] : 0, slide.key]);
   return (
     <div ref={host} data-anim-scope={scope} style={{ width: sw * scale, height: sh * scale, position: "relative", overflow: "hidden", background: "#000" }}>
-      {hidden && hidden.size > 0 && <style>{[...hidden].map((id) => `[data-anim-scope="${scope}"] [data-shape="${CSS.escape(id)}"]{visibility:hidden}`).join("")}</style>}
+      {css && <style>{css}</style>}
+      {media && triggers.length > 0 && <style>{triggers.map((t) => `[data-anim-scope="${scope}"] ${targetSelector(t)}{cursor:pointer}`).join("")}</style>}
       <div key={slide.key} className={tr.className} style={{ ...tr.style, position: "absolute", inset: 0 }}>
         <div style={{ transform: `scale(${scale})`, transformOrigin: "0 0", position: "absolute", width: sw, height: sh }}>
           <SlideView slide={slide} deck={deck} />
@@ -109,7 +147,7 @@ export function Present({ deck, startIndex, onExit, presenter: presenterInit = f
   // Vị trí trình chiếu: slide (pos), số bước hoạt ảnh đã chạy (step), bước đang chạy hiệu ứng (play).
   const enterAt = useCallback((p: number) => {
     const { auto } = stepInfo(visible[p]?.s.anims);
-    return { pos: p, step: auto, play: auto ? 0 : null } as { pos: number; step: number; play: number | null };
+    return { pos: p, step: auto, play: auto ? 0 : null, inter: {}, iplay: null } as { pos: number; step: number; play: number | null; inter: Record<string, number>; iplay: { shape: string; step: number } | null };
   }, [visible]);
   const [nav, setNav] = useState(() => enterAt(startPos));
   const pos = nav.pos;
@@ -140,12 +178,12 @@ export function Present({ deck, startIndex, onExit, presenter: presenterInit = f
   const go = useCallback((d: number) => setNav((n) => {
     const { total, auto } = stepInfo(visible[n.pos]?.s.anims);
     if (d > 0) {
-      if (n.step < total) return { pos: n.pos, step: n.step + 1, play: n.step };
+      if (n.step < total) return { ...n, step: n.step + 1, play: n.step, iplay: null };
       return n.pos < visible.length - 1 ? enterAt(n.pos + 1) : n;
     }
-    if (n.step > auto) return { pos: n.pos, step: n.step - 1, play: null };
+    if (n.step > auto) return { ...n, step: n.step - 1, play: null, iplay: null };
     if (n.pos <= 0) return n;
-    return { pos: n.pos - 1, step: stepInfo(visible[n.pos - 1].s.anims).total, play: null };
+    return { pos: n.pos - 1, step: stepInfo(visible[n.pos - 1].s.anims).total, play: null, inter: {}, iplay: null };
   }), [visible, enterAt]);
 
   const poke = useCallback(() => {
@@ -172,6 +210,7 @@ export function Present({ deck, startIndex, onExit, presenter: presenterInit = f
       document.removeEventListener("fullscreenchange", onFs);
       clearTimeout(hideTimer.current);
       clearInterval(tick);
+      stopAllSounds();
     };
   }, [exit, poke]);
 
@@ -204,7 +243,21 @@ export function Present({ deck, startIndex, onExit, presenter: presenterInit = f
   const cur = visible[pos];
   const next = visible[pos + 1];
   const curInfo = stepInfo(cur?.s.anims);
-  const curAnim: AnimView | undefined = cur?.s.anims?.length ? { anims: cur.s.anims, step: nav.step, play: nav.play } : undefined;
+  const curAnim: AnimView | undefined = cur?.s.anims?.length ? { anims: cur.s.anims, step: nav.step, play: nav.play, inter: nav.inter, iplay: nav.iplay } : undefined;
+  // Bấm vào hình kích hoạt (chuỗi tương tác): chạy bước kế của chuỗi đó thay vì sang bước/slide sau. Hết bước thì chạy lại từ đầu.
+  const clickTrigger = (target: HTMLElement): boolean => {
+    const anims = cur?.s.anims;
+    if (!anims?.length) return false;
+    const trig = triggerShapes(anims).find((t) => target.closest(`[data-shape="${CSS.escape(t)}"]`));
+    if (!trig) return false;
+    const total = interactiveSteps(anims, trig).length;
+    setNav((n) => {
+      const done = n.inter[trig] ?? 0;
+      const at = done >= total ? 0 : done;
+      return { ...n, play: null, inter: { ...n.inter, [trig]: at + 1 }, iplay: { shape: trig, step: at } };
+    });
+    return true;
+  };
   // Xem trước trong chế độ người thuyết trình: bước hoạt ảnh kế tiếp của slide hiện tại, nếu hết thì slide sau.
   const preview = cur && nav.step < curInfo.total
     ? { slide: cur.s, anim: { anims: cur.s.anims!, step: nav.step + 1, play: null } as AnimView, label: `Bước hoạt ảnh kế tiếp (${nav.step + 1}/${curInfo.total})` }
@@ -220,6 +273,7 @@ export function Present({ deck, startIndex, onExit, presenter: presenterInit = f
     <div ref={ref} className={`ps-present ${controls ? "" : "is-idle"} ${presenter ? "is-presenter" : ""}`} tabIndex={-1} onKeyDown={onKey} onMouseMove={poke} role="dialog" aria-label="Trình chiếu"
       onClick={(e) => {
         if ((e.target as HTMLElement).closest(".ps-present-pill,.ps-presenter-side,video,audio")) return;
+        if (clickTrigger(e.target as HTMLElement)) return;
         go(1);
       }}
       onContextMenu={(e) => {

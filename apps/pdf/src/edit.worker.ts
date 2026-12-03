@@ -7,7 +7,7 @@ import { applyPdfEdits, listPageObjects } from "../../../packages/pdf-ops/src/ed
  */
 type Req =
   | { id: number; op: "list"; bytes: Uint8Array; page: number }
-  | { id: number; op: "apply"; bytes: Uint8Array; page: number; edits: Parameters<typeof applyPdfEdits>[2]; contentHash: string; fallbackFont: Uint8Array };
+  | { id: number; op: "apply"; bytes: Uint8Array; page: number; edits: Parameters<typeof applyPdfEdits>[2]; contentHash: string; fallbackFont: Uint8Array; monoFont?: Uint8Array };
 
 self.onmessage = async (e: MessageEvent<Req>) => {
   const r = e.data;
@@ -15,7 +15,7 @@ self.onmessage = async (e: MessageEvent<Req>) => {
   try {
     if (r.op === "list") post({ id: r.id, ok: true, result: await listPageObjects(r.bytes, r.page) });
     else {
-      const res = await applyPdfEdits(r.bytes, r.page, r.edits, { contentHash: r.contentHash, fallbackFont: r.fallbackFont });
+      const res = await applyPdfEdits(r.bytes, r.page, r.edits, { contentHash: r.contentHash, fallbackFont: r.fallbackFont, monoFont: r.monoFont });
       post({ id: r.id, ok: true, result: res }, [res.bytes.buffer]);
     }
   } catch (err) {

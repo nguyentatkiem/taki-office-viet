@@ -1,3 +1,4 @@
+import { applyFootnoteEdits, type OpaqueEdits } from "./edits";
 import {
   AlignmentType,
   BorderStyle,
@@ -67,6 +68,10 @@ export interface ExportOptions extends PageSetup {
   snapshot?: BlockSnapshot;
   /** Đầu trang/chân trang (DOC-05): phần đã sửa được ghi vào gói. */
   headerFooter?: HeaderFooterModel;
+  /** Chú thích cuối trang đã sửa (mã → các đoạn chữ) — ghi vào word/footnotes.xml của gói gốc. */
+  footnoteEdits?: Record<string, string[]>;
+  /** Ô trường/công thức đã sửa (khóa ô → mã trường mới / OMML mới). */
+  opaqueEdits?: OpaqueEdits;
 }
 
 export const DEFAULT_MARGINS: PageMargins = { top: 1134, right: 1134, bottom: 1134, left: 1701 };
@@ -824,9 +829,10 @@ export async function exportDocx(html: string, opts: ExportOptions = {}): Promis
   const needExt = commentList.some((c) => c.parentId || c.done);
   const done = !needToc && !needExt && !st.trackedImgs.length ? bytes : await postProcess(bytes, { tocs: review.tocs, comments: needExt ? commentList : [], num: review.num, imgs: st.trackedImgs });
   const merged = source
-    ? await mergeIntoSource(done, source, { page: { pageSize: opts.pageSize ?? "A4", landscape: !!opts.landscape, margins }, comments: (opts.comments ?? []).map((c) => c.id) })
+    ? await mergeIntoSource(done, source, { page: { pageSize: opts.pageSize ?? "A4", landscape: !!opts.landscape, margins }, comments: (opts.comments ?? []).map((c) => c.id), ...(opts.opaqueEdits ? { opaqueEdits: opts.opaqueEdits } : {}) })
     : done;
-  const final = opts.headerFooter && hasChanges(opts.headerFooter) ? await applyHeaderFooter(merged, opts.headerFooter) : merged;
+  const noted = source && opts.footnoteEdits ? await applyFootnoteEdits(merged, opts.footnoteEdits) : merged;
+  const final = opts.headerFooter && hasChanges(opts.headerFooter) ? await applyHeaderFooter(noted, opts.headerFooter) : noted;
   // Không bao giờ ghi tệp có phần XML hỏng: lỗi ở đây làm thao tác lưu thất bại, tệp gốc không bị đụng.
   if (source || (opts.headerFooter && hasChanges(opts.headerFooter))) await assertWellFormedPackage(final);
   return final;

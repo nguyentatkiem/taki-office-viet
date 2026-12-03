@@ -2,7 +2,7 @@
 // E2E Word: lưu đè giữ định dạng gốc + đầu trang/chân trang/số trang (DOC-05).
 // Chạy: npm run build:all && xvfb-run -a node tests/e2e/docx-hf.mjs
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -64,6 +64,48 @@ function noisePng(w, h) {
   ihdr[8] = 8;
   ihdr[9] = 2;
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+/** EMF tối thiểu (dữ liệu hư cấu): hình chữ nhật tô xanh + chữ "EMF OK". */
+function tinyEmf() {
+  const recs = [];
+  const rec = (type, ints) => {
+    const b = Buffer.alloc(8 + ints.length * 4);
+    b.writeUInt32LE(type, 0);
+    b.writeUInt32LE(b.length, 4);
+    ints.forEach((v, i) => b.writeInt32LE(v | 0, 8 + i * 4));
+    recs.push(b);
+  };
+  const hdr = Buffer.alloc(88);
+  hdr.writeUInt32LE(1, 0);
+  hdr.writeUInt32LE(88, 4);
+  [0, 0, 299, 99, 0, 0, 7900, 2600].forEach((v, i) => hdr.writeInt32LE(v, 8 + i * 4));
+  hdr.writeUInt32LE(0x464d4520, 40);
+  hdr.writeUInt32LE(0x10000, 44);
+  recs.push(hdr);
+  rec(39, [1, 0, 0x00c08000 & 0xffffff, 0]); // cọ xanh
+  rec(37, [1]);
+  rec(43, [5, 5, 120, 90]);
+  const text = "EMF OK";
+  const codes = [...text].map((c) => c.charCodeAt(0));
+  const words = [];
+  for (let i = 0; i < codes.length; i += 2) words.push(codes[i] | ((codes[i + 1] ?? 0) << 16));
+  rec(84, [0, 0, 300, 100, 1, 0, 0, 140, 40, text.length, 76, 0, 0, 0, 0, 0, 0, ...words]);
+  rec(14, [0, 0, 0]);
+  return Buffer.concat(recs);
+}
+
+/** Đổi mọi ảnh PNG trong gói thành EMF (đổi tên tệp, quan hệ và kiểu nội dung). */
+async function pngToEmf(buf) {
+  const z = await JSZip.loadAsync(buf);
+  const emf = tinyEmf();
+  for (const n of Object.keys(z.files).filter((x) => /^word\/media\/.*\.png$/.test(x))) {
+    z.remove(n);
+    z.file(n.replace(/\.png$/, ".emf"), emf);
+  }
+  for (const n of Object.keys(z.files).filter((x) => /\.rels$/.test(x))) z.file(n, (await z.file(n).async("string")).replace(/(Target="[^"]*media\/[^"]*)\.png"/g, '$1.emf"'));
+  const ct = await z.file("[Content_Types].xml").async("string");
+  z.file("[Content_Types].xml", ct.replace("<Default ", '<Default Extension="emf" ContentType="image/x-emf"/><Default '));
+  return z.generateAsync({ type: "nodebuffer" });
 }
 function pdfText(file) {
   return execFileSync("pdftotext", ["-layout", file, "-"]).toString();
@@ -500,6 +542,96 @@ try {
         check("LibreOffice (đối chiếu): chú thích hai cùng trang tham chiếu hai", lt.length > 0 && lp("Chú thích hai") === lp("Tham chiếu hai"));
       }
     }
+    // ---- 10b) Chú thích cuối trang trên MÀN HÌNH SOẠN, bấm qua lại, sửa chú thích / mã trường / công thức ----
+    const fnArea = (t) => view().locator(".dx-fnarea:not(.dx-fnmeasure)", { hasText: t });
+    await fnArea("Chú thích hai").waitFor({ timeout: 15000 }).catch(() => undefined);
+    const geo = await view().evaluate((root) => {
+      const pg = root.querySelector(".dx-page");
+      const pr = pg.getBoundingClientRect();
+      const k = pr.height / pg.offsetHeight;
+      const H = parseFloat(getComputedStyle(pg).backgroundSize.split(" ")[1]) || 0;
+      const y = (el) => (el.getBoundingClientRect().top - pr.top) / k;
+      const yb = (el) => (el.getBoundingClientRect().bottom - pr.top) / k;
+      const para = (t) => [...pg.querySelectorAll(".ProseMirror > p")].find((p) => p.textContent.includes(t));
+      const area = (t) => [...pg.querySelectorAll(".dx-fnarea:not(.dx-fnmeasure)")].find((a) => a.textContent.includes(t));
+      const r2 = para("Tham chiếu hai"), a2 = area("Chú thích hai"), a1 = area("Chú thích một");
+      // Không đoạn thân nào chồng lên vùng chú thích của trang.
+      const overlap = [a1, a2].filter(Boolean).some((a) => [...pg.querySelectorAll(".ProseMirror > p")].some((p) => yb(p) > y(a) + 1 && y(p) < yb(a) - 1));
+      return { H, refPage2: r2 ? Math.floor(y(r2) / H) + 1 : -1, notePage2: a2 ? Number(a2.dataset.page) : -1, notePage1: a1 ? Number(a1.dataset.page) : -1, a2Bottom: a2 ? yb(a2) : -1, overlap, spacers: pg.querySelectorAll(".dx-pgsp").length };
+    });
+    check("Màn hình soạn: chú thích một ở chân trang 1", geo.notePage1 === 1, JSON.stringify(geo));
+    check("Màn hình soạn: chú thích hai ở chân trang chứa tham chiếu hai", geo.notePage2 > 1 && geo.notePage2 === geo.refPage2, JSON.stringify(geo));
+    check("Màn hình soạn: vùng chú thích nằm trên lề dưới của trang, thân văn bản không chồng lên", geo.a2Bottom > 0 && geo.a2Bottom <= geo.notePage2 * geo.H && !geo.overlap && geo.spacers > 0, JSON.stringify(geo));
+    await page.screenshot({ path: path.join(shots, "chu-thich-man-hinh.png") }).catch(() => undefined);
+    // Bấm chú thích → chọn tham chiếu; bấm tham chiếu → chú thích nhấp nháy.
+    await fnArea("Chú thích hai").locator(".dx-fnote").first().click();
+    await page.waitForTimeout(700);
+    check("Bấm chú thích: nhảy tới tham chiếu (ô tham chiếu được chọn)", (await view().locator(".ProseMirror .ProseMirror-selectednode.dx-noteref").count()) === 1);
+    await view().locator(".ProseMirror .dx-noteref").first().click();
+    await page.waitForTimeout(200);
+    check("Bấm tham chiếu: chú thích tương ứng được làm nổi", (await view().locator(".dx-fnote.is-flash", { hasText: "Chú thích một" }).count()) === 1);
+    // Sửa chú thích hai (bấm đúp) → cập nhật trên màn hình, lưu vào footnotes.xml.
+    await fnArea("Chú thích hai").locator(".dx-fnote").first().dblclick();
+    const nd = page.locator(".tk-modal", { hasText: "Sửa chú thích cuối trang" });
+    await nd.waitFor({ timeout: 5000 });
+    await nd.locator("textarea").fill("Chú thích hai: đã sửa trong TAKI.");
+    await nd.getByRole("button", { name: "Áp dụng" }).click();
+    await fnArea("đã sửa trong TAKI").waitFor({ timeout: 5000 }).catch(() => undefined);
+    check("Sửa chú thích: màn hình cập nhật", (await fnArea("đã sửa trong TAKI").count()) === 1);
+    // Sửa chú thích nằm trong lịch sử hoàn tác: Ctrl+Z trả lại chữ cũ, Ctrl+Y làm lại.
+    await view().locator(".ProseMirror p").first().click();
+    await page.keyboard.press("Control+z");
+    await fnArea("chưa gồm thuế").waitFor({ timeout: 5000 }).catch(() => undefined);
+    check("Ctrl+Z hoàn tác sửa chú thích", (await fnArea("chưa gồm thuế").count()) === 1 && (await fnArea("đã sửa trong TAKI").count()) === 0);
+    await page.keyboard.press("Control+y");
+    await fnArea("đã sửa trong TAKI").waitFor({ timeout: 5000 }).catch(() => undefined);
+    check("Ctrl+Y làm lại sửa chú thích", (await fnArea("đã sửa trong TAKI").count()) === 1);
+    // Sửa mã trường DATE và công thức.
+    await view().locator(".ProseMirror .dx-field").first().dblclick();
+    const fd = page.locator(".tk-modal", { hasText: "Sửa mã trường" });
+    await fd.waitFor({ timeout: 5000 });
+    check("Hộp sửa trường hiện mã gốc", (await fd.locator("input").inputValue()) === 'DATE \\@ "dd/MM/yyyy"', await fd.locator("input").inputValue());
+    await fd.locator("input").fill('INCLUDETEXT "C:\\\\bi-mat.docx"');
+    check("Trường nạp tệp ngoài (INCLUDETEXT) bị chặn: báo lỗi, không áp dụng được", (await fd.locator(".dx-eq-err").count()) === 1 && (await fd.getByRole("button", { name: "Áp dụng" }).isDisabled()));
+    await fd.locator("input").fill('DATE \\@ "yyyy-MM-dd"');
+    await fd.getByRole("button", { name: "Áp dụng" }).click();
+    await page.waitForTimeout(200);
+    check("Ô trường hiện kết quả tính lại", /^\d{4}-\d{2}-\d{2}$/.test(((await view().locator(".ProseMirror .dx-field").first().textContent()) ?? "").trim()));
+    const eqChip = view().locator(".ProseMirror .dx-field.dx-eq");
+    check("Công thức hiển thị bằng KaTeX", (await eqChip.count()) === 1 && (await eqChip.locator(".katex").count()) === 1);
+    await eqChip.dblclick();
+    const ed = page.locator(".tk-modal", { hasText: "Sửa công thức" });
+    await ed.waitFor({ timeout: 5000 });
+    check("Hộp sửa công thức hiện LaTeX gốc", (await ed.locator("textarea").inputValue()) === "x+y");
+    await ed.locator("textarea").fill("\\frac{x}{y}+\\sqrt{2}");
+    check("Xem trước KaTeX trong hộp sửa", (await ed.locator(".dx-eq-preview .katex").count()) === 1);
+    await ed.getByRole("button", { name: "Áp dụng" }).click();
+    await menu("save");
+    await confirmSave();
+    const zf = await JSZip.loadAsync(readFileSync(fnFile));
+    const fnx = await zf.file("word/footnotes.xml").async("string");
+    const sx2 = await zf.file("word/document.xml").async("string");
+    check("Lưu: footnotes.xml có chú thích đã sửa, chú thích một giữ nguyên", fnx.includes("Chú thích hai: đã sửa trong TAKI.") && fnx.includes("Chú thích một: số liệu tạm tính.") && !fnx.includes("chưa gồm thuế"));
+    check("Lưu: trường DATE mã mới + w:dirty, MERGEFIELD giữ nguyên", sx2.includes('DATE \\@ &quot;yyyy-MM-dd&quot;') && sx2.includes('w:dirty="true"') && sx2.includes('<w:fldSimple w:instr=" MERGEFIELD Ten ">'), (sx2.match(/<w:instrText[^>]*>[^<]*/g) ?? []).join(" | "));
+    check("Lưu: công thức OMML mới (phân số + căn)", sx2.includes("<m:f>") && sx2.includes("<m:rad>") && !sx2.includes("<m:t>x+y</m:t>"));
+    {
+      // Cùng tên với bản PDF ở mục 10 (bị ghi đè): nhận theo thời điểm sửa đổi.
+      const t0 = Date.now() - 1000;
+      await menu("export-pdf");
+      let f2 = null;
+      for (let i = 0; i < 120 && !f2; i++) {
+        await page.waitForTimeout(500);
+        const n = readdirSync(saveDir).find((x) => x.endsWith(".pdf") && statSync(path.join(saveDir, x)).mtimeMs > t0);
+        if (n) f2 = path.join(saveDir, n);
+      }
+      await page.waitForTimeout(800);
+      const t2 = f2 ? pdfText(f2) : "";
+      check("PDF sau khi sửa: chú thích mới, công thức vẽ dạng toán (không in mã LaTeX)", t2.includes("đã sửa trong TAKI") && !t2.includes("\\frac") && t2.includes("√"), t2.slice(0, 120));
+    }
+    if (hasSoffice) {
+      const lo2 = librePdf(fnFile) ?? "";
+      check("LibreOffice đọc tệp đã sửa: có chú thích mới", lo2.includes("đã sửa trong TAKI"));
+    }
   }
   // ---- 11) Ảnh nền nằm sau chữ trong đầu trang; một trang nhiều chú thích; trường HYPERLINK ----
   {
@@ -575,6 +707,47 @@ try {
         }
       }
       check("PDF: liên kết HYPERLINK còn, không còn liên kết đánh dấu", uris.some((u) => u.startsWith("https://vidu.example")) && !uris.some((u) => u.includes("taki.invalid")), uris.join(","));
+    }
+  }
+  // ---- 12) Ảnh EMF trong thân và đầu trang: vẽ thành SVG trên màn hình soạn, PDF có chữ trong ảnh ----
+  {
+    const emfFile = path.join(work, "Ảnh EMF.docx");
+    const png = noisePng(30, 10);
+    const gen = await Packer.toBuffer(
+      new Document({
+        sections: [
+          {
+            headers: { default: new Header({ children: [new Paragraph({ children: [new ImageRun({ type: "png", data: png, transformation: { width: 150, height: 50 } })] })] }) },
+            children: [new Paragraph({ children: [run("Biểu đồ EMF: ")] }), new Paragraph({ children: [new ImageRun({ type: "png", data: png, transformation: { width: 300, height: 100 } })] })],
+          },
+        ],
+      }),
+    );
+    writeFileSync(emfFile, await pngToEmf(gen));
+    await openPaths([emfFile]);
+    await view().locator(".ProseMirror", { hasText: "Biểu đồ EMF" }).waitFor({ timeout: 30000 });
+    await page.waitForTimeout(800);
+    const st = await view().evaluate((root) => {
+      const im = root.querySelector('.ProseMirror img[src^="data:image/svg+xml"]');
+      const hd = root.querySelector(".dx-hf-band img");
+      return { body: !!im && im.naturalWidth > 0 && im.src.startsWith("data:image/svg+xml"), header: !!hd && hd.naturalWidth > 0 && hd.src.startsWith("data:image/svg+xml") };
+    });
+    check("EMF trong thân văn bản hiện (SVG)", st.body, JSON.stringify(st));
+    check("EMF trong đầu trang hiện (SVG)", st.header, JSON.stringify(st));
+    await page.screenshot({ path: path.join(shots, "emf.png") }).catch(() => undefined);
+    const before = new Set(readdirSync(saveDir));
+    await menu("export-pdf");
+    let f = null;
+    for (let i = 0; i < 120 && !f; i++) {
+      await page.waitForTimeout(500);
+      const n = readdirSync(saveDir).find((x) => x.endsWith(".pdf") && !before.has(x));
+      if (n) f = path.join(saveDir, n);
+    }
+    if (!f) check("Xuất PDF có ảnh EMF", false);
+    else {
+      await page.waitForTimeout(800);
+      const t = pdfText(f);
+      check("PDF: chữ bên trong ảnh EMF (thân + đầu trang) được vẽ", (t.match(/EMF OK/g) ?? []).length >= 2, t.slice(0, 200));
     }
   }
 } catch (e) {

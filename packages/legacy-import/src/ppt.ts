@@ -8,6 +8,7 @@ import { Cfb } from "./cfb";
 import { pptIsEncrypted } from "./decrypt";
 import { pictureStore, readDrawing, readMasterStyles, readScheme, type DrawCtx, type MasterStyles, type PptShape, type TextSrc } from "./pptdraw";
 import { children, header, PptError, type Rec } from "./pptrec";
+import { INFLATE_BUDGET } from "./docfmt";
 
 export { PptError };
 
@@ -18,6 +19,8 @@ export interface PptSlideText {
   /** Hình vẽ đọc được từ PPDrawing (rỗng → dựng bố cục từ chữ). */
   shapes?: PptShape[];
   background?: string;
+  /** Chỉ số slide cái (trong PptResult.masters) khi slide hiện hình của slide cái. */
+  master?: number;
 }
 
 export interface PptResult {
@@ -31,8 +34,10 @@ export interface PptResult {
   widthIn: number;
   heightIn: number;
   fonts: string[];
-  /** Số ảnh không chuyển được (EMF/WMF/PICT, hỏng hoặc vượt ngân sách). */
+  /** Số ảnh không chuyển được (PICT/TIFF, hỏng hoặc vượt ngân sách). */
   skippedImages?: number;
+  /** Slide cái: hình trang trí (không gồm chỗ dành sẵn) và nền. */
+  masters?: { shapes: PptShape[]; background?: string }[];
 }
 
 const RT = {
@@ -84,6 +89,12 @@ function collectText(bytes: Uint8Array, dv: DataView, root: Rec, out: PptSlideTe
 /** Ngân sách ảnh: tổng byte ảnh giải ra và tổng byte các lần đặt ảnh (ảnh lặp trên nhiều slide được nhúng lại mỗi lần). */
 const IMAGE_BUDGET = 100 * 1024 * 1024;
 const PLACED_BUDGET = 200 * 1024 * 1024;
+/**
+ * Ngân sách hình học cho cả tệp, tính MỖI LẦN dùng bản vẽ (nhiều slide có thể trỏ cùng một bản vẽ):
+ * 1 đơn vị mỗi hình + mỗi điểm đường dẫn + mỗi ô bảng. Hết ngân sách: bỏ đường dẫn/bảng, rồi dừng (cắt bớt).
+ */
+const GEOM_BUDGET = 2_000_000;
+const geomCost = (shapes: PptShape[]) => shapes.reduce((n, sh) => n + 1 + (sh.path?.length ?? 0) + (sh.table ? sh.table.rows.reduce((k, r) => k + r.length, 0) : 0), 0);
 const MAX_IMAGE = 20 * 1024 * 1024;
 
 /** `opts.pictures = false`: bỏ luồng Pictures (tệp mã hóa — luồng ảnh không được giải mã). */
@@ -283,11 +294,30 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes), opts: { picture
   // Hình vẽ từng slide (vị trí, định dạng, ảnh, nền). Slide trỏ cùng container → đọc một lần; ký tự tính mỗi lần dùng.
   const budget = { left: IMAGE_BUDGET };
   let placed = 0;
+  let geomLeft = GEOM_BUDGET;
   let skippedImages = 0;
   const pics = opts.pictures === false ? null : cfb.read("Pictures");
-  const lookup = pictureStore(dv, docRec, pics, budget, MAX_IMAGE);
+  const lookup = pictureStore(dv, docRec, pics, budget, MAX_IMAGE, { left: INFLATE_BUDGET });
   const drawMemo = new Map<number, ReturnType<typeof readDrawing> | null>();
   const masterBg = new Map<number, string | undefined>();
+  /** Slide cái → chỉ số trong `masters` (null = không đọc được); kiểu chữ riêng của slide cái ghép lên kiểu tài liệu. */
+  const masterIdx = new Map<number, number | null>();
+  const masters: { shapes: PptShape[]; background?: string }[] = [];
+  const stylesMemo = new Map<number, MasterStyles>();
+  const stylesOf = (off: number | undefined): MasterStyles => {
+    if (off === undefined) return masterStyles;
+    let st = stylesMemo.get(off);
+    if (!st) {
+      try {
+        const own = readMasterStyles(dv, header(dv, off));
+        st = own.size ? new Map([...masterStyles, ...own]) : masterStyles;
+      } catch {
+        st = masterStyles;
+      }
+      stylesMemo.set(off, st);
+    }
+    return st;
+  };
   const schemeOf = (off: number | undefined) => {
     if (off === undefined) return undefined;
     try {
@@ -314,7 +344,39 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes), opts: { picture
         }
       }
       const scheme = (flags & 0x2 ? schemeOf(masterOff) : schemeOf(off)) ?? schemeOf(off) ?? schemeOf(masterOff) ?? [];
-      const ctx: DrawCtx = { dv, fonts: rawFonts, master: masterStyles, scheme, pictures: lookup };
+      const ctx: DrawCtx = { dv, fonts: rawFonts, master: stylesOf(masterOff), scheme, pictures: lookup };
+      // Hình trang trí của slide cái (cờ fMasterObjects) — đọc một lần cho mỗi slide cái.
+      if (flags & 0x1 && masterOff !== undefined) {
+        if (!masterIdx.has(masterOff)) {
+          let idx: number | null = null;
+          try {
+            if (masters.length < 64) {
+              const mrec = header(dv, masterOff);
+              const md = readDrawing({ ...ctx, scheme: schemeOf(masterOff) ?? scheme }, mrec, [], MAX_CHARS - chars, { skipPlaceholders: true });
+              chars += md.chars;
+              skippedImages += md.skippedImages;
+              let ms = md.shapes;
+              const mImg = ms.reduce((n, sh) => n + (sh.image?.data.length ?? 0), 0);
+              if (placed + mImg > PLACED_BUDGET) {
+                ms = ms.filter((sh) => !sh.image);
+                skippedImages += md.shapes.length - ms.length;
+              } else placed += mImg;
+              if (geomCost(ms) > geomLeft) {
+                ms = ms.filter((sh) => !sh.path && !sh.table);
+                truncated = true;
+              }
+              geomLeft -= Math.min(geomLeft, geomCost(ms));
+              masters.push({ shapes: ms, ...(md.background ? { background: md.background } : {}) });
+              idx = masters.length - 1;
+            }
+          } catch {
+            idx = null;
+          }
+          masterIdx.set(masterOff, idx);
+        }
+        const mi = masterIdx.get(masterOff);
+        if (mi !== null && mi !== undefined && masters[mi].shapes.length) slides[i].master = mi;
+      }
       let d = drawMemo.get(off);
       if (d === undefined) {
         try {
@@ -338,6 +400,12 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes), opts: { picture
         shapes = shapes.filter((sh) => !sh.image);
         skippedImages += d.shapes.length - shapes.length;
       } else placed += imgBytes;
+      if (geomCost(shapes) > geomLeft) {
+        shapes = shapes.filter((sh) => !sh.path && !sh.table);
+        truncated = true;
+        if (geomCost(shapes) > geomLeft) break;
+      }
+      geomLeft -= geomCost(shapes);
       // Chỉ thay bố cục khi đọc được chữ trên hình (nếu không, dựng từ chữ như trước và giữ ảnh/hình).
       slides[i].shapes = shapes;
       let bg = d.background;
@@ -366,5 +434,5 @@ export function readPpt(bytes: Uint8Array, cfb = new Cfb(bytes), opts: { picture
     s.body = s.body.filter((b, i, arr) => b.text.trim() || (i > 0 && arr[i - 1].text.trim()));
   }
   base.fonts = [...new Set(base.fonts)].filter((f) => !f.startsWith("+"));
-  return { ...base, slides, truncated, ...(skippedImages ? { skippedImages } : {}) };
+  return { ...base, slides, truncated, ...(skippedImages ? { skippedImages } : {}), ...(masters.some((m) => m.shapes.length) ? { masters } : {}) };
 }

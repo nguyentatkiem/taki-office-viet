@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // E2E PDF-04 · Sửa đối tượng PDF có sẵn trên ứng dụng thật (không lớp phủ):
 // PDF 2 dòng chữ Helvetica + 1 ảnh → “Sửa nội dung” → sửa dòng 1 thành chữ tiếng Việt (phông thay thế), xóa dòng 2,
-// kéo ảnh sang chỗ khác → Hoàn tác/Làm lại → Lưu bản sao. Kiểm bằng trình đọc ngoài (pdftotext/pdfimages): chữ cũ
+// kéo ảnh sang chỗ khác → Hoàn tác/Làm lại → THÊM chữ tiếng Việt mới (phông đơn cách) + THÊM ảnh mới, sửa lại chữ đã thêm
+// → Lưu bản sao → mở lại bản sao: chữ/ảnh đã thêm vẫn sửa được. Kiểm bằng trình đọc ngoài (pdftotext/pdfimages): chữ cũ
 // biến mất khỏi luồng nội dung (không chỉ bị che), chữ mới tìm được, ảnh vẫn một, tệp gốc không đổi.
 // Chạy: npm run build:all && xvfb-run -a node tests/e2e/pdf-edit.mjs
 import { createHash } from "node:crypto";
@@ -83,7 +84,8 @@ try {
   await v.getByRole("button", { name: "Chữ: Dong can xoa" }).click();
   await v.getByRole("button", { name: "Xóa chữ" }).click();
   await page.waitForFunction(() => ![...document.querySelectorAll(".pf-editobj.is-text")].some((e) => e.getAttribute("aria-label") === "Chữ: Dong can xoa"), null, { timeout: 15000 });
-  check("Đã xóa dòng chữ", (await v.locator(".pf-editobj.is-text").count()) === 1);
+  const left = await page.waitForFunction(() => document.querySelectorAll(".pf-editobj.is-text").length === 1, null, { timeout: 15000 }).then(() => true, () => false);
+  check("Đã xóa dòng chữ", left, String(await v.locator(".pf-editobj.is-text").count()));
 
   // 3) Ảnh: chọn rồi kéo sang phải 120 px.
   const img = v.locator(".pf-editobj.is-image").first();
@@ -107,6 +109,55 @@ try {
   await v.getByRole("button", { name: "Làm lại" }).click();
   await page.waitForTimeout(1200);
 
+  // 4) Thêm chữ mới: bấm “Thêm chữ”, bấm vào chỗ trống trên trang, gõ tiếng Việt, chọn phông đơn cách.
+  const cv = await v.locator(".pf-editlayer").first().boundingBox();
+  await v.getByRole("button", { name: "Thêm chữ", exact: true }).click();
+  await page.mouse.click(cv.x + cv.width * 0.6, cv.y + cv.height * 0.42);
+  const dlg = v.getByRole("dialog", { name: "Thêm chữ" });
+  await dlg.waitFor({ timeout: 5000 });
+  await dlg.getByLabel("Chữ mới").fill("Ghi chú: Đã duyệt");
+  await dlg.getByLabel("Phông chữ").selectOption("mono");
+  await dlg.getByLabel("Cỡ chữ (pt)").fill("11");
+  await page.screenshot({ path: path.join(shots, "them-chu.png") });
+  await dlg.getByRole("button", { name: "Thêm chữ" }).click();
+  await v.locator(".pf-editobj.is-added.is-text").first().waitFor({ timeout: 15000 });
+  check("Thêm chữ: khung chữ đã thêm hiện (đọc lại từ nội dung trang)", (await v.locator(".pf-editobj.is-added.is-text").getAttribute("aria-label")) === "Chữ đã thêm: Ghi chú: Đã duyệt");
+
+  // 5) Sửa chữ đã thêm (nhiều dòng, Ctrl+Enter).
+  await v.locator(".pf-editobj.is-added.is-text").first().click();
+  const ed = v.getByRole("dialog", { name: "Sửa chữ đã thêm" });
+  await ed.getByLabel("Nội dung chữ đã thêm").fill("Ghi chú: Đã duyệt\nngày 02/12/2026");
+  await ed.getByLabel("Nội dung chữ đã thêm").press("Control+Enter");
+  await page.waitForFunction(() => /ngày 02\/12\/2026/.test(document.querySelector(".pf-editobj.is-added.is-text")?.getAttribute("aria-label") ?? ""), null, { timeout: 15000 });
+  check("Sửa chữ đã thêm (2 dòng)", true);
+
+  // 6) Thêm ảnh mới: bấm “Thêm ảnh”, bấm vào trang, chọn tệp PNG.
+  const logo = path.join(work, "logo-moi.png");
+  {
+    const c = createCanvas(120, 60);
+    const g = c.getContext("2d");
+    g.fillStyle = "#2e7d32";
+    g.fillRect(0, 0, 120, 60);
+    writeFileSync(logo, await c.encode("png"));
+  }
+  await v.getByRole("button", { name: "Thêm ảnh", exact: true }).click();
+  // Chờ chế độ "Thêm ảnh" bật hẳn (nút có thể bận sau lần sửa trước) rồi mới bấm lên trang.
+  await v.locator('button[aria-pressed="true"]', { hasText: "Thêm ảnh" }).waitFor({ timeout: 15000 });
+  // Lớp sửa cố ý bỏ qua cú bấm khi trình soạn còn bận nạp lại sau lần sửa trước → chờ hết bận, bấm lại nếu cần.
+  let chooser = null;
+  for (let i = 0; i < 6 && !chooser; i++) {
+    await v.locator('button[aria-pressed="true"]:not([disabled])', { hasText: "Thêm ảnh" }).waitFor({ timeout: 15000 });
+    const fc = page.waitForEvent("filechooser", { timeout: 3000 }).catch(() => null);
+    await page.mouse.click(cv.x + cv.width * 0.55, cv.y + cv.height * 0.62);
+    chooser = await fc;
+  }
+  if (!chooser) throw new Error("Không mở được hộp chọn ảnh sau 6 lần bấm");
+  await chooser.setFiles(logo);
+  await v.locator(".pf-editobj.is-added.is-image").first().waitFor({ timeout: 15000 });
+  const ai = await v.locator(".pf-editobj.is-added.is-image").first().boundingBox();
+  check("Thêm ảnh: giữ tỉ lệ 2:1", ai && Math.abs(ai.width / ai.height - 2) < 0.08, JSON.stringify(ai));
+  await page.screenshot({ path: path.join(shots, "them-anh.png") });
+
   // Lưu bản sao và kiểm bằng poppler.
   await v.getByRole("button", { name: "Lưu bản sao" }).click();
   let target = null;
@@ -122,10 +173,23 @@ try {
     check("Bản sao: tìm được “Báo giá số 12 — Hà Nội”", txt.includes("Báo giá số 12 — Hà Nội"), txt.slice(0, 200));
     check("Bản sao: chữ cũ và dòng đã xóa không còn trong nội dung", !/Bao gia so 12|Dong can xoa/.test(txt));
     const imgs = execFileSync("pdfimages", ["-list", target]).toString().trim().split("\n").slice(2);
-    check("Bản sao: vẫn đúng 1 ảnh", imgs.length === 1, imgs.join(" | "));
     const bbox = execFileSync("pdftotext", ["-bbox", target, "-"]).toString();
     const m = /xMin="([\d.]+)" yMin="([\d.]+)"[^>]*>Báo</.exec(bbox);
     check("Bản sao: chữ mới giữ vị trí dòng cũ (x≈40, đỉnh dòng≈ 300−240−cỡ)", m && Math.abs(Number(m[1]) - 40) < 1.5 && Math.abs(Number(m[2]) - 41) < 4, m ? `${m[1]},${m[2]}` : bbox.slice(0, 300));
+    check("Bản sao: chữ thêm mới tìm được (pdftotext)", txt.includes("Ghi chú: Đã duyệt") && txt.includes("ngày 02/12/2026"), txt.slice(0, 300));
+    check("Bản sao: 2 ảnh (ảnh gốc + ảnh thêm)", imgs.length === 2, imgs.join(" | "));
+    const fonts = execFileSync("pdffonts", [target]).toString();
+    check("Bản sao: phông chữ thêm mới được nhúng, có ToUnicode; không còn phông mồ côi", /JetBrainsMono\S*\s+CID TrueType\s+Identity-H\s+yes \w+\s+yes/.test(fonts) && fonts.match(/JetBrainsMono/g).length === 1, fonts);
+    check("Bản sao: không dùng chú thích (Annots) để giả", !/\/Annots\s*\[\s*\d/.test(readFileSync(target, "latin1")));
+
+    // Mở lại bản sao: nội dung đã thêm vẫn sửa được.
+    await app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send("taki:event", { type: "open-paths", paths: p }), [target]);
+    const v2 = page.locator(`section.sh-view[aria-label="${path.basename(target)}"]`).nth(1);
+    await v2.locator("canvas").first().waitFor({ timeout: 30000 });
+    await v2.getByRole("button", { name: "Sửa nội dung" }).click();
+    await v2.locator(".pf-editobj.is-added").first().waitFor({ timeout: 15000 });
+    check("Mở lại bản sao: chữ + ảnh đã thêm sửa được", (await v2.locator(".pf-editobj.is-added.is-text").count()) === 1 && (await v2.locator(".pf-editobj.is-added.is-image").count()) === 1);
+    await page.screenshot({ path: path.join(shots, "mo-lai.png") });
   }
 } catch (e) {
   check("Luồng sửa PDF", false, String(e).slice(0, 400));

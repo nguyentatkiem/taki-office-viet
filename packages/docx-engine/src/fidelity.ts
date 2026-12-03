@@ -14,6 +14,7 @@
  * - phần khác của gói (styles, theme, numbering, header/footer, footnotes, settings, phần lạ) giữ nguyên.
  */
 import { inlineObjectMap, opaqueKey, scanParagraph, type InlineObj } from "./inlineobj";
+import { applyOpaqueEdit, type OpaqueEdits } from "./edits";
 import JSZip from "jszip";
 import { diffChars } from "diff";
 import { parse, NodeType, type HTMLElement } from "node-html-parser";
@@ -1014,7 +1015,7 @@ async function prepareNumbering(ctx: MergeCtx, body: string): Promise<void> {
       if (!absEl) continue;
       const nid = String(absNext++);
       absMap.set(absId, nid);
-      ctx.numAdds.abs.push(absEl.replace(/w:abstractNumId="\d+"/, `w:abstractNumId="${nid}"`));
+      ctx.numAdds.abs.push(absEl.replace(/w:abstractNumId="\d+"/, () => `w:abstractNumId="${nid}"`));
     }
     const newNum = String(numNext++);
     ctx.numMap.set(n, newNum);
@@ -1042,8 +1043,8 @@ async function writeNumbering(ctx: MergeCtx): Promise<void> {
   // abstractNum phải đứng trước mọi w:num.
   const firstNum = xml.search(/<w:num\b/);
   const absXml = ctx.numAdds.abs.join("");
-  xml = firstNum >= 0 ? xml.slice(0, firstNum) + absXml + xml.slice(firstNum) : xml.replace(/(<w:numIdMacAtCleanup\b|<\/w:numbering>)/, `${absXml}$1`);
-  xml = xml.replace(/(<w:numIdMacAtCleanup\b|<\/w:numbering>)/, `${ctx.numAdds.nums.join("")}$1`);
+  xml = firstNum >= 0 ? xml.slice(0, firstNum) + absXml + xml.slice(firstNum) : xml.replace(/(<w:numIdMacAtCleanup\b|<\/w:numbering>)/, (m) => `${absXml}${m}`);
+  xml = xml.replace(/(<w:numIdMacAtCleanup\b|<\/w:numbering>)/, (m) => `${ctx.numAdds.nums.join("")}${m}`);
   ctx.src.file(path, xml);
 }
 
@@ -1069,7 +1070,7 @@ async function mergeStyles(ctx: MergeCtx, body: string): Promise<string> {
     if (byName) rename.set(id, idOf(byName));
     else if (g) add.push(g);
   }
-  if (add.length) ctx.src.file("word/styles.xml", srcStyles.replace("</w:styles>", `${add.map((x) => stripUndeclared(x, srcStyles)).join("")}</w:styles>`));
+  if (add.length) ctx.src.file("word/styles.xml", srcStyles.replace("</w:styles>", () => `${add.map((x) => stripUndeclared(x, srcStyles)).join("")}</w:styles>`));
   if (!rename.size) return body;
   return body.replace(/<w:(pStyle|rStyle) w:val="([^"]+)"\/>/g, (m, k: string, id: string) => (rename.has(id) ? `<w:${k} w:val="${rename.get(id)}"/>` : m));
 }
@@ -1100,7 +1101,7 @@ async function mergeComments(ctx: MergeCtx): Promise<void> {
     ctx.src.remove(`word/${p}`);
   }
   let comments = genHas ? genComments : kept.length ? srcComments.replace(/(<w:comments\b[^>]*>)[\s\S]*(<\/w:comments>)/, "$1$2") : "";
-  if (kept.length) comments = comments.replace("</w:comments>", `${kept.map((c) => stripUndeclared(c, comments)).join("")}</w:comments>`);
+  if (kept.length) comments = comments.replace("</w:comments>", () => `${kept.map((c) => stripUndeclared(c, comments)).join("")}</w:comments>`);
   const genCt = (await ctx.gen.file("[Content_Types].xml")?.async("string")) ?? "";
   const write = (p: string, data: string, type: string, fallbackCt: string) => {
     ctx.src.file(`word/${p}`, data);
@@ -1447,6 +1448,8 @@ export interface MergeOptions {
   page?: DocxSource["page"];
   /** Mã nhận xét trình soạn đang quản lý (mã gốc). */
   comments?: string[];
+  /** Ô trường/công thức đã sửa trong trình soạn (khóa → mã trường mới / OMML mới). */
+  opaqueEdits?: OpaqueEdits;
 }
 
 /** Ghép DOCX do exportDocx sinh ra (có dấu khối) vào gói gốc. */
@@ -1485,7 +1488,7 @@ export async function mergeIntoSource(genBytes: Uint8Array, source: DocxSource, 
     mediaCache: null,
   };
   // Trường / công thức trong đoạn: chỗ giữ op:<n> → XML gốc (cùng thứ tự quét với lúc mở).
-  for (const [k, v] of inlineObjectMap(srcDoc, source.prefix)) ctx.opaque.set(k, v);
+  for (const [k, v] of inlineObjectMap(srcDoc, source.prefix)) ctx.opaque.set(k, opts.opaqueEdits?.[k] ? applyOpaqueEdit(v, opts.opaqueEdits[k]) : v);
   // Run gốc chứa tham chiếu chú thích.
   for (const m of srcDoc.matchAll(/<w:r\b(?:(?!<\/w:r>)[\s\S])*?<w:(footnote|endnote)Reference\b[^>]*w:id="(-?\d+)"[\s\S]*?<\/w:r>/g)) {
     ctx.opaque.set(`${m[1] === "footnote" ? "fn" : "en"}:${m[2]}`, m[0]);
@@ -1562,7 +1565,7 @@ export async function mergeIntoSource(genBytes: Uint8Array, source: DocxSource, 
   const genRoot = /<w:document\b[^>]*>/.exec(genDoc)?.[0] ?? "";
   if (rootOpen) {
     let root = rootOpen[0];
-    for (const m of genRoot.matchAll(/\sxmlns:(\w+)="([^"]*)"/g)) if (!new RegExp(`\\sxmlns:${m[1]}=`).test(root)) root = root.replace(/>$/, ` xmlns:${m[1]}="${m[2]}">`);
+    for (const m of genRoot.matchAll(/\sxmlns:(\w+)="([^"]*)"/g)) if (!new RegExp(`\\sxmlns:${m[1]}=`).test(root)) root = root.replace(/>$/, () => ` xmlns:${m[1]}="${m[2]}">`);
     head = head.replace(rootOpen[0], root);
   }
   const finalDoc = head + body + model.tail;
@@ -1573,7 +1576,7 @@ export async function mergeIntoSource(genBytes: Uint8Array, source: DocxSource, 
   if (ctx.newRels.length) {
     const relsPathDoc = "word/_rels/document.xml.rels";
     const rels = (await src.file(relsPathDoc)?.async("string")) ?? `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="${REL_NS}"></Relationships>`;
-    src.file(relsPathDoc, rels.replace("</Relationships>", `${ctx.newRels.join("")}</Relationships>`));
+    src.file(relsPathDoc, rels.replace("</Relationships>", () => `${ctx.newRels.join("")}</Relationships>`));
   }
   await removeOrphanImages(src, finalDoc);
   if (ctx.ctDefaults.size) {

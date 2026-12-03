@@ -708,6 +708,11 @@ export async function readSlidePart(zip: JSZip, slidePath: string, theme: Theme,
   const original = new Map<string, string>();
   for (const s of shapes) original.set(s.id, snapshotOf(s));
   const anims = readSlideAnimations(doc.root, shapes);
+  // Âm thanh của hiệu ứng: r:embed → part trong gói (trình chiếu đọc bằng MediaLoader).
+  for (const a of anims) if (a.fx?.soundRid) {
+    const rel = rels.find((r) => r.id === a.fx!.soundRid);
+    if (rel && !rel.external) a.fx.soundPart = rel.resolved;
+  }
   const slide: Slide = { key: slidePath, path: slidePath, hidden, layoutName, layoutPath: layout?.path, background, shapes, underlay, notesText };
   if (backgroundRef) slide.backgroundRef = backgroundRef;
   if (backgroundImage) slide.backgroundImage = backgroundImage;

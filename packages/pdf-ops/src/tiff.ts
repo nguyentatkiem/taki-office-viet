@@ -13,8 +13,11 @@ import { TakiError } from "@taki/core";
  * giải nén); utif2 chỉ nhận dữ liệu đã giải nén (hoặc CCITT G3/G4 — đầu ra bị giới hạn bởi bộ đệm đích) để áp
  * predictor, thứ tự bit và đổi sang RGBA. Không gọi UTIF.decode (lặp vô hạn với IFD vòng).
  *
- * Hỗ trợ: không nén, PackBits, LZW, Deflate, CCITT 1D/G3/G4 (fax); 1/2/4/8/16 bit, xám, RGB, bảng màu, CMYK.
- * Chưa hỗ trợ: BigTIFF, JPEG trong TIFF, PlanarConfiguration 2.
+ * Hỗ trợ: không nén, PackBits, LZW, Deflate, CCITT 1D/G3/G4 (fax), JPEG kiểu mới (nén 7, bảng JPEGTables);
+ * 1/2/4/8/16 bit, xám, RGB, YCbCr (JPEG), bảng màu, CMYK; PlanarConfiguration 1 và 2 (2: 8/16 bit, không JPEG).
+ * JPEG: giải bằng bộ giải mã JPEG của pdf.js (đóng gói trong utif2) — chỉ sau khi kiểm SOF của từng dải/ô khớp kích
+ * thước dải/ô (chặn JPEG khai kích thước khổng lồ).
+ * Chưa hỗ trợ: BigTIFF, JPEG kiểu cũ (nén 6), JPEG + PlanarConfiguration 2.
  */
 
 export const MAX_TIFF_PAGES = 200;
@@ -22,9 +25,13 @@ const MAX_ENTRIES = 1024;
 /** Tổng số phần tử mảng (offset/độ dài dải, bảng màu) được đọc cho cả tệp. */
 const MAX_VALUES = 2_000_000;
 /** Tag được đọc (bỏ qua mọi tag khác — kể cả SubIFD, XMP, ICC). */
-const WANTED = new Set([254, 256, 257, 258, 259, 262, 266, 273, 274, 277, 278, 279, 282, 283, 284, 292, 293, 296, 317, 320, 322, 323, 324, 325, 338, 339]);
+const WANTED = new Set([254, 256, 257, 258, 259, 262, 266, 273, 274, 277, 278, 279, 282, 283, 284, 292, 293, 296, 317, 320, 322, 323, 324, 325, 338, 339, 347]);
 const ARRAY_TAGS = new Set([273, 279, 324, 325]);
-const COMPRESSION_OK = new Set([1, 2, 3, 4, 5, 8, 32773, 32946]);
+const COMPRESSION_OK = new Set([1, 2, 3, 4, 5, 7, 8, 32773, 32946]);
+/** Số lượt quét (SOS) tối đa của một JPEG trong TIFF (JPEG lũy tiến thường ≤ 10). */
+const MAX_JPEG_SCANS = 64;
+/** JPEGTables tối đa (bảng lượng tử + Huffman thường < 1 KB). */
+const MAX_JPEG_TABLES = 65536;
 const PHOTOMETRIC_OK = new Set([0, 1, 2, 3, 5]);
 const TYPE_SIZE: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 16: 8 };
 
@@ -40,6 +47,8 @@ export interface TiffPageInfo {
   /** Từng dải/ô: vị trí, độ dài nén, kích thước giải nén kỳ vọng. */
   chunks: { off: number; len: number; expected: number }[];
   tiled: boolean;
+  /** PlanarConfiguration 2 (mỗi mẫu một dải/ô riêng). */
+  planar?: boolean;
 }
 
 function reader(b: Uint8Array) {
@@ -88,12 +97,12 @@ export function tiffPages(b: Uint8Array, opts: { truncatedOk?: boolean } = {}): 
       const count = u32(e + 4);
       const sz = TYPE_SIZE[type];
       if (!sz || count === 0) continue;
-      const isArray = ARRAY_TAGS.has(tag) || tag === 320;
+      const isArray = ARRAY_TAGS.has(tag) || tag === 320 || tag === 347;
       // Tag thường chỉ đọc giá trị đầu (258: tối đa 8 giá trị — số mẫu ≤ 5).
       const want = isArray ? count : tag === 258 ? Math.min(count, 8) : 1;
       if (tag === 258 && count > 8) throw bad("FORMAT_UNSUPPORTED", "image.tiff");
       if (isArray) {
-        if (count > (tag === 320 ? 3 * 65536 : 1_000_000) || count > budget) throw bad();
+        if (count > (tag === 320 ? 3 * 65536 : tag === 347 ? MAX_JPEG_TABLES : 1_000_000) || count > budget) throw bad();
         budget -= count;
       }
       const bytes = count * sz;
@@ -146,9 +155,17 @@ function checkPage(b: Uint8Array, ifd: Record<string, unknown>, num: (t: number,
   const bpsList = (ifd.t258 as number[] | undefined) ?? [1];
   if (bpsList.some((x) => x !== bpsList[0]) || ![1, 2, 4, 8, 16].includes(bpsList[0])) throw bad("FORMAT_UNSUPPORTED", "image.tiffBits");
   const bps = bpsList[0];
-  if (num(284, 1) !== 1) throw bad("FORMAT_UNSUPPORTED"); // PlanarConfiguration 2
+  const planarCfg = num(284, 1)!;
+  if (planarCfg !== 1 && planarCfg !== 2) throw bad("FORMAT_UNSUPPORTED");
+  // Dữ liệu tách mặt phẳng (2): chỉ 8/16 bit, không JPEG; một mẫu thì như 1.
+  const planar = planarCfg === 2 && spp > 1;
+  if (planar && (comp === 7 || (bps !== 8 && bps !== 16))) throw bad("FORMAT_UNSUPPORTED", "image.tiffPlanar");
+  if (planar && ![1, 2].includes(num(317, 1)!)) throw bad("FORMAT_UNSUPPORTED");
   const photometric = num(262, spp >= 3 ? 2 : 1)!;
-  if (!PHOTOMETRIC_OK.has(photometric)) throw bad("FORMAT_UNSUPPORTED");
+  if (comp === 7) {
+    // JPEG kiểu mới: 8 bit, xám (1 mẫu) hoặc RGB/YCbCr (3 mẫu).
+    if (bps !== 8 || !((spp === 1 && (photometric === 0 || photometric === 1)) || (spp === 3 && (photometric === 2 || photometric === 6)))) throw bad("FORMAT_UNSUPPORTED", "image.tiffJpeg");
+  } else if (!PHOTOMETRIC_OK.has(photometric)) throw bad("FORMAT_UNSUPPORTED");
   ifd.t262 = [photometric];
   if (photometric === 3) {
     const map = ifd.t320 as number[] | undefined;
@@ -156,7 +173,9 @@ function checkPage(b: Uint8Array, ifd: Record<string, unknown>, num: (t: number,
   }
   if (photometric === 5 && (spp < 4 || bps !== 8)) throw bad("FORMAT_UNSUPPORTED");
   if ((comp === 2 || comp === 3 || comp === 4) && (bps !== 1 || spp !== 1)) throw bad();
-  const bipp = bps * spp;
+  // Kích thước giải nén kỳ vọng mỗi dải/ô: tách mặt phẳng → mỗi dải chỉ một mẫu.
+  const bipp = planar ? bps : bps * spp;
+  const planes = planar ? spp : 1;
   const tiled = ifd.t322 !== undefined || ifd.t323 !== undefined;
   let offsets: number[] | undefined;
   let counts: number[] | undefined;
@@ -167,7 +186,7 @@ function checkPage(b: Uint8Array, ifd: Record<string, unknown>, num: (t: number,
     if (!(tw >= 16 && tw <= 4096 && th >= 16 && th <= 4096 && tw % 16 === 0 && th % 16 === 0)) throw bad();
     offsets = ifd.t324 as number[] | undefined;
     counts = ifd.t325 as number[] | undefined;
-    const nt = Math.ceil(width / tw) * Math.ceil(height / th);
+    const nt = Math.ceil(width / tw) * Math.ceil(height / th) * planes;
     if (!offsets || !counts || offsets.length < nt || counts.length < nt) throw bad();
     offsets = offsets.slice(0, nt);
     counts = counts.slice(0, nt);
@@ -179,12 +198,13 @@ function checkPage(b: Uint8Array, ifd: Record<string, unknown>, num: (t: number,
     offsets = ifd.t273 as number[] | undefined;
     counts = ifd.t279 as number[] | undefined;
     const rps = Math.max(1, Math.min(num(278, height)!, height));
-    const ns = Math.ceil(height / rps);
+    const per = Math.ceil(height / rps);
+    const ns = per * planes;
     if (!offsets || !counts || offsets.length < ns || counts.length < ns) throw bad();
     offsets = offsets.slice(0, ns);
     counts = counts.slice(0, ns);
     const row = Math.ceil((width * bipp) / 8);
-    for (let k = 0; k < ns; k++) expected.push(Math.min(rps, height - k * rps) * row);
+    for (let k = 0; k < ns; k++) expected.push(Math.min(rps, height - (k % per) * rps) * row);
     delete ifd.t324;
     delete ifd.t325;
   }
@@ -199,7 +219,7 @@ function checkPage(b: Uint8Array, ifd: Record<string, unknown>, num: (t: number,
   const unit = num(296, 2)!;
   const toDpi = (v: number | undefined) => (v && Number.isFinite(v) && v > 0 ? (unit === 3 ? v * 2.54 : unit === 2 ? v : undefined) : undefined);
   const orientation = Math.min(8, Math.max(1, Math.floor(num(274, 1)!) || 1));
-  return { width, height, dpiX: toDpi(num(282)), dpiY: toDpi(num(283)), orientation, ifd, compression: comp, chunks, tiled };
+  return { width, height, dpiX: toDpi(num(282)), dpiY: toDpi(num(283)), orientation, ifd, compression: comp, chunks, tiled, planar };
 }
 
 // ---------- Giải nén có giới hạn đầu ra ----------
@@ -315,28 +335,162 @@ export function packBitsCapped(src: Uint8Array, cap: number): Uint8Array {
   return out;
 }
 
+/**
+ * JPEG của một dải/ô (nén 7): ghép JPEGTables + dữ liệu như libtiff, KIỂM SOF trước khi giải (kích thước khớp dải/ô,
+ * 8 bit, số thành phần đúng), rồi giải bằng bộ giải mã JPEG của pdf.js trong utif2. Trả mẫu 8 bit xen kẽ.
+ */
+export function decodeTiffJpeg(file: Uint8Array, c: { off: number; len: number }, tables: number[] | undefined, w: number, rowsMin: number, rowsMax: number, comps: number): Uint8Array {
+  const bad = () => new TakiError("INVALID_FILE", "image.tiffJpeg");
+  const data = file.subarray(c.off, c.off + c.len);
+  let head: number[] = [];
+  if (tables && tables.length >= 4) {
+    // Bỏ EOI ở cuối bảng.
+    const end = tables.length >= 2 && tables[tables.length - 2] === 0xff && tables[tables.length - 1] === 0xd9 ? tables.length - 2 : tables.length;
+    head = tables.slice(0, end);
+  }
+  const body = head.length && data[0] === 0xff && data[1] === 0xd8 ? data.subarray(2) : data;
+  const jpg = new Uint8Array(head.length + body.length);
+  jpg.set(head, 0);
+  jpg.set(body, head.length);
+  if (jpg[0] !== 0xff || jpg[1] !== 0xd8) throw bad();
+  // Tìm SOF (đọc theo đoạn có độ dài), kiểm kích thước trước khi giải mã.
+  let i = 2;
+  let sof: { w: number; h: number; n: number; p: number } | null = null;
+  while (i + 4 <= jpg.length) {
+    if (jpg[i] !== 0xff) throw bad();
+    const m = jpg[i + 1];
+    if (m === 0xff) {
+      i++;
+      continue;
+    }
+    if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) {
+      i += 2;
+      continue;
+    }
+    if (m === 0xd9 || m === 0xda) break;
+    const len = (jpg[i + 2] << 8) | jpg[i + 3];
+    if (len < 2 || i + 2 + len > jpg.length) throw bad();
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+      if (sof || len < 8) throw bad();
+      sof = { p: jpg[i + 4], h: (jpg[i + 5] << 8) | jpg[i + 6], w: (jpg[i + 7] << 8) | jpg[i + 8], n: jpg[i + 9] };
+      if (m !== 0xc0 && m !== 0xc1 && m !== 0xc2) throw new TakiError("FORMAT_UNSUPPORTED", "image.tiffJpeg"); // lossless/số học
+    }
+    i += 2 + len;
+  }
+  if (!sof || sof.p !== 8 || sof.w !== w || sof.h < rowsMin || sof.h > rowsMax || sof.n !== comps) throw bad();
+  // JPEG lũy tiến: giới hạn số lượt quét (mỗi lượt giải lại toàn bộ hệ số — chặn tệp nhiều nghìn lượt quét rỗng).
+  let scans = 0;
+  for (let k = 0; k + 1 < jpg.length; k++) if (jpg[k] === 0xff && jpg[k + 1] === 0xda && ++scans > MAX_JPEG_SCANS) throw new TakiError("FORMAT_UNSUPPORTED", "image.tiffJpeg");
+  let out: Uint8Array | Uint8ClampedArray;
+  try {
+    const J = (UTIF as unknown as { JpegDecoder: new () => { parse(b: Uint8Array): void; width: number; height: number; getData(o: Record<string, unknown>): Uint8Array | Uint8ClampedArray } }).JpegDecoder;
+    const dec = new J();
+    quiet(() => dec.parse(jpg));
+    if (dec.width !== sof.w || dec.height !== sof.h) throw bad();
+    out = quiet(() => dec.getData({ width: dec.width, height: dec.height, forceRGB: false, isSourcePDF: false }));
+  } catch (e) {
+    throw e instanceof TakiError ? e : new TakiError("INVALID_FILE", "image.tiffJpeg", { cause: e });
+  }
+  if (out.length < w * rowsMin * comps) throw bad();
+  return out instanceof Uint8ClampedArray ? new Uint8Array(out.buffer, out.byteOffset, out.length) : out;
+}
+
+/** Bỏ predictor ngang (317 = 2) trên một mặt phẳng (1 mẫu/điểm), theo thứ tự byte của tệp với 16 bit. */
+function undoPredictor(d: Uint8Array, w: number, rows: number, bps: number, le: boolean) {
+  if (bps === 8) {
+    for (let y = 0; y < rows; y++) for (let x = 1, o = y * w; x < w; x++) d[o + x] = (d[o + x] + d[o + x - 1]) & 255;
+    return;
+  }
+  const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+  for (let y = 0; y < rows; y++)
+    for (let x = 1; x < w; x++) {
+      const o = (y * w + x) * 2;
+      dv.setUint16(o, (dv.getUint16(o, le) + dv.getUint16(o - 2, le)) & 0xffff, le);
+    }
+}
+
 /** Dữ liệu điểm ảnh đã giải nén (cùng bố cục dải/ô) để utif2 chỉ còn áp predictor/bit/màu. */
 function decompressed(file: Uint8Array, page: TiffPageInfo): { buf: Uint8Array; ifd: Record<string, unknown> } {
   const comp = page.compression;
   const ifd = { ...page.ifd };
-  if (comp === 1 || comp === 2 || comp === 3 || comp === 4) {
+  if ((comp === 1 || comp === 2 || comp === 3 || comp === 4) && !page.planar) {
     // utif2 chép/giải mã fax trực tiếp vào bộ đệm đích có kích thước cố định; độ dài vào đã được giới hạn.
     ifd[page.tiled ? "t324" : "t273"] = page.chunks.map((c) => c.off);
     ifd[page.tiled ? "t325" : "t279"] = page.chunks.map((c) => c.len);
     return { buf: file, ifd };
   }
-  const total = page.chunks.reduce((s, c) => s + c.expected, 0);
-  const buf = new Uint8Array(total);
-  const offs: number[] = [];
-  let at = 0;
-  for (const c of page.chunks) {
+  const num = (t: number, d: number) => ((ifd[`t${t}`] as number[] | undefined)?.[0] ?? d);
+  const spp = num(277, 1);
+  const bps = ((ifd.t258 as number[] | undefined) ?? [1])[0];
+  const w = page.width;
+  const h = page.height;
+  const rps = Math.max(1, Math.min(num(278, h), h));
+  const tw = num(322, 0);
+  const th = num(323, 0);
+  // 8 byte đầu tệp giữ nguyên ở đầu bộ đệm: utif2 đọc thứ tự byte (II/MM) từ đó.
+  const HDR = 8;
+  const unpack = (c: { off: number; len: number; expected: number }, k: number): Uint8Array => {
     const src = file.subarray(c.off, c.off + c.len);
-    const dec = comp === 5 ? lzwCapped(src, c.expected) : comp === 32773 ? packBitsCapped(src, c.expected) : inflateCapped(src, c.expected);
-    buf.set(dec, at);
+    if (comp === 1) {
+      const o = new Uint8Array(c.expected);
+      o.set(src.subarray(0, c.expected));
+      return o;
+    }
+    if (comp === 7) {
+      const per = page.tiled ? 0 : Math.ceil(h / rps);
+      const rows = page.tiled ? th : Math.min(rps, h - (k % per) * rps);
+      const dec = decodeTiffJpeg(file, c, ifd.t347 as number[] | undefined, page.tiled ? tw : w, rows, page.tiled ? th : rps, spp);
+      return dec.subarray(0, c.expected);
+    }
+    return comp === 5 ? lzwCapped(src, c.expected) : comp === 32773 ? packBitsCapped(src, c.expected) : inflateCapped(src, c.expected);
+  };
+  if (page.planar) {
+    // Ghép các mặt phẳng thành dữ liệu xen kẽ một dải (predictor được bỏ theo từng mặt phẳng trước khi ghép).
+    const B = bps / 8;
+    const le = file[0] === 0x49;
+    const pred = num(317, 1) === 2;
+    const out = new Uint8Array(HDR + w * h * spp * B);
+    out.set(file.subarray(0, HDR));
+    const per = page.chunks.length / spp;
+    const tx = page.tiled ? Math.ceil(w / tw) : 1;
+    page.chunks.forEach((c, k) => {
+      const plane = Math.floor(k / per);
+      const idx = k % per;
+      const d = unpack(c, k);
+      const cw = page.tiled ? tw : w;
+      const rows = page.tiled ? th : Math.min(rps, h - idx * rps);
+      if (pred) undoPredictor(d, cw, rows, bps, le);
+      const x0 = page.tiled ? (idx % tx) * tw : 0;
+      const y0 = page.tiled ? Math.floor(idx / tx) * th : idx * rps;
+      for (let y = 0; y < rows && y0 + y < h; y++)
+        for (let x = 0; x < cw && x0 + x < w; x++) {
+          const si = (y * cw + x) * B;
+          const di = HDR + (((y0 + y) * w + x0 + x) * spp + plane) * B;
+          out[di] = d[si];
+          if (B === 2) out[di + 1] = d[si + 1];
+        }
+    });
+    for (const t of ["t322", "t323", "t324", "t325", "t317"]) delete ifd[t];
+    Object.assign(ifd, { t259: [1], t284: [1], t278: [h], t273: [HDR], t279: [out.length - HDR] });
+    return { buf: out, ifd };
+  }
+  const total = page.chunks.reduce((s, c) => s + c.expected, 0);
+  const buf = new Uint8Array(HDR + total);
+  buf.set(file.subarray(0, HDR));
+  const offs: number[] = [];
+  let at = HDR;
+  page.chunks.forEach((c, k) => {
+    buf.set(unpack(c, k), at);
     offs.push(at);
     at += c.expected;
-  }
+  });
   ifd.t259 = [1];
+  if (comp === 7) {
+    // Đã giải JPEG ra RGB/xám 8 bit.
+    ifd.t262 = [spp === 1 ? 1 : 2];
+    delete ifd.t347;
+    delete ifd.t317;
+  }
   ifd[page.tiled ? "t324" : "t273"] = offs;
   ifd[page.tiled ? "t325" : "t279"] = page.chunks.map((c) => c.expected);
   return { buf, ifd };

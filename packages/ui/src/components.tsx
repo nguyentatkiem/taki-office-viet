@@ -36,18 +36,38 @@ export function Sep() {
   return <div className="tk-sep" role="separator" />;
 }
 
+/** Hộp thoại đang mở (theo thứ tự mở): Esc/Tab chỉ do hộp trên cùng xử lý. */
+const modalStack: HTMLElement[] = [];
+/** Hộp trên cùng: mở sau cùng và không chứa hộp đang mở khác (hiệu ứng của hộp con chạy trước hộp cha). */
+function topModal(): HTMLElement | undefined {
+  for (let i = modalStack.length - 1; i >= 0; i--) if (!modalStack.some((o) => o !== modalStack[i] && modalStack[i].contains(o))) return modalStack[i];
+  return undefined;
+}
+
 export function Modal({ title, children, onClose, footer, wide }: { title: string; children: ReactNode; onClose: () => void; footer?: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  // onClose thường là hàm mới mỗi lần vẽ: giữ trong ref để hiệu ứng chỉ chạy khi mở/đóng. Trước đây hiệu ứng chạy lại
+  // mỗi lần vẽ → trả tiêu điểm về trình soạn rồi lấy lại → vòng lặp cập nhật (React #185) khi trình soạn đang có tiêu điểm.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
+    const onClose = () => closeRef.current();
     const prev = document.activeElement as HTMLElement | null;
     const el = ref.current;
+    const me = el ?? document.createElement("div");
+    modalStack.push(me);
     const first = el?.querySelector<HTMLElement>("input,select,textarea,button:not([data-close])");
-    (first ?? el)?.focus();
+    // Hộp cha mở cùng lúc với hộp con (hiệu ứng chạy sau) không giành tiêu điểm của hộp con.
+    if (topModal() === me) (first ?? el)?.focus();
     const onKey = (e: KeyboardEvent) => {
       // Esc trong lúc gõ bộ gõ (IME) chỉ hủy phần đang soạn, không đóng hộp thoại.
+      // Hộp lồng nhau: chỉ hộp trên cùng xử lý phím; chặn các trình nghe khác (kể cả hộp dưới, cũng nghe ở window).
+      if (topModal() !== me) return;
       if (e.key === "Escape" && !e.isComposing) {
+        e.stopImmediatePropagation();
         e.stopPropagation();
         onClose();
+        return;
       }
       if (e.key === "Tab" && el) {
         const f = [...el.querySelectorAll<HTMLElement>("button,input,select,textarea,[tabindex]:not([tabindex='-1'])")].filter((x) => !x.hasAttribute("disabled"));
@@ -64,9 +84,11 @@ export function Modal({ title, children, onClose, footer, wide }: { title: strin
     window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("keydown", onKey, true);
+      const k = modalStack.lastIndexOf(me);
+      if (k >= 0) modalStack.splice(k, 1);
       prev?.focus?.();
     };
-  }, [onClose]);
+  }, []);
   return (
     <div className="tk-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`tk-modal ${wide ? "is-wide" : ""}`} role="dialog" aria-modal="true" aria-label={title} ref={ref} tabIndex={-1}>

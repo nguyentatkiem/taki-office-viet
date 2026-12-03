@@ -258,3 +258,20 @@ export function dropStaleRefs(paras: Para[], theme: ThemeModel | undefined): Par
   }));
 }
 
+
+/**
+ * Bỏ hiệu ứng theo đoạn trỏ tới đoạn không còn (sau khi sửa chữ, số đoạn giảm). Trả nguyên `deck` nếu không đổi.
+ * (Chèn/xóa đoạn ở giữa không ánh xạ lại được chính xác: hiệu ứng giữ chỉ số đoạn như PowerPoint.)
+ */
+export function pruneStaleParaAnims(deck: Deck): Deck {
+  let changed = false;
+  const slides = deck.slides.map((sl) => {
+    if (!sl.anims?.some((a) => a.para !== undefined)) return sl;
+    const count = new Map(sl.shapes.map((s) => [s.id, s.paragraphs?.length ?? 0]));
+    const anims = sl.anims.filter((a) => a.para === undefined || a.para < (count.get(a.target) ?? 0));
+    if (anims.length === sl.anims.length) return sl;
+    changed = true;
+    return { ...sl, anims };
+  });
+  return changed ? { ...deck, slides } : deck;
+}

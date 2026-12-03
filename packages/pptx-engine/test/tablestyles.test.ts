@@ -58,9 +58,9 @@ async function withCustomStyle(bytes: Uint8Array): Promise<Uint8Array> {
 const tableOf = (d: { slides: { shapes: { kind: string; table?: TableModel }[] }[] }) => d.slides[0].shapes.find((s) => s.kind === "table")!.table!;
 
 describe("Danh mục kiểu bảng dựng sẵn", () => {
-  it("70 kiểu, GUID không trùng, đúng định dạng; có Kiểu vừa 2 – Nhấn 1 mặc định", () => {
-    expect(BUILTIN_TABLE_STYLES).toHaveLength(70);
-    expect(new Set(BUILTIN_TABLE_STYLES.map((s) => s.id)).size).toBe(70);
+  it("74 kiểu (đủ danh mục Office, gồm Kiểu tối 2), GUID không trùng, đúng định dạng; có Kiểu vừa 2 – Nhấn 1 mặc định", () => {
+    expect(BUILTIN_TABLE_STYLES).toHaveLength(74);
+    expect(new Set(BUILTIN_TABLE_STYLES.map((s) => s.id)).size).toBe(74);
     for (const s of BUILTIN_TABLE_STYLES) expect(s.id).toMatch(/^\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\}$/);
     expect(BUILTIN_TABLE_STYLES.find((s) => s.id === DEFAULT_TABLE_STYLE)?.name).toBe("Kiểu vừa 2 – Nhấn 1");
   });
@@ -140,4 +140,43 @@ print(json.dumps([t.first_row, t.last_row, t.first_col, t.horz_banding]))
     const all = (await zip.file("content.xml")!.async("string")) + (await zip.file("styles.xml")!.async("string"));
     expect(all.toLowerCase()).toContain(`fill-color="#${accent2}"`);
   }, 180000);
+});
+
+describe("Định nghĩa kiểu dựng sẵn theo bảng chuẩn Office", () => {
+  it("Kiểu vừa 2 – Nhấn 1: nền tint 20%, xen kẽ tint 40%, tiêu đề màu nhấn chữ trắng, viền trắng", async () => {
+    const { builtinTableStyle, resolveTableCell } = await import("../src/tablestyles");
+    const def = builtinTableStyle("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}")!;
+    const head = resolveTableCell(def, { firstRow: true, bandRow: true }, 0, 0, 4, 3, COLORS);
+    expect(head.fill).toBe("4472C4");
+    expect(head.color).toBe("FFFFFF");
+    expect(head.bold).toBe(true);
+    const r1 = resolveTableCell(def, { firstRow: true, bandRow: true }, 1, 1, 4, 3, COLORS);
+    const r2 = resolveTableCell(def, { firstRow: true, bandRow: true }, 2, 1, 4, 3, COLORS);
+    expect(r1.fill).not.toBe(r2.fill); // band1H (tint 40%) khác wholeTbl (tint 20%)
+    expect(r1.borders.l?.color).toBe("FFFFFF");
+  });
+  it("Kiểu tối 2 – Nhấn 1: hàng tiêu đề dùng màu nhấn 2 (theo bảng chuẩn)", async () => {
+    const { builtinTableStyle, resolveTableCell } = await import("../src/tablestyles");
+    const def = builtinTableStyle("{0660B408-B3CF-4A94-85FC-2B1E0A45F4A2}")!;
+    expect(resolveTableCell(def, { firstRow: true, bandRow: true }, 0, 0, 3, 3, COLORS).fill).toBe("ED7D31");
+  });
+  it("Không kiểu, lưới bảng: viền trong theo tx1, không tô hàng tiêu đề", async () => {
+    const { builtinTableStyle, resolveTableCell } = await import("../src/tablestyles");
+    const def = builtinTableStyle("{5940675A-B579-460E-94D1-54222C63F5DA}")!;
+    const c = resolveTableCell(def, { firstRow: true, bandRow: false }, 1, 1, 3, 3, COLORS);
+    expect(c.borders.l?.color).toBe("000000");
+    expect(resolveTableCell(def, { firstRow: true, bandRow: false }, 0, 0, 3, 3, COLORS).fill).toBeUndefined();
+  });
+});
+
+describe("Không kiểu (ECMA-376): chỉ wholeTbl, không xen kẽ/tiêu đề", () => {
+  it("{2D5ABB26…} Không kiểu, không lưới và {5940675A…} Không kiểu, lưới bảng không bị họ Chủ đề 1/2 ghi đè", async () => {
+    const { builtinTableStyle } = await import("../src/tablestyles");
+    const none = builtinTableStyle("{2D5ABB26-0587-4C30-8999-92F81FD0307C}")!;
+    const grid = builtinTableStyle("{5940675A-B579-460E-94D1-54222C63F5DA}")!;
+    expect(Object.keys(none.parts)).toEqual(["wholeTbl"]);
+    expect(Object.keys(grid.parts)).toEqual(["wholeTbl"]);
+    expect(none.parts.wholeTbl?.borders).toBeUndefined();
+    expect(grid.parts.wholeTbl?.borders).toBeDefined();
+  });
 });

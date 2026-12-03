@@ -10,6 +10,15 @@
  * phần tử này ra khung trang; ảnh nằm sau chữ được vẽ DƯỚI nội dung. Ảnh neo không làm đầu trang cao thêm.
  */
 import type JSZip from "jszip";
+import { VectorSession, vectorPlaceholderUri } from "./emf";
+
+/** Một phiên chuyển ảnh vector cho mỗi gói (hạn chót chung, bộ nhớ đệm theo nội dung). */
+const vectorSessions = new WeakMap<object, VectorSession>();
+const vectorSession = (zip: object) => {
+  let s = vectorSessions.get(zip);
+  if (!s) vectorSessions.set(zip, (s = new VectorSession()));
+  return s;
+};
 import { formatPageNumber, type PageNumberFormat } from "./pagenum";
 import { attr, children, innerOf, kids, unescapeXml } from "./xmlscan";
 
@@ -108,10 +117,17 @@ async function imageUri(ctx: Ctx, rid: string | undefined): Promise<string | nul
   if (!target) return null;
   const ext = (/\.([a-z0-9]+)$/i.exec(target)?.[1] ?? "").toLowerCase();
   const mime = MIME[ext];
-  if (!mime) return null; // EMF/WMF… Chromium không vẽ được
+  const vec = ext === "emf" || ext === "wmf" ? ext : null;
+  if (!mime && !vec) return null;
   const f = ctx.zip.file(target);
   if (!f) return null;
   const b = await f.async("uint8array");
+  if (vec) {
+    // EMF/WMF → SVG (có ngân sách); không vẽ được → ô thay thế có ghi chú.
+    if (ctx.imgBytes + b.byteLength > MAX_IMG_BYTES) return null;
+    ctx.imgBytes += b.byteLength;
+    return vectorSession(ctx.zip).uri(b, vec) ?? vectorPlaceholderUri();
+  }
   if (ctx.imgBytes + b.byteLength > MAX_IMG_BYTES) return null;
   // Kiểm tra kích thước điểm ảnh trước khi nhúng (ảnh "bom" làm treo bộ dựng).
   const px = imagePixels(b);

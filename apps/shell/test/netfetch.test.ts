@@ -140,12 +140,13 @@ describe("proxy công ty", () => {
     await expect(f("https://khac.vidu.example/")).rejects.toMatchObject({ detail: "netProxy:403" });
   });
 
-  it("loopback không đi qua proxy; SOCKS/HTTPS-proxy không hỗ trợ → bỏ qua lựa chọn đó", async () => {
+  it("loopback không đi qua proxy; HTTPS-proxy không hỗ trợ → bỏ qua lựa chọn đó; SOCKS5 nay được hiểu (N2)", async () => {
     const f = makeSecureFetch({ resolveProxy: async () => `PROXY 127.0.0.1:1` });
     const r = await f(`http://127.0.0.1:${plainPort}/`, { allowPrivate: true });
     expect(r.status).toBe(200);
-    expect(parseProxyList("SOCKS5 1.2.3.4:1080; PROXY p.vidu.example:3128; DIRECT").map((x) => x.kind)).toEqual(["unsupported", "proxy", "direct"]);
-    const g = makeSecureFetch({ lookup: async () => [{ address: "93.184.216.34", family: 4 }], resolveProxy: async () => "SOCKS5 1.2.3.4:1080" });
+    expect(parseProxyList("SOCKS5 1.2.3.4:1080; PROXY p.vidu.example:3128; DIRECT").map((x) => x.kind)).toEqual(["socks", "proxy", "direct"]);
+    expect(parseProxyList("HTTPS p.vidu.example:443; QUIC q:1").map((x) => x.kind)).toEqual(["unsupported", "unsupported"]);
+    const g = makeSecureFetch({ lookup: async () => [{ address: "93.184.216.34", family: 4 }], resolveProxy: async () => "HTTPS 1.2.3.4:443" });
     await expect(g("https://mau.vidu.example/")).rejects.toMatchObject({ detail: "netProxyUnsupported" });
   });
 

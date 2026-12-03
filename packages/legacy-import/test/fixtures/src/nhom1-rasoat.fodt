@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+<office:styles>
+<text:list-style style:name="LNum"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."/><text:list-level-style-number text:level="2" style:num-format="a" style:num-suffix=")"/></text:list-style>
+<text:list-style style:name="LNum2"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."/><text:list-level-style-number text:level="2" style:num-format="i" style:num-suffix="."/></text:list-style>
+<text:list-style style:name="LBul"><text:list-level-style-bullet text:level="1" text:bullet-char="•"/><text:list-level-style-bullet text:level="2" text:bullet-char="◦"/></text:list-style>
+</office:styles>
+<office:automatic-styles>
+<style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin-top="2cm" fo:margin-bottom="2cm" fo:margin-left="2cm" fo:margin-right="2cm"/><style:header-style/><style:footer-style/></style:page-layout>
+<style:style style:name="P2" style:family="paragraph" style:master-page-name="M2"/>
+</office:automatic-styles>
+<office:master-styles>
+<style:master-page style:name="Standard" style:page-layout-name="pm1">
+<style:header><text:p>Đầu trang lẻ <draw:frame text:anchor-type="as-char" svg:width="2cm" svg:height="2cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAIklEQVR4AWNgaGAgH5GvE2jrqGYSg2A0wEYDjGBuHYGJBACwqMgBlBd4XAAAAABJRU5ErkJggg==</office:binary-data></draw:image></draw:frame></text:p></style:header>
+<style:header-left><text:p>Đầu trang chẵn</text:p></style:header-left>
+<style:footer><text:p>Chân <text:page-number text:select-page="current">1</text:page-number>/<text:page-count>1</text:page-count></text:p></style:footer>
+</style:master-page>
+<style:master-page style:name="M2" style:page-layout-name="pm1">
+<style:header><text:p>Đầu trang phần 2</text:p></style:header>
+</style:master-page>
+</office:master-styles>
+<office:body><office:text>
+<text:p>Mở đầu<text:note text:id="f1" text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body><text:p>Chú thích có ảnh <draw:frame text:anchor-type="as-char" svg:width="1cm" svg:height="1cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAIklEQVR4AWP4z8BANiJfJ9DKUc0kBsFogI0GGMGsOhITCQAxzY6Ake38GQAAAABJRU5ErkJggg==</office:binary-data></draw:image></draw:frame></text:p></text:note-body></text:note> và cuối<text:note text:id="e1" text:note-class="endnote"><text:note-citation>i</text:note-citation><text:note-body><text:p>Chú thích cuối có ảnh <draw:frame text:anchor-type="as-char" svg:width="1cm" svg:height="1cm"><draw:image><office:binary-data>iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAAAIElEQVR4AWNgYPhPARrVTGLgjQbYaIARzHCjiYSkRAIAFMCOgMH6ZFMAAAAASUVORK5CYII=</office:binary-data></draw:image></draw:frame></text:p></text:note-body></text:note>.</text:p>
+<text:list text:style-name="LNum"><text:list-item><text:p>Số A1</text:p></text:list-item><text:list-item><text:p>Số A2</text:p><text:list><text:list-item><text:p>Số A2a</text:p></text:list-item></text:list></text:list-item><text:list-item><text:p>Số A3</text:p></text:list-item></text:list>
+<text:p>Đoạn giữa.</text:p>
+<text:list text:style-name="LNum2"><text:list-item><text:p>Số B1</text:p><text:list><text:list-item><text:p>Số B1i</text:p></text:list-item></text:list></text:list-item><text:list-item><text:p>Số B2</text:p></text:list-item></text:list>
+<text:list text:style-name="LBul"><text:list-item><text:p>Chấm 1</text:p><text:list><text:list-item><text:p>Chấm 1a</text:p></text:list-item></text:list></text:list-item><text:list-item><text:p>Chấm 2</text:p></text:list-item></text:list>
+<text:p>Trang 1 tiếp.</text:p>
+<text:p text:style-name="P2">Phần 2 bắt đầu.</text:p>
+<text:p>Phần 2 tiếp.</text:p>
+</office:text></office:body></office:document>

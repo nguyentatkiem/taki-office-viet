@@ -44,7 +44,7 @@ export interface TableStyleFlags {
 
 /* ---------- Danh mục kiểu dựng sẵn ---------- */
 
-type Family = "themed1" | "themed2" | "light1" | "light2" | "light3" | "medium1" | "medium2" | "medium3" | "medium4" | "dark1";
+type Family = "themed1" | "themed2" | "light1" | "light2" | "light3" | "medium1" | "medium2" | "medium3" | "medium4" | "dark1" | "dark2";
 const FAMILY_NAME: Record<Family, string> = {
   themed1: "Kiểu chủ đề 1",
   themed2: "Kiểu chủ đề 2",
@@ -56,11 +56,12 @@ const FAMILY_NAME: Record<Family, string> = {
   medium3: "Kiểu vừa 3",
   medium4: "Kiểu vừa 4",
   dark1: "Kiểu tối 1",
+  dark2: "Kiểu tối 2",
 };
 /** GUID theo thứ tự: [không nhấn, nhấn 1..6] (kiểu chủ đề không có biến thể "không nhấn"). */
 const FAMILY_IDS: Record<Family, (string | null)[]> = {
-  themed1: [null, "3C2FFA5D-87B4-456A-9821-1D502468CF0F", "284E427A-3D55-4303-BF80-6455036E1DE7", "69C7853C-536D-4A76-A0AE-DD22124D55A5", "775DCB02-9BB8-47FD-8907-85C794F793BA", "35758FB7-9AC5-4552-8A53-C91805E547FA", "08FB837D-C827-4EFA-A057-4D05807E0F7C"],
-  themed2: [null, "D113A9D2-9D6B-4929-AA2D-F23B5EE8CBE7", "18603FDC-E32A-4AB5-989C-0864C3EAD2B8", "306799F8-075E-4A3A-A7F6-7FBC6576F1A4", "E269D01E-BC32-4049-B463-5C60D7B0CCD2", "327F97BB-C833-4FB7-BDE5-3F7075034690", "638B1855-1B75-4FBE-930C-398BA8C253C6"],
+  themed1: ["2D5ABB26-0587-4C30-8999-92F81FD0307C", "3C2FFA5D-87B4-456A-9821-1D502468CF0F", "284E427A-3D55-4303-BF80-6455036E1DE7", "69C7853C-536D-4A76-A0AE-DD22124D55A5", "775DCB02-9BB8-47FD-8907-85C794F793BA", "35758FB7-9AC5-4552-8A53-C91805E547FA", "08FB837D-C827-4EFA-A057-4D05807E0F7C"],
+  themed2: ["5940675A-B579-460E-94D1-54222C63F5DA", "D113A9D2-9D6B-4929-AA2D-F23B5EE8CBE7", "18603FDC-E32A-4AB5-989C-0864C3EAD2B8", "306799F8-075E-4A3A-A7F6-7FBC6576F1A4", "E269D01E-BC32-4049-B463-5C60D7B0CCD2", "327F97BB-C833-4FB7-BDE5-3F7075034690", "638B1855-1B75-4FBE-930C-398BA8C253C6"],
   light1: ["9D7B26C5-4107-4FEC-AEDC-1716B250A1EF", "3B4B98B0-60AC-42C2-AFA5-B58CD77FA1E5", "0E3FDE45-AF77-4B5C-9715-49D594BDF05E", "C083E6E3-FA7D-4D7B-A595-EF9225AFEA82", "D27102A9-8310-4765-A935-A1911B00CA55", "5FD0F851-EC5A-4D38-B0AD-8093EC10F338", "68D230F3-CF80-4859-8CE7-A43EE81993B5"],
   light2: ["7E9639D4-E3E2-4D34-9284-5A2195B3D0D7", "69012ECD-51FC-41F1-AA8D-1B2483CD663E", "72833802-FEF1-4C79-8D5D-14CF1EAF98D9", "F2DE63D5-997A-4646-A377-4702673A728D", "17292A2E-F333-43FB-9621-5CBBE7FDCDCB", "5A111915-BE36-4E01-A7E5-04B1672EAD32", "912C8C85-51F0-491E-9774-3900AFEF0FD7"],
   light3: ["616DA210-FB5B-4158-B5E0-FEB733F419BA", "BC89EF96-8CEA-46FF-86C4-4CE0E7609802", "5DA37D80-6434-44D0-A028-1B22A696006F", "8799B23B-EC83-4686-B30A-512413B5E67A", "ED083AE6-46FA-4A59-8FB0-9F97EB10719F", "BDBED569-4797-4DF1-A0F4-6AAB3CD982D8", "E8B1032C-EA38-4F05-BA0D-38AFFFC7BED3"],
@@ -68,6 +69,7 @@ const FAMILY_IDS: Record<Family, (string | null)[]> = {
   medium2: ["073A0DAA-6AF3-43AB-8588-CEC1D06C72B9", "5C22544A-7EE6-4342-B048-85BDC9FD1C3A", "21E4AEA4-8DFA-4A89-87EB-49C32662AFE0", "F5AB1C69-6EDB-4FF4-983F-18BD219EF322", "00A15C55-8517-42AA-B614-E9B94910E393", "7DF18680-E054-41AD-8BC1-D1AEF772440D", "93296810-A885-4BE3-A3E7-6D5BEEA58F35"],
   medium3: ["8EC20E35-A176-4012-BC5E-935CFFF8708E", "6E25E649-3F16-4E02-A733-19D2CDBF48F0", "85BE263C-DBD7-4A20-BB59-AAB30ACAA65A", "EB344D84-9AFB-497E-A393-DC336BA19D2E", "EB9631B5-78F2-41C9-869B-9F39066F8104", "74C1A8A3-306A-4EB7-A6B1-4F7E0EB9C5D6", "2A488322-F2BA-4B5B-9748-0D474271808F"],
   medium4: ["D7AC3CCA-C797-4891-BE02-D94E43425B78", "69CF1AB2-1976-4502-BF36-3FF5EA218861", "8A107856-5554-42FB-B03E-39F5DBC370BA", "0505E3EF-67EA-436B-97B2-0124C06EBD24", "C4B1156A-380E-4F78-BDF5-A606A8083BF9", "22838BEF-8BB2-4498-84A7-C5851F593DF1", "16D9F66E-5EB9-4882-86FB-DCBF35E3C3E4"],
+  dark2: ["5202B0CA-FC54-4496-8BCA-5EF66A818D29", "0660B408-B3CF-4A94-85FC-2B1E0A45F4A2", null, "91EBBBCC-DAD2-459C-BE2E-F6DE35CF9A28", null, "46F890A9-2807-4EBB-B81D-B2AA78EC7F39", null],
   dark1: ["E8034E78-7F5D-4C2E-B375-FC64B27BC917", "125E5076-3810-47DD-B79F-674D7AD40C01", "37CE84F3-28C3-443E-9E96-99CF82512B78", "D03447BB-5D67-496B-8E87-E561075AD55C", "E929F9F4-4A8F-4326-A1B4-22849713DDAB", "8FD4443E-F989-4FC4-A0C8-D5A2AF1F390B", "AF606853-7671-496A-8E4F-DF71F8EC918B"],
 };
 export const NO_STYLE_NO_GRID = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}";
@@ -81,112 +83,172 @@ const all = (c: StyleColor, w = 12700) => ({ left: B(c, w), right: B(c, w), top:
 const LT = C("lt1");
 const DK = C("dk1");
 
+/**
+ * Định nghĩa kiểu dựng sẵn theo bảng kiểu chuẩn của Office (presetTableStyles; đối chiếu với
+ * predefined-table-styles.cxx của LibreOffice): màu theo theme + tint/shade/alpha, viền 1 pt.
+ * `x` = "" cho biến thể không nhấn.
+ */
 function familyParts(f: Family, x: string): TableStyleDef["parts"] {
-  const X = C(x);
-  const tint = (v: number) => C(x, ["tint", v]);
+  const has = x !== "";
+  const c = (k: string, m?: [string, number]) => (m ? C(k, m) : C(k));
+  const edges = (k: StyleColor, sides: TableStyleSide[]) => Object.fromEntries(sides.map((sd) => [sd, B(k)])) as TablePartStyle["borders"];
+  const box: TableStyleSide[] = ["left", "right", "top", "bottom"];
+  const box6: TableStyleSide[] = ["left", "right", "top", "bottom", "insideH", "insideV"];
   switch (f) {
-    case "themed1":
+    case "themed1": {
+      if (!has) return { wholeTbl: { text: C("tx1") }, band1H: { fill: C("tx1", ["alpha", 40000]) }, band1V: { fill: C("tx1", ["alpha", 40000]) } };
+      const X = c(x);
+      const side5 = edges(X, ["left", "right", "top", "bottom", "insideH"]);
       return {
-        wholeTbl: { text: DK, borders: all(X) },
+        wholeTbl: { text: DK, borders: edges(X, box6) },
         band1H: { fill: C(x, ["alpha", 40000]) },
         band1V: { fill: C(x, ["alpha", 40000]) },
-        firstRow: { fill: X, text: LT, bold: true },
-        lastRow: { bold: true, borders: { top: B(X, 50800) } },
-        firstCol: { bold: true },
-        lastCol: { bold: true },
+        firstRow: { text: LT, bold: true, fill: X, borders: { left: B(X), right: B(X), top: B(X), bottom: B(LT) } },
+        lastRow: { bold: true, borders: edges(X, box) },
+        firstCol: { bold: true, borders: side5 },
+        lastCol: { bold: true, borders: side5 },
       };
-    case "themed2":
+    }
+    case "themed2": {
+      if (!has) {
+        const t = C("tx1", ["tint", 50000]);
+        return {
+          wholeTbl: { borders: { left: B(t), right: B(t), top: B(t), bottom: B(t), insideH: B(C("tx1")), insideV: B(C("tx1")) } },
+          band1H: { fill: C("tx1", ["alpha", 20000]) },
+          band1V: { fill: C("tx1", ["alpha", 20000]) },
+        };
+      }
+      const t = C(x, ["tint", 50000]);
       return {
-        wholeTbl: { fill: X, text: LT, borders: { left: B(C(x, ["tint", 50000])), right: B(C(x, ["tint", 50000])), top: B(C(x, ["tint", 50000])), bottom: B(C(x, ["tint", 50000])) } },
+        // Nền bảng (tblBg fillRef) = màu nhấn.
+        wholeTbl: { fill: c(x), text: LT, borders: { left: B(t), right: B(t), top: B(t), bottom: B(t) } },
         band1H: { fill: C("lt1", ["alpha", 20000]) },
         band1V: { fill: C("lt1", ["alpha", 20000]) },
-        firstRow: { bold: true, borders: { bottom: B(LT, 25400) } },
-        lastRow: { bold: true, borders: { top: B(LT, 25400) } },
-        firstCol: { bold: true, borders: { right: B(LT, 25400) } },
-        lastCol: { bold: true, borders: { left: B(LT, 25400) } },
+        firstRow: { text: LT, bold: true, borders: { bottom: B(LT) } },
+        lastRow: { bold: true, borders: { top: B(LT) } },
+        firstCol: { bold: true, borders: { right: B(LT) } },
+        lastCol: { bold: true, borders: { left: B(LT) } },
       };
-    case "light1":
+    }
+    case "light1": {
+      const n = has ? x : "tx1";
+      const N = c(n);
       return {
-        wholeTbl: { text: DK, borders: { top: B(X), bottom: B(X) } },
-        band1H: { fill: C(x, ["alpha", 20000]) },
-        band1V: { fill: C(x, ["alpha", 20000]) },
-        firstRow: { bold: true, borders: { bottom: B(X) } },
-        lastRow: { bold: true, borders: { top: B(X) } },
+        wholeTbl: { text: C("tx1"), borders: { top: B(N), bottom: B(N) } },
+        band1H: { fill: C(n, ["alpha", 20000]) },
+        band1V: { fill: C(n, ["alpha", 20000]) },
+        firstRow: { text: C("tx1"), bold: true, borders: { bottom: B(N) } },
+        lastRow: { bold: true, borders: { top: B(N) } },
+        firstCol: { text: C("tx1"), bold: true },
+        lastCol: { text: C("tx1"), bold: true },
+      };
+    }
+    case "light2": {
+      const n = has ? x : "tx1";
+      const N = c(n);
+      return {
+        wholeTbl: { text: C("tx1"), borders: edges(N, box) },
+        band1H: { borders: { top: B(N), bottom: B(N) } },
+        band1V: { borders: { left: B(N), right: B(N) } },
+        band2V: { borders: { left: B(N), right: B(N) } },
+        firstRow: { text: C("bg1"), bold: true, fill: N },
+        lastRow: { bold: true, borders: { top: B(N) } },
         firstCol: { bold: true },
         lastCol: { bold: true },
       };
-    case "light2":
+    }
+    case "light3": {
+      const n = has ? x : "tx1";
+      const N = c(n);
       return {
-        wholeTbl: { text: DK, borders: { left: B(X), right: B(X), top: B(X), bottom: B(X) } },
-        band1H: { borders: { top: B(X), bottom: B(X) } },
-        band2H: { borders: { top: B(X), bottom: B(X) } },
-        band1V: { borders: { left: B(X), right: B(X) } },
-        band2V: { borders: { left: B(X), right: B(X) } },
-        firstRow: { fill: X, text: LT, bold: true },
-        lastRow: { bold: true, borders: { top: B(X, 50800) } },
+        wholeTbl: { text: C("tx1"), borders: edges(N, box6) },
+        band1H: { fill: C(n, ["alpha", 20000]) },
+        band1V: { fill: C(n, ["alpha", 20000]) },
+        firstRow: { text: N, bold: true, borders: { bottom: B(N) } },
+        lastRow: { bold: true, borders: { top: B(N) } },
         firstCol: { bold: true },
         lastCol: { bold: true },
       };
-    case "light3":
+    }
+    case "medium1": {
+      const n = has ? x : "dk1";
+      const N = c(n);
       return {
-        wholeTbl: { text: DK, borders: all(X) },
-        band1H: { fill: C(x, ["alpha", 20000]) },
-        band1V: { fill: C(x, ["alpha", 20000]) },
-        firstRow: { bold: true, text: X, borders: { bottom: B(X, 25400) } },
-        lastRow: { bold: true, borders: { top: B(X, 50800) } },
+        wholeTbl: { text: DK, fill: LT, borders: edges(N, ["left", "right", "top", "bottom", "insideH"]) },
+        band1H: { fill: C(n, ["tint", 20000]) },
+        band1V: { fill: C(n, ["tint", 20000]) },
+        firstRow: { text: LT, bold: true, fill: N },
+        lastRow: { bold: true, fill: LT, borders: { top: B(N) } },
         firstCol: { bold: true },
         lastCol: { bold: true },
       };
-    case "medium1":
+    }
+    case "medium2": {
+      const n = has ? x : "dk1";
+      const N = c(n);
       return {
-        wholeTbl: { fill: LT, text: DK, borders: { left: B(X), right: B(X), top: B(X), bottom: B(X), insideH: B(X) } },
-        band1H: { fill: tint(20000) },
-        band1V: { fill: tint(20000) },
-        firstRow: { fill: X, text: LT, bold: true },
-        lastRow: { fill: LT, bold: true, borders: { top: B(X, 50800) } },
-        firstCol: { bold: true },
-        lastCol: { bold: true },
+        wholeTbl: { text: DK, fill: C(n, ["tint", 20000]), borders: edges(LT, box6) },
+        band1H: { fill: C(n, ["tint", 40000]) },
+        band1V: { fill: C(n, ["tint", 40000]) },
+        firstRow: { text: LT, bold: true, fill: N, borders: { bottom: B(LT) } },
+        lastRow: { text: LT, bold: true, fill: N, borders: { top: B(LT) } },
+        firstCol: { text: LT, bold: true, fill: N },
+        lastCol: { text: LT, bold: true, fill: N },
       };
-    case "medium2":
+    }
+    case "medium3": {
+      const n = has ? x : "dk1";
+      const N = c(n);
       return {
-        wholeTbl: { fill: tint(20000), text: DK, borders: all(LT) },
-        band1H: { fill: tint(40000) },
-        band1V: { fill: tint(40000) },
-        firstRow: { fill: X, text: LT, bold: true, borders: { bottom: B(LT, 38100) } },
-        lastRow: { fill: X, text: LT, bold: true, borders: { top: B(LT, 38100) } },
-        firstCol: { fill: X, text: LT, bold: true },
-        lastCol: { fill: X, text: LT, bold: true },
-      };
-    case "medium3":
-      return {
-        wholeTbl: { fill: LT, text: DK, borders: { top: B(DK, 25400), bottom: B(DK, 25400) } },
+        wholeTbl: { text: DK, fill: LT, borders: { top: B(DK), bottom: B(DK) } },
         band1H: { fill: C("dk1", ["tint", 20000]) },
         band1V: { fill: C("dk1", ["tint", 20000]) },
-        firstRow: { fill: X, text: LT, bold: true, borders: { bottom: B(DK, 25400) } },
-        lastRow: { fill: LT, bold: true, borders: { top: B(DK, 50800) } },
-        firstCol: { fill: X, text: LT, bold: true },
-        lastCol: { fill: X, text: LT, bold: true },
+        firstRow: { text: LT, bold: true, fill: N, borders: { bottom: B(DK) } },
+        lastRow: { bold: true, fill: LT, borders: { top: B(DK) } },
+        firstCol: { text: LT, bold: true, fill: N },
+        lastCol: { text: LT, bold: true, fill: N },
       };
-    case "medium4":
+    }
+    case "medium4": {
+      const n = has ? x : "dk1";
+      const N = c(n);
       return {
-        wholeTbl: { fill: tint(20000), text: DK, borders: all(X) },
-        band1H: { fill: tint(40000) },
-        band1V: { fill: tint(40000) },
-        firstRow: { fill: tint(20000), text: X, bold: true },
-        lastRow: { fill: tint(20000), bold: true, borders: { top: B(X, 25400) } },
+        wholeTbl: { text: DK, fill: C(n, ["tint", 20000]), borders: edges(N, box6) },
+        band1H: { fill: C(n, ["tint", 40000]) },
+        band1V: { fill: C(n, ["tint", 40000]) },
+        firstRow: { text: N, bold: true, fill: C(n, ["tint", 20000]) },
+        lastRow: { bold: true, fill: C("dk1", ["tint", 20000]), borders: { top: B(DK) } },
         firstCol: { bold: true },
         lastCol: { bold: true },
       };
-    case "dark1":
+    }
+    case "dark1": {
+      // Nền tối: không nhấn = dk1 làm sáng (tint), có nhấn = màu nhấn làm tối (shade). Chữ sáng (lt1).
+      const n = has ? x : "dk1";
+      const m = has ? "shade" : "tint";
       return {
-        wholeTbl: { fill: x === "dk1" ? C("dk1", ["tint", 20000]) : C(x, ["shade", 60000]), text: LT },
-        band1H: { fill: x === "dk1" ? C("dk1", ["tint", 40000]) : C(x, ["shade", 40000]) },
-        band1V: { fill: x === "dk1" ? C("dk1", ["tint", 40000]) : C(x, ["shade", 40000]) },
-        firstRow: { fill: DK, bold: true, borders: { bottom: B(LT, 38100) } },
-        lastRow: { fill: x === "dk1" ? C("dk1", ["tint", 40000]) : C(x, ["shade", 20000]), bold: true, borders: { top: B(LT, 38100) } },
-        firstCol: { fill: x === "dk1" ? C("dk1", ["tint", 60000]) : C(x, ["shade", 80000]), bold: true, borders: { right: B(LT, 38100) } },
-        lastCol: { fill: x === "dk1" ? C("dk1", ["tint", 60000]) : C(x, ["shade", 80000]), bold: true, borders: { left: B(LT, 38100) } },
+        wholeTbl: { text: LT, fill: C(n, [m, 20000]) },
+        band1H: { fill: C(n, [m, 40000]) },
+        band1V: { fill: C(n, [m, 40000]) },
+        firstRow: { text: LT, bold: true, fill: DK, borders: { bottom: B(LT) } },
+        lastRow: { bold: true, fill: c(n), borders: { top: B(LT) } },
+        firstCol: { bold: true, fill: C(n, [m, 60000]), borders: { right: B(LT) } },
+        lastCol: { bold: true, fill: C(n, [m, 60000]), borders: { left: B(LT) } },
       };
+    }
+    case "dark2": {
+      const n = has ? x : "dk1";
+      const head = ({ "": "dk1", accent1: "accent2", accent3: "accent4", accent5: "accent6" } as Record<string, string>)[x] ?? n;
+      return {
+        wholeTbl: { text: DK, fill: C(n, ["tint", 20000]) },
+        band1H: { fill: C(n, ["tint", 40000]) },
+        band1V: { fill: C(n, ["tint", 40000]) },
+        firstRow: { text: LT, bold: true, fill: c(head) },
+        lastRow: { bold: true, fill: C(n, ["tint", 20000]), borders: { top: B(DK) } },
+        firstCol: { bold: true },
+        lastCol: { bold: true },
+      };
+    }
   }
 }
 
@@ -204,18 +266,21 @@ export const BUILTIN_TABLE_STYLES: BuiltinTableStyle[] = (() => {
     { id: NO_STYLE_NO_GRID, name: "Không kiểu, không lưới", family: "Không kiểu", accent: 0 },
     { id: NO_STYLE_TABLE_GRID, name: "Không kiểu, lưới bảng", family: "Không kiểu", accent: 0 },
   ];
-  for (const f of ["light1", "light2", "light3", "medium1", "medium2", "medium3", "medium4", "dark1", "themed1", "themed2"] as Family[]) {
+  for (const f of ["light1", "light2", "light3", "medium1", "medium2", "medium3", "medium4", "dark1", "dark2", "themed1", "themed2"] as Family[]) {
     FAMILY_IDS[f].forEach((g, i) => {
-      if (g) out.push({ id: `{${g}}`, name: i ? `${FAMILY_NAME[f]} – Nhấn ${i}` : FAMILY_NAME[f], family: FAMILY_NAME[f], accent: i });
+      // “Không kiểu” (Themed-Style-1/2 không nhấn) đã có ở đầu danh sách.
+      if (g && `{${g}}` !== NO_STYLE_NO_GRID && `{${g}}` !== NO_STYLE_TABLE_GRID) out.push({ id: `{${g}}`, name: i ? `${FAMILY_NAME[f]} – Nhấn ${i}` : FAMILY_NAME[f], family: FAMILY_NAME[f], accent: i });
     });
   }
   return out;
 })();
 
 const BUILTIN_INDEX = new Map<string, { family: Family | "none" | "grid"; accent: number }>();
+for (const f of Object.keys(FAMILY_IDS) as Family[]) FAMILY_IDS[f].forEach((g, i) => g && BUILTIN_INDEX.set(`{${g}}`, { family: f, accent: i }));
+// Đặt SAU vòng họ kiểu: hai GUID này trùng mục “không nhấn” của Chủ đề 1/2 trong bảng họ, nhưng theo ECMA-376
+// (presetTableStyles.xml) chúng là “Không kiểu, không lưới” / “Không kiểu, lưới bảng”: chỉ wholeTbl, không xen kẽ.
 BUILTIN_INDEX.set(NO_STYLE_NO_GRID, { family: "none", accent: 0 });
 BUILTIN_INDEX.set(NO_STYLE_TABLE_GRID, { family: "grid", accent: 0 });
-for (const f of Object.keys(FAMILY_IDS) as Family[]) FAMILY_IDS[f].forEach((g, i) => g && BUILTIN_INDEX.set(`{${g}}`, { family: f, accent: i }));
 
 export function isBuiltinTableStyle(id: string | undefined): boolean {
   return !!id && BUILTIN_INDEX.has(id.toUpperCase());
@@ -230,7 +295,7 @@ export function builtinTableStyle(id: string | undefined): TableStyleDef | undef
   const name = BUILTIN_TABLE_STYLES.find((s) => s.id === key)?.name ?? key;
   if (b.family === "none") return { id: key, name, parts: { wholeTbl: { text: DK } } };
   if (b.family === "grid") return { id: key, name, parts: { wholeTbl: { text: DK, borders: all(DK) } } };
-  return { id: key, name, parts: familyParts(b.family, b.accent ? `accent${b.accent}` : "dk1") };
+  return { id: key, name, parts: familyParts(b.family, b.accent ? `accent${b.accent}` : "") };
 }
 
 /* ---------- Đọc ppt/tableStyles.xml ---------- */

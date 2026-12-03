@@ -40,6 +40,43 @@ export interface PageNote {
   html?: string;
   /** Dấu tùy chỉnh (không đánh số lại theo trang). */
   custom?: boolean;
+  /** Phần nối tiếp của chú thích dài từ trang trước (không in nhãn; đường phân cách dài hết khổ). */
+  cont?: boolean;
+  /** Chiều cao ước tính (pt) của phần chú thích đã tách. */
+  heightPt?: number;
+  /** Chiều cao đo được (pt) của từng khối cấp trên trong `html` (theo `noteBlocks`) — dùng để tách chú thích dài. */
+  blockPt?: number[];
+}
+
+const TAG_ATTRS = `(?:[^>"']|"[^"]*"|'[^']*')*`;
+
+/**
+ * Các khối cấp trên (div/p/table…) có nội dung của HTML chú thích, giữ nguyên định dạng. null nếu không tách được
+ * (không có html, hoặc chữ nằm ngoài khối).
+ */
+export function noteBlocks(n: PageNote): string[] | null {
+  if (n.html === undefined) return null;
+  const re = new RegExp(`<(\\/?)([a-zA-Z][\\w:-]*)${TAG_ATTRS}>|[^<]+`, "g");
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let m = re.exec(n.html); m; m = re.exec(n.html)) {
+    if (!m[2]) {
+      if (depth === 0 && m[0].trim()) return null;
+      continue;
+    }
+    if (m[0].endsWith("/>") || VOID_TAGS.test(m[2])) {
+      if (depth === 0) out.push(m[0]);
+      continue;
+    }
+    if (!m[1]) {
+      if (depth++ === 0) start = m.index;
+    } else if (--depth === 0) out.push(n.html.slice(start, m.index + m[0].length));
+    else if (depth < 0) return null;
+  }
+  if (depth !== 0) return null;
+  const kept = out.filter((b) => /<(img|table|svg)\b/i.test(b) || b.replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").trim());
+  return kept.length ? kept : null;
 }
 
 /* ------------------------- liên kết đánh dấu ------------------------- */
@@ -171,6 +208,8 @@ async function measure(probes: Probe[], render: RenderFn, css: string): Promise<
 
 /** HTML của một chú thích trong khối chân trang (nhãn vào chỗ `sup.tk-fnlabel`, hoặc đầu đoạn đầu). */
 function noteHtml(n: PageNote): string {
+  if (n.cont && n.html !== undefined) return `<div class="fnn">${n.html.replace(/<sup class="tk-fnlabel"><\/sup>/g, "")}</div>`;
+  if (n.cont) return `<div class="fnn">${n.paras.map(escHtml).join("<br>")}</div>`;
   const lab = `<sup>${escHtml(n.label)}</sup>`;
   if (n.html !== undefined) {
     let used = false;
@@ -196,15 +235,15 @@ interface Elem {
  * trên (`data-tkb` để ngắt trang trước khối). Không đánh dấu khối rỗng (tránh tạo dòng mới) và khối trong bảng.
  */
 export function markBlocks(html: string): { html: string; elems: Elem[] } {
-  const bodyAt = html.search(/<body\b[^>]*>/i);
-  const startAt = bodyAt < 0 ? 0 : html.indexOf(">", bodyAt) + 1;
+  const bodyM = /<body\b(?:[^>"']|"[^"]*"|'[^']*')*>/i.exec(html);
+  const startAt = bodyM ? bodyM.index + bodyM[0].length : 0;
   const elems: Elem[] = [];
   const stack: { tag: string; i: number }[] = [];
   let table = 0;
   let pendingTr = -1;
   let out = html.slice(0, startAt);
   let last = startAt;
-  const re = /<(\/?)(p|h[1-6]|li|pre|div|table|tr|td|th)\b([^>]*)>/gi;
+  const re = /<(\/?)(p|h[1-6]|li|pre|div|table|tr|td|th)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
   re.lastIndex = startAt;
   for (let m = re.exec(html); m; m = re.exec(html)) {
     const close = m[1] === "/";
@@ -264,6 +303,100 @@ export function markBlocks(html: string): { html: string; elems: Elem[] } {
   }
   out += html.slice(last);
   return { html: out, elems };
+}
+
+/* ------------------------- tách đoạn theo dòng ------------------------- */
+
+const WORD_MARK_CSS = `.tkw{white-space:nowrap}a.tkm-w{display:inline-block;width:1px;height:1px;margin-left:-1px;vertical-align:bottom}`;
+const SPLIT_CSS = `.tk-split1{margin-bottom:0!important}.tk-split1[style*="justify"]{text-align-last:justify}.tk-split2{margin-top:0!important;text-indent:0!important}`;
+/** Thẻ HTML có thuộc tính chứa ">" (Chromium không thoát ">" trong thuộc tính): khớp theo cặp nháy. */
+const VOID_TAGS = /^(br|img|wbr|hr|input|col|area|source)$/i;
+
+/** Vị trí đầu khối `i` (thẻ mở đoạn p) và phần thân tới dấu cuối. null nếu không phải đoạn p có dấu cuối. */
+function blockSpan(html: string, i: number): { open: string; tag: string; innerStart: number; innerEnd: number } | null {
+  const m = new RegExp(`<(p)\\s+data-tkb="${i}"((?:[^>"']|"[^"]*"|'[^']*')*)>`, "i").exec(html);
+  if (!m) return null;
+  const sMark = `<a class="tkm-s" href="${MARK}s/${i}"></a>`;
+  const innerStart = m.index + m[0].length + (html.startsWith(sMark, m.index + m[0].length) ? sMark.length : 0);
+  const innerEnd = html.indexOf(`<a class="tkm-e" href="${MARK}e/${i}"></a>`, innerStart);
+  if (innerEnd < 0) return null;
+  return { open: m[0], tag: m[1], innerStart, innerEnd };
+}
+
+/** Đầu từng từ (vị trí trong `inner`) ngoài thẻ và ngoài liên kết; kèm độ dài phần chữ liền sau (tới khoảng trắng/thẻ). */
+function wordStarts(inner: string): { at: number; len: number }[] {
+  const out: { at: number; len: number }[] = [];
+  let aDepth = 0;
+  // Ký tự chữ liền trước (bỏ qua thẻ) là khoảng trắng / đầu đoạn → chỗ được phép xuống dòng.
+  let prevSpace = true;
+  const re = /<(\/?)([a-zA-Z][\w:-]*)(?:[^>"']|"[^"]*"|'[^']*')*>|[^<]+/g;
+  for (let m = re.exec(inner); m; m = re.exec(inner)) {
+    if (m[2]) {
+      const name = m[2].toLowerCase();
+      if (name === "a" && !m[0].endsWith("/>")) aDepth += m[1] ? -1 : 1;
+      if (name === "br") prevSpace = true;
+      continue;
+    }
+    const text = m[0];
+    if (aDepth === 0)
+      for (const w of text.matchAll(/\S+/g)) {
+        const at = m.index + w.index!;
+        if (w.index! > 0 || prevSpace) out.push({ at, len: w[0].length });
+      }
+    prevSpace = /\s$/.test(text.replace(/&nbsp;$/, "x"));
+  }
+  return out;
+}
+
+/** Bản HTML đo: chèn dấu trước mỗi từ của đoạn `i` (`w/<i>/<n>`). */
+function withWordMarks(html: string, i: number): { html: string; words: number } | null {
+  const sp = blockSpan(html, i);
+  if (!sp) return null;
+  const inner = html.slice(sp.innerStart, sp.innerEnd);
+  const ws = wordStarts(inner);
+  if (ws.length < 2) return null;
+  let out = "";
+  let last = 0;
+  ws.forEach((w, n) => {
+    out += inner.slice(last, w.at) + `<span class="tkw"><a class="tkm-w" href="${MARK}w/${i}/${n}"></a>${inner.slice(w.at, w.at + w.len)}</span>`;
+    last = w.at + w.len;
+  });
+  out += inner.slice(last);
+  return { html: html.slice(0, sp.innerStart) + out + html.slice(sp.innerEnd), words: ws.length };
+}
+
+/**
+ * Tách đoạn `i` trước từ thứ `n` thành hai đoạn: phần sau là khối mới `j` (đóng/mở lại thẻ nội tuyến đang mở,
+ * phần đầu giữ căn đều dòng cuối, phần sau không thụt đầu dòng/lề trên).
+ */
+export function splitBlockAt(html: string, i: number, n: number, j: number): string | null {
+  const sp = blockSpan(html, i);
+  if (!sp) return null;
+  const inner = html.slice(sp.innerStart, sp.innerEnd);
+  const w = wordStarts(inner)[n];
+  if (!w || n === 0) return null;
+  // Thẻ nội tuyến đang mở tại điểm tách.
+  const stack: { name: string; tag: string }[] = [];
+  const re = /<(\/?)([a-zA-Z][\w:-]*)(?:[^>"']|"[^"]*"|'[^']*')*>/g;
+  for (let m = re.exec(inner); m && m.index < w.at; m = re.exec(inner)) {
+    if (m[0].endsWith("/>") || VOID_TAGS.test(m[2])) continue;
+    if (m[1]) {
+      const k = stack.map((x) => x.name).lastIndexOf(m[2].toLowerCase());
+      if (k >= 0) stack.length = k;
+    } else stack.push({ name: m[2].toLowerCase(), tag: m[0] });
+  }
+  if (stack.some((x) => x.name === "a")) return null;
+  const cls = (open: string, c: string) => (/\sclass="/.test(open) ? open.replace(/\sclass="/, () => ` class="${c} `) : open.replace(/>$/, () => ` class="${c}">`));
+  const open1 = cls(sp.open, "tk-split1");
+  const open2 = cls(sp.open.replace(`data-tkb="${i}"`, `data-tkb="${j}"`), "tk-split2");
+  const closeAll = stack.map((x) => `</${x.name}>`).reverse().join("");
+  const reopen = stack.map((x) => x.tag).join("");
+  const head = html.slice(0, html.indexOf(sp.open, 0) === -1 ? 0 : html.indexOf(sp.open));
+  const startAt = head.length;
+  const before = html.slice(startAt + sp.open.length, sp.innerStart + w.at);
+  const after = html.slice(sp.innerStart + w.at, sp.innerEnd);
+  const tail = html.slice(sp.innerEnd).replace(`<a class="tkm-e" href="${MARK}e/${i}"></a>`, `<a class="tkm-e" href="${MARK}e/${j}"></a>`);
+  return `${head}${open1}${before}${closeAll}<a class="tkm-e" href="${MARK}e/${i}"></a></${sp.tag}>${open2}<a class="tkm-s" href="${MARK}s/${j}"></a>${reopen}${after}${tail}`;
 }
 
 /** Thêm CSS vào cuối <head>. */
@@ -337,6 +470,42 @@ function lowestContent(ext: Extent[], pages: number, fallback: number): number[]
  * Chú thích → trang chứa tham chiếu, giới hạn `caps[i]` (pt) mỗi trang; phần không đủ chỗ chuyển sang trang sau (như
  * Word nối chú thích sang trang kế). Hết trang thì thêm trang nối tiếp (sức chứa `overflowCap`). Giữ thứ tự.
  */
+/**
+ * Tách chú thích nhiều đoạn để phần đầu vừa `avail` pt (ước lượng chiều cao theo độ dài chữ từng đoạn). Phần sau là
+ * phần nối tiếp (in ở trang sau dưới đường phân cách dài). null nếu không tách được (một đoạn / đoạn đầu đã quá cao).
+ */
+export function splitNote(n: PageNote, total: number, avail: number): [PageNote, PageNote] | null {
+  // Có HTML định dạng: tách theo khối cấp trên, giữ định dạng; chiều cao theo số đo từng khối (nếu có).
+  const blocks = noteBlocks(n);
+  if (blocks && blocks.length >= 2) {
+    const est = blocks.map((b) => Math.max(1, Math.ceil(b.replace(/<[^>]*>/g, "").length / 80)));
+    const estSum = est.reduce((a, b) => a + b, 0);
+    const hs = n.blockPt?.length === blocks.length ? n.blockPt : est.map((w) => (total * w) / estSum);
+    let k = 0;
+    let used = 0;
+    while (k < blocks.length - 1 && used + hs[k] <= avail) used += hs[k++];
+    if (k === 0) return null;
+    const rest = Math.max(FN_LH, total - used);
+    const textOf = (bs: string[]) => bs.map((b) => b.replace(/<[^>]*>/g, "").trim()).filter(Boolean);
+    return [
+      { ...n, paras: textOf(blocks.slice(0, k)), html: blocks.slice(0, k).join(""), heightPt: used, blockPt: n.blockPt && hs.slice(0, k) },
+      { ...n, paras: textOf(blocks.slice(k)), html: blocks.slice(k).join(""), cont: true, heightPt: rest, blockPt: n.blockPt && hs.slice(k) },
+    ];
+  }
+  const paras = n.paras.filter((t) => t.trim());
+  if (paras.length < 2 || avail <= 0) return null;
+  const weight = paras.map((t) => Math.max(1, Math.ceil(t.length / 80)));
+  const sum = weight.reduce((a, b) => a + b, 0);
+  let k = 0;
+  let used = 0;
+  while (k < paras.length - 1 && used + (total * weight[k]) / sum <= avail) used += (total * weight[k++]) / sum;
+  if (k === 0) return null;
+  return [
+    { ...n, paras: paras.slice(0, k), html: undefined, heightPt: used },
+    { ...n, paras: paras.slice(k), html: undefined, cont: true, heightPt: total - used },
+  ];
+}
+
 export function assignNotes(notes: PageNote[], pageOf: Map<string, number>, pageCount: number, caps: number[] | number, heightOf: (n: PageNote) => number, overflowCap = Infinity): PageNote[][] {
   const n = Math.max(1, pageCount);
   const capOf = (i: number) => (i >= n ? overflowCap : typeof caps === "number" ? caps : (caps[i] ?? 0));
@@ -352,7 +521,15 @@ export function assignNotes(notes: PageNote[], pageOf: Map<string, number>, page
     for (const x of queue) {
       const h = heightOf(x);
       const fits = used + h <= capOf(i) + 0.5;
-      // Trang nối tiếp nhận ít nhất một chú thích (chú thích dài hơn cả trang: phần thừa bị cắt).
+      // Chú thích nhiều đoạn không vừa: phần vừa ở lại trang này, phần còn lại nối sang trang sau (như Word).
+      const parts = !carry.length && !fits && capOf(i) - used > FN_LH * 2 ? splitNote(x, h, capOf(i) - used) : null;
+      if (parts) {
+        out[i].push(parts[0]);
+        used += parts[0].heightPt!;
+        carry.push(parts[1]);
+        continue;
+      }
+      // Trang nối tiếp nhận ít nhất một chú thích (chú thích một đoạn dài hơn cả trang: phần thừa bị cắt).
       if (!carry.length && (fits || (i >= n && !out[i].length))) {
         out[i].push(x);
         used += h;
@@ -375,7 +552,7 @@ const escHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").re
 /** Khối chú thích của một trang trong lớp phủ. */
 function notesHtml(notes: PageNote[]): string {
   if (!notes.length) return "";
-  return `<div class="fnsep"></div>${notes.map(noteHtml).join("")}`;
+  return `<div class="fnsep${notes[0].cont ? " cont" : ""}"></div>${notes.map(noteHtml).join("")}`;
 }
 
 interface NoteLayout {
@@ -422,7 +599,7 @@ export function planPages(counts: number[], secs: Pick<PdfSection, "titlePg" | "
 /** Mẫu có chỗ giữ `<span class="pageNumber">` / `<span class="totalPages">` / `<span class="sectionPages">` → chữ số thật. */
 export function fillTemplate(tpl: string, label: string, total: number, sectionPages = total): string {
   return tpl
-    .replace(/<span class="pageNumber"><\/span>/g, `<span>${label}</span>`)
+    .replace(/<span class="pageNumber"><\/span>/g, () => `<span>${label}</span>`)
     .replace(/<span class="totalPages"><\/span>/g, `<span>${total}</span>`)
     .replace(/<span class="sectionPages"><\/span>/g, `<span>${sectionPages}</span>`);
 }
@@ -470,7 +647,7 @@ export function overlayHtml(sec: PdfSection, pages: PlannedPage[], total: number
     })
     .join("");
   const fnCss = notes
-    ? `.fn{position:absolute;left:${sec.marginLeftPt.toFixed(2)}pt;right:${sec.marginRightPt.toFixed(2)}pt;bottom:${notes.marginBottomPt.toFixed(2)}pt;overflow:hidden;${FN_FONT}}.fnsep{width:144pt;border-top:0.5pt solid #000;margin:${(FN_SEP - 3).toFixed(1)}pt 0 2pt}${FN_ITEM_CSS}`
+    ? `.fn{position:absolute;left:${sec.marginLeftPt.toFixed(2)}pt;right:${sec.marginRightPt.toFixed(2)}pt;bottom:${notes.marginBottomPt.toFixed(2)}pt;overflow:hidden;${FN_FONT}}.fnsep{width:144pt;border-top:0.5pt solid #000;margin:${(FN_SEP - 3).toFixed(1)}pt 0 2pt}.fnsep.cont{width:auto}${FN_ITEM_CSS}`
     : "";
   return overlayDoc(sec, body, fnCss);
 }
@@ -499,6 +676,8 @@ function fmtNote(n: number, fmt?: string): string {
 
 /** Số lần ngắt trang thêm tối đa để dành chỗ riêng cho trang nhiều chú thích. */
 const MAX_FIXES = 4;
+/** Phần đoạn vừa trang (pt) tối thiểu để tách theo dòng thay vì đẩy nguyên đoạn. */
+const LINE_SPLIT_MIN = 48;
 
 /**
  * Dựng một section có chú thích cuối trang với chỗ dành RIÊNG TỪNG TRANG:
@@ -510,18 +689,22 @@ const MAX_FIXES = 4;
  * 4. xếp chú thích theo chỗ trống thật của từng trang; thiếu chỗ thì nối sang trang sau / trang nối tiếp.
  */
 async function renderWithFootnotes(s: PdfSection, render: RenderFn, measured: Map<string, number>): Promise<{ doc: PDFDocument; layout: NoteLayout }> {
-  const notes = (s.footnotes ?? []).map((n) => ({ ...n }));
+  const notes = (s.footnotes ?? []).map((n) => {
+    const nb = noteBlocks(n)?.length ?? 0;
+    const bp = Array.from({ length: nb }, (_, k) => measured.get(`fnb/${n.id}/${k}`));
+    return nb >= 2 && bp.every((x) => x !== undefined) ? { ...n, blockPt: bp as number[] } : { ...n };
+  });
   const width = Math.max(72, s.widthPt - s.marginLeftPt - s.marginRightPt);
   const mb = s.marginBottomPt ?? 72;
   const mt = s.marginTopPt ?? 72;
   const contentH = Math.max(72, s.heightPt - mt - mb);
   const cap = contentH * 0.75;
-  const heightOf = (n: PageNote) => (measured.get(`fn/${n.id}`) ?? noteHeightPt(n, width)) + 2;
+  const heightOf = (n: PageNote) => n.heightPt ?? (measured.get(`fn/${n.id}`) ?? noteHeightPt(n, width)) + 2;
   const marked = markBlocks(s.html);
   let html = marked.html;
   const breaks = new Set<number>();
   const build = (base: number) =>
-    withCss(html, `${BLOCK_MARK_CSS}@page{margin-bottom:${(mb + base).toFixed(2)}pt}${[...breaks].map((i) => `[data-tkb="${i}"]{break-before:page!important}`).join("")}`);
+    withCss(html, `${BLOCK_MARK_CSS}${SPLIT_CSS}@page{margin-bottom:${(mb + base).toFixed(2)}pt}${[...breaks].map((i) => `[data-tkb="${i}"]{break-before:page!important}`).join("")}`);
   const layout = async (base: number): Promise<Layout> => {
     const doc = await PDFDocument.load(await render(build(base), s));
     const marks = readMarks(doc);
@@ -555,6 +738,37 @@ async function renderWithFootnotes(s: PdfSection, render: RenderFn, measured: Ma
     }
     return null;
   };
+  let nextId = marked.elems.length;
+  /**
+   * Tách đoạn `hitI` theo dòng (như Word): dựng bản đo có dấu trước mỗi từ, tìm từ đầu tiên rơi vào vùng chú thích
+   * của trang k, tách đoạn trước từ đó và ngắt trang trước phần sau.
+   */
+  const tryLineSplit = async (hitI: number, k: number, limit: number): Promise<boolean> => {
+    const probe = withWordMarks(html, hitI);
+    if (!probe) return false;
+    const saved = html;
+    html = probe.html;
+    let doc: PDFDocument;
+    try {
+      doc = await PDFDocument.load(await render(withCss(build(base), WORD_MARK_CSS), s));
+    } finally {
+      html = saved;
+    }
+    const marks = readMarks(doc);
+    let n = -1;
+    for (let w = 0; w < probe.words && n < 0; w++) {
+      const m = marks.get(`w/${hitI}/${w}`);
+      if (m && (m.page > k || (m.page === k && m.y1 < limit - 0.5))) n = w;
+    }
+    if (n <= 0) return false;
+    const j = nextId++;
+    const next = splitBlockAt(html, hitI, n, j);
+    if (!next) return false;
+    html = next;
+    marked.elems.splice(marked.elems.findIndex((e) => e.i === hitI) + 1, 0, { i: j, end: true });
+    breaks.add(j);
+    return true;
+  };
   for (let fix = 0; fix < MAX_FIXES + 1; fix++) {
     const c = conflictAt(lay);
     if (!c) break;
@@ -564,6 +778,12 @@ async function renderWithFootnotes(s: PdfSection, render: RenderFn, measured: Ma
     const hit = c.ext.find((x) => x.sp <= k && x.ep >= k && (x.ep > k || x.bottom < c.limit - 0.5));
     const pageTop = s.heightPt - mt;
     const ok = hit && fix < MAX_FIXES && hit.sp === k && hit !== firstOnPage && !breaks.has(hit.i) && hit.top - c.limit < contentH * 0.65 && hit.top < pageTop - 1;
+    // Đoạn bắt đầu phía trên vùng chú thích mà đẩy nguyên đoạn sẽ bỏ trống nhiều (≥ 3 dòng vừa trang) hoặc không đẩy
+    // được (đoạn đầu trang, quá dài): tách theo dòng — phần vừa trang ở lại, các dòng còn lại sang trang sau.
+    if (hit && fix < MAX_FIXES && hit.sp === k && !breaks.has(hit.i) && hit.top - c.limit > (ok ? LINE_SPLIT_MIN : 10) && (await tryLineSplit(hit.i, k, c.limit))) {
+      lay = await layout(base);
+      continue;
+    }
     if (!ok) {
       // Không ngắt được (khối dài vắt qua trang, đã hết lượt…): nâng chỗ chung cho đủ trang này.
       const need = needs(notes, lay.pageOf, lay.pages, heightOf);
@@ -626,7 +846,12 @@ export async function renderSectionedPdf(sections: PdfSection[], evenAndOdd: boo
     const w = Math.max(72, s.widthPt - s.marginLeftPt - s.marginRightPt);
     for (const kind of ["header", "footer"] as const)
       for (const [v, tpl] of Object.entries(s[kind])) if (tpl) probes.push({ key: `${i}/${kind}/${v}`, widthPt: w, html: splitAnchors(fillTemplate(tpl, "99", 99, 99)).flow, cls: "" });
-    for (const n of s.footnotes ?? []) probes.push({ key: `${i}/fn/${n.id}`, widthPt: w, html: noteHtml(n), cls: "fnb" });
+    for (const n of s.footnotes ?? []) {
+      probes.push({ key: `${i}/fn/${n.id}`, widthPt: w, html: noteHtml(n), cls: "fnb" });
+      // Chú thích nhiều khối: đo từng khối để tách chính xác khi không vừa một trang.
+      const bs = noteBlocks(n);
+      if (bs && bs.length >= 2) bs.forEach((b, k) => probes.push({ key: `${i}/fnb/${n.id}/${k}`, widthPt: w, html: `<div class="fnn">${b}</div>`, cls: "fnb" }));
+    }
   });
   const measured = await measure(probes, render, `.fnb{${FN_FONT}}${FN_ITEM_CSS}`);
   // Đầu/chân trang cao hơn chỗ dành cho nó: nới lề (chỉ tăng; giữ ít nhất 72 pt cho nội dung).
@@ -645,6 +870,11 @@ export async function renderSectionedPdf(sections: PdfSection[], evenAndOdd: boo
     for (const n of s.footnotes ?? []) {
       const h = measured.get(`${i}/fn/${n.id}`);
       if (h !== undefined) fnMeasured.set(`fn/${n.id}`, h);
+      const nb = noteBlocks(n)?.length ?? 0;
+      for (let k = 0; nb >= 2 && k < nb; k++) {
+        const bh = measured.get(`${i}/fnb/${n.id}/${k}`);
+        if (bh !== undefined) fnMeasured.set(`fnb/${n.id}/${k}`, bh);
+      }
     }
     const behind = Object.values(s.header).concat(Object.values(s.footer)).some((t) => t?.includes("tk-anc tk-behind"));
     let html = s.html;

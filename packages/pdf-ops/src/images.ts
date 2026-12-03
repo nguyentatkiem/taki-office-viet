@@ -1,5 +1,6 @@
 import { PDFDocument, PDFHexString, PDFName, PDFRef, concatTransformationMatrix, drawObject, popGraphicsState, pushGraphicsState } from "pdf-lib";
 import { TakiError } from "@taki/core";
+import pako from "pako";
 import { embedTiffPage, tiffPages } from "./tiff";
 
 /**
@@ -180,7 +181,9 @@ export function pngRawSize(s: Pick<PngStructure, "width" | "height" | "bitDepth"
 export async function verifyPngData(b: Uint8Array, s: PngStructure = pngStructure(b)): Promise<void> {
   if (!s.idat.length) throw new TakiError("INVALID_FILE", "image.png");
   const expected = pngRawSize(s);
-  const zlib = await import("node:zlib");
+  // Trình duyệt/Web Worker (trình PDF chạy trong renderer): không có zlib của Node → pako, nạp từng lát nhỏ để dừng sớm.
+  const zlib = (await import("node:zlib").catch(() => null)) as typeof import("node:zlib") | null;
+  if (typeof zlib?.createInflateRaw !== "function" || typeof Buffer === "undefined") return verifyPngDataPako(b, s, expected);
   await new Promise<void>((resolve, reject) => {
     // Đầu zlib (CMF/FLG) kiểm tay; phần nén giải bằng inflateRaw — bỏ qua mã kiểm Adler-32 ở cuối như trình duyệt/pdf.js.
     const first = s.idat.find(([a, z]) => z > a);
@@ -219,6 +222,36 @@ export async function verifyPngData(b: Uint8Array, s: PngStructure = pngStructur
     }
     inf.end();
   });
+}
+
+/** Kiểm dữ liệu nén PNG bằng pako (môi trường không có zlib của Node). */
+export function verifyPngDataPako(b: Uint8Array, s: PngStructure, expected: number): void {
+  const bad = (cause?: unknown) => new TakiError("INVALID_FILE", "image.png", cause ? { cause } : undefined);
+  const first = s.idat.find(([x, y]) => y > x);
+  const h0 = first ? b[first[0]] : 0;
+  const h1 = first && first[1] - first[0] > 1 ? b[first[0] + 1] : s.idat[1] ? b[s.idat[1][0]] : 0;
+  if ((h0 & 0x0f) !== 8 || (h0 >> 4) > 7 || ((h0 << 8) | h1) % 31 !== 0 || h1 & 0x20) throw bad();
+  const inf = new pako.Inflate({ raw: true, chunkSize: 64 * 1024 });
+  let out = 0;
+  inf.onData = (c: Uint8Array) => {
+    out += c.length;
+  };
+  let skip = 2;
+  const SLICE = 1024; // ≤ ~1 MB đầu ra mỗi lần nạp (tỉ lệ nén tối đa của deflate ~1032:1)
+  for (const [x, y] of s.idat) {
+    for (let at = x; at < y; at += SLICE) {
+      let lo = at;
+      const hi = Math.min(y, at + SLICE);
+      const cut = Math.min(skip, hi - lo);
+      skip -= cut;
+      lo += cut;
+      if (hi <= lo) continue;
+      inf.push(b.subarray(lo, hi), false);
+      if (inf.err) throw bad(inf.msg);
+      if (out > expected + 1024) throw bad();
+      if ((inf as unknown as { ended?: boolean }).ended) return;
+    }
+  }
 }
 
 /** Các marker mà pdf-lib (JpegEmbedder) coi là SOF — phải khớp đúng danh sách này. */

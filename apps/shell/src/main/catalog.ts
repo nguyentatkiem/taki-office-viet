@@ -26,7 +26,8 @@ import {
   type CatalogEntry,
   type TemplateKind,
 } from "./catalog-core";
-import { makeSecureFetch, type ResolveProxyFn } from "./netfetch";
+import { netErrorText } from "../shared/neterrors";
+import { makeSecureFetch, type ResolveProxyFn, type SecureFetchOptions } from "./netfetch";
 
 /**
  * Danh sách danh mục người dùng thêm (chỉ tên + URL) — đồng bộ qua SYNC-01, nên coi là đầu vào KHÔNG tin cậy:
@@ -171,6 +172,8 @@ export async function fetchCapped(input: string, cap: number, fetchImpl: FetchFn
       } catch (e) {
         if (e instanceof TakiError && e.detail === "netPrivateAddress") throw err("PERMISSION_DENIED", hop ? "catalogRedirectPrivate" : "catalogPrivateAddress");
         if (ctrl.signal.aborted) throw err("PROCESS_FAILED", "catalogTimeout", true);
+        // Lỗi chứng chỉ / đăng nhập proxy / proxy không hỗ trợ: báo đúng nguyên nhân (shared/neterrors.ts).
+        if (e instanceof TakiError && netErrorText(e.detail)) throw new TakiError(e.code, e.detail, { retryable: e.retryable });
         throw err("PROCESS_FAILED", "catalogNetwork", true);
       }
       if (res.status >= 300 && res.status < 400 && res.status !== 304) {
@@ -268,12 +271,12 @@ export class CatalogService {
   /** Danh mục đã xác thực gần đây theo URL (khóa đi kèm để bỏ khi tập khóa tin cậy đổi). */
   private verified = new Map<string, { at: number; keys: string; value: Loaded }>();
 
-  constructor(private o: { dir: string; kv: KvLike; policy: () => PolicyState; fetch?: FetchFn; timeoutMs?: number; now?: () => number; resolveProxy?: ResolveProxyFn }) {
+  constructor(private o: { dir: string; kv: KvLike; policy: () => PolicyState; fetch?: FetchFn; timeoutMs?: number; now?: () => number; resolveProxy?: ResolveProxyFn; proxyAuth?: SecureFetchOptions["proxyAuth"] }) {
     this.installedDir = path.join(o.dir, "installed");
     this.cacheDir = path.join(o.dir, "cache");
     this.manifestFile = path.join(this.installedDir, "manifest.json");
     // Mặc định: tải có ghim DNS + proxy công ty (netfetch.ts). Test truyền `fetch` riêng.
-    this.fetchImpl = o.fetch ?? (makeSecureFetch({ resolveProxy: o.resolveProxy }) as FetchFn);
+    this.fetchImpl = o.fetch ?? (makeSecureFetch({ resolveProxy: o.resolveProxy, proxyAuth: o.proxyAuth }) as FetchFn);
     this.timeoutMs = o.timeoutMs ?? CATALOG_LIMITS.timeoutMs;
   }
 

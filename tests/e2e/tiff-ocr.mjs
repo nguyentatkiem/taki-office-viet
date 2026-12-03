@@ -3,6 +3,7 @@
 // TIFF 2 trang CCITT G4 1 bit (trang 1 thẳng, trang 2 nghiêng 7°) mở trực tiếp → PDF 2 trang chưa đặt tên →
 // OCR toàn bộ với “Chỉnh nghiêng” (bật sẵn) + “Làm thẳng trang trong bản sao” → Lưu PDF tìm kiếm được.
 // Kiểm bằng trình đọc ngoài (pdftotext, pdfimages); TIFF gốc không đổi.
+// Phần 2: TIFF JPEG kiểu mới (nén 7) và TIFF PlanarConfiguration 2 (ImageMagick) → PDF → OCR → PDF tìm kiếm được.
 // Chạy: npm run build:all && xvfb-run -a node tests/e2e/tiff-ocr.mjs   (cần python3 + Pillow có libtiff)
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -102,6 +103,67 @@ try {
 } catch (e) {
   check("Luồng TIFF → PDF → OCR", false, String(e).slice(0, 300));
   await page.screenshot({ path: path.join(shots, "loi.png") }).catch(() => {});
+}
+
+// Phần 2: TIFF nén JPEG kiểu mới (nén 7, YCbCr) và TIFF PlanarConfiguration 2 → PDF → OCR.
+const jtif = path.join(docs, "Ảnh chụp JPEG.tif");
+const ptif = path.join(docs, "Scan tách mặt phẳng.tif");
+execFileSync("python3", [
+  "-c",
+  `
+import sys
+from PIL import Image
+src = Image.open(sys.argv[1]).convert("RGB")
+src = src.resize((src.width * 2, src.height * 2), Image.LANCZOS)
+pad = Image.new("RGB", (src.width + 400, src.height + 400), (255, 255, 255))
+pad.paste(src, (200, 200))
+pad.save(sys.argv[2], format="TIFF", compression="jpeg", quality=92, dpi=(200, 200))
+pad.save(sys.argv[3] + ".png")
+`,
+  path.join(root, "packages/pdf-ops/test/fixtures/ocr-vi.png"),
+  jtif,
+  ptif,
+]);
+let havePlanar = true;
+try {
+  execFileSync("convert", [ptif + ".png", "-type", "TrueColor", "-interlace", "plane", "-define", "tiff:predictor=2", "-compress", "LZW", "-density", "200", "-units", "PixelsPerInch", ptif]);
+} catch {
+  havePlanar = false;
+}
+const ocrSave = async (label, file) => {
+  const tabs0 = await page.locator(".sh-tab").count();
+  await app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send("taki:event", { type: "open-paths", paths: p }), [file]);
+  await page.waitForFunction((n) => document.querySelectorAll(".sh-tab").length > n, tabs0, { timeout: 60000 });
+  const vv = page.locator('section.sh-view[aria-label$=".pdf"]').last();
+  await vv.locator("canvas").first().waitFor({ timeout: 60000 });
+  check(`${label}: mở thành PDF`, true);
+  await page.screenshot({ path: path.join(shots, `${label.replace(/\W+/g, "-")}.png`) });
+  await vv.locator("button", { hasText: "OCR" }).first().click();
+  await vv.getByLabel("Định dạng đầu ra").selectOption("pdf");
+  await vv.locator("button.tk-btn-primary", { hasText: /Nhận dạng/ }).first().click();
+  await vv.getByRole("button", { name: "Lưu PDF tìm kiếm được…" }).waitFor({ timeout: 300000 });
+  await page.waitForFunction(() => !document.querySelector(".pf-ocr-progress"), null, { timeout: 300000 }).catch(() => {});
+  const fs = require("node:fs");
+  const before2 = new Set(fs.readdirSync(out));
+  await vv.getByRole("button", { name: "Lưu PDF tìm kiếm được…" }).click();
+  let t = null;
+  for (let i = 0; i < 120 && !t; i++) {
+    const f = fs.readdirSync(out).find((n) => n.endsWith(".pdf") && !before2.has(n));
+    if (f) t = path.join(out, f);
+    else await page.waitForTimeout(500);
+  }
+  if (!t) return check(`${label}: lưu PDF tìm kiếm được`, false);
+  await page.waitForTimeout(800);
+  const txt = execFileSync("pdftotext", ["-raw", t, "-"]).toString().replace(/\s+/g, " ");
+  check(`${label}: OCR tìm được “Cộng hòa Xã hội Chủ nghĩa Việt Nam”`, /Cộng hòa Xã hội Chủ nghĩa Việt Nam/.test(txt), txt.slice(0, 160));
+};
+try {
+  await ocrSave("TIFF JPEG (nén 7)", jtif);
+  if (havePlanar) await ocrSave("TIFF PlanarConfiguration 2", ptif);
+  else console.log("BỎ QUA  TIFF PlanarConfiguration 2 — không có ImageMagick");
+} catch (e) {
+  check("Luồng TIFF JPEG / tách mặt phẳng", false, String(e).slice(0, 300));
+  await page.screenshot({ path: path.join(shots, "loi-2.png") }).catch(() => {});
 }
 check("TIFF gốc không bị thay đổi", sha(tif) === before);
 check("Không có lỗi JavaScript", errors.length === 0, errors.join(" | "));

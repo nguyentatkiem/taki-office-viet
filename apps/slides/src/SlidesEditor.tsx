@@ -1,7 +1,7 @@
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { anchorOf, defaultDuration, newAnimId, presetHasDir, presetsFor, type SlideAnimation, isBuiltinTableStyle, setTableStyle, type TableStyleDef, deleteCols, deleteRows, expandRange, EMU_PER_INCH, insertCol, insertRow, loadPptx, mapCells, mergeCells, newDeck, newId, newTable, readPart, resizeColumn, resizeRow, sampleChart, savePptx, scaleTable, splitCell, tableSize, themedShape, type CellBorder, type ChartModel, type Deck, type Para, type PptxHandle, type PptxWarning, type Run, type Shape, type Slide, type TableCell, type TableModel } from "@taki/pptx-engine";
-import { adaptForDeck, shapeClipboard } from "./clipboard";
+import { anchorOf, defaultDuration, newAnimId, presetHasDir, presetsFor, type SlideAnimation, isBuiltinTableStyle, setTableStyle, type TableStyleDef, deleteCols, deleteRows, expandRange, EMU_PER_INCH, insertCol, insertRow, loadPptx, mapCells, mergeCells, newDeck, newId, newTable, readPart, resizeColumn, resizeRow, sampleChart, savePptx, scaleTable, splitCell, tableSize, themedShape, type CellBorder, type ChartModel, type Deck, type Para, type PptxHandle, type PptxWarning, type Run, type Shape, type Slide, type TableCell, type TableModel, type ThemeModel } from "@taki/pptx-engine";
+import { adaptForDeck, CLIP_ORIGIN, decodeSystemClip, encodeSystemClip, imageFromHtml, newCopyId, refreshIds, shapeClipboard, slideClipboard, TAKI_CLIP_MIME } from "./clipboard";
 import { TakiError } from "@taki/core";
 import { Banner, Icon, isComposing, printDocument, type EditorHandle, type EditorProps } from "@taki/ui";
 import type { DesignState, FormatState, SlideActions } from "./actions";
@@ -9,9 +9,10 @@ import { ChartDialog } from "./ChartDialog";
 import { Canvas } from "./Canvas";
 import { FormatPanel } from "./FormatPanel";
 import { AnimPane } from "./AnimPane";
-import { alignShapes, allRuns, commonRunValue, distributeShapes, dropStaleRefs, duplicateSlide, mapParas, mapRuns, mapSlides, moveSlides, newSlide, overflowingShapes, reorderLayers, resizeDeck, SLIDE_SIZES, updateShapes, updateSlide, EMU_PER_CM } from "./ops";
+import { previewAnimations } from "./animPlay";
+import { pruneStaleParaAnims, alignShapes, allRuns, commonRunValue, distributeShapes, dropStaleRefs, duplicateSlide, mapParas, mapRuns, mapSlides, moveSlides, newSlide, overflowingShapes, reorderLayers, resizeDeck, SLIDE_SIZES, updateShapes, updateSlide, EMU_PER_CM } from "./ops";
 import { Present, transitionStyle } from "./Present";
-import { px, ScaledSlide, SlideView } from "./render";
+import { px, ScaledSlide, ShapeView, SlideView } from "./render";
 import { domToParagraphs, sameParagraphs } from "./richtext";
 import { Ribbon, SIZES } from "./Ribbon";
 import { selRange, type TableSel } from "./TableEdit";
@@ -46,6 +47,40 @@ function fileTableStyles(d: Deck | null | undefined): TableStyleDef[] {
   return [...out.values()];
 }
 
+/**
+ * Ghi nhiều định dạng lên bảng tạm hệ thống qua sự kiện copy (đồng bộ, trong lượt bấm/phím của người dùng).
+ * Định dạng riêng (application/x-…) được Chromium lưu kèm nên cửa sổ/phiên bản Taki khác đọc được.
+ */
+function writeSystemClipboard(data: Record<string, string>): boolean {
+  if (typeof document.execCommand !== "function") return false;
+  let done = false;
+  const on = (e: ClipboardEvent) => {
+    if (!e.clipboardData) return;
+    for (const [k, v] of Object.entries(data)) e.clipboardData.setData(k, v);
+    e.preventDefault();
+    done = true;
+  };
+  document.addEventListener("copy", on, true);
+  try {
+    document.execCommand("copy");
+  } catch {
+    /* bỏ qua: vẫn còn bảng tạm trong cửa sổ */
+  } finally {
+    document.removeEventListener("copy", on, true);
+  }
+  return done;
+}
+
+const plainText = (shapes: Shape[]): string =>
+  shapes.flatMap(function t(s: Shape): string[] {
+    return [...(s.paragraphs ?? []).map((p) => p.runs.map((r) => r.text).join("")), ...(s.table?.rows.map((r) => r.cells.map((c) => c.paras.map((p) => p.runs.map((x) => x.text).join("")).join(" ")).join("\t")) ?? []), ...(s.children ?? []).flatMap(t)];
+  }).join("\n");
+
+/** Chỉ số các đoạn văn có chữ của hình (cấp trên cùng) để dựng theo đoạn (đoạn trống bỏ qua như PowerPoint). */
+function textParas(shapes: Shape[], id: string): number[] {
+  return (shapes.find((x) => x.id === id)?.paragraphs ?? []).flatMap((p, i) => (p.runs.some((r) => r.text.trim()) ? [i] : []));
+}
+
 export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function SlidesEditor({ doc, host, active }, ref) {
   const [deck, setDeckState] = useState<Deck | null>(null);
   const [warnings, setWarnings] = useState<PptxWarning[]>([]);
@@ -59,6 +94,8 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   const [fitZoom, setFitZoom] = useState(0.6);
   const [panel, setPanel] = useState(true);
   const [animPane, setAnimPane] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const stopPreview = useRef<(() => void) | null>(null);
   const [animSel, setAnimSel] = useState<string | undefined>(undefined);
   const [presenting, setPresenting] = useState<{ start: number; presenter?: boolean } | null>(null);
   const [showWarn, setShowWarn] = useState(true);
@@ -72,7 +109,33 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   const redoStack = useRef<Deck[]>([]);
   // Bảng tạm đối tượng dùng chung giữa các bản trình chiếu đang mở; token phân biệt bản nguồn.
   const clipToken = useRef({}).current;
-  const setClip = (shapes: Shape[]) => shapeClipboard.set({ source: clipToken, shapes: shapes.map((s) => structuredClone(s)), theme: deckRef.current?.theme });
+  const setClip = (shapes: Shape[]) => {
+    const copyId = newCopyId();
+    shapeClipboard.set({ source: clipToken, shapes: shapes.map((s) => structuredClone(s)), theme: deckRef.current?.theme, copyId });
+    return copyId;
+  };
+  const pasteHandled = useRef(false);
+  /** Ghi đối tượng/slide lên bảng tạm hệ thống: định dạng Taki + HTML + văn bản. */
+  const toSystemClipboard = (kind: "shapes" | "slides", copyId: string, shapes: Shape[], slides?: Slide[]) => {
+    const d = deckRef.current;
+    if (!d) return;
+    const { json, oversize } = encodeSystemClip({ kind, size: d.size, theme: d.theme, copyId, ...(kind === "shapes" ? { shapes } : { slides }) });
+    const all = kind === "shapes" ? shapes : (slides ?? []).flatMap((x) => x.shapes);
+    let html = "";
+    try {
+      html = renderToStaticMarkup(kind === "slides" && slides?.[0]
+        ? <div style={{ width: px(d.size.cx), height: px(d.size.cy), position: "relative" }}><SlideView slide={slides[0]} deck={d} /></div>
+        : <div style={{ position: "relative", width: px(d.size.cx), height: px(d.size.cy) }}>{shapes.map((x) => <ShapeView key={x.id} shape={x} />)}</div>);
+    } catch {
+      html = "";
+    }
+    const data: Record<string, string> = { "text/plain": plainText(all) };
+    if (html) data["text/html"] = html;
+    // Luôn ghi định dạng Taki (quá lớn → chỉ dấu hiệu + mã lần chép): dán trong Taki không rơi xuống ảnh HTML.
+    data[TAKI_CLIP_MIME] = json;
+    if (oversize) host.notify("Nội dung quá lớn để chép sang cửa sổ khác — vẫn dán được trong cửa sổ này.", "warning");
+    writeSystemClipboard(data);
+  };
   const editorRef = useRef<HTMLDivElement | null>(null);
   const canvasWrap = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -104,9 +167,13 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   /** Gộp các lần ghi liên tiếp cùng khóa (kéo bảng màu) thành một bước hoàn tác. */
   const lastMerge = useRef<{ key: string; t: number } | null>(null);
   const commit = useCallback(
-    (next: Deck, mergeKey?: string) => {
+    (next0: Deck, mergeKey?: string) => {
       const prev = deckRef.current;
-      if (!prev || next === prev) return;
+      if (!prev || next0 === prev) return;
+      // Sửa slide khi đang xem trước hoạt ảnh: dừng xem trước (trạng thái ẩn/dời tạm thời không còn khớp).
+      stopPreview.current?.();
+      // Hiệu ứng theo đoạn trỏ tới đoạn không còn (chữ đã sửa) → bỏ.
+      const next = pruneStaleParaAnims(next0);
       const now = Date.now();
       const coalesce = !!mergeKey && lastMerge.current?.key === mergeKey && now - lastMerge.current.t < 1500 && undoStack.current.length > 0;
       lastMerge.current = mergeKey ? { key: mergeKey, t: now } : null;
@@ -121,6 +188,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   );
 
   const restore = (d: Deck) => {
+    stopPreview.current?.();
     deckRef.current = d;
     setDeckState(d);
     setCur((c) => Math.min(c, Math.max(0, d.slides.length - 1)));
@@ -424,8 +492,8 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     if (edit) setTimeout(() => setEditingId(s.id), 0);
   };
 
-  const pasteShapes = () => {
-    const clip = shapeClipboard.get();
+  const pasteShapes = (sys?: { shapes: Shape[]; theme?: ThemeModel }) => {
+    const clip = sys ? { source: null as object | null, shapes: sys.shapes, theme: sys.theme } : shapeClipboard.get();
     const d0 = deckRef.current;
     if (!clip?.shapes.length || !d0 || readOnly) return;
     const same = clip.source === clipToken;
@@ -447,12 +515,134 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
 
   const copyable = () => selShapes.filter((s) => s.editable);
 
+  /** Chèn slide dán (từ bảng tạm hệ thống hoặc cửa sổ khác) sau slide hiện tại. */
+  const insertSlides = (list: Slide[], theme: ThemeModel | undefined, same: boolean) => {
+    const d0 = deckRef.current;
+    if (!d0 || readOnly || !list.length) return;
+    flushAndCommit();
+    const d = deckRef.current!;
+    const ids = new Set([...(handleRef.current?.theme.tableStyles?.keys() ?? [])]);
+    let skipped = 0;
+    const made = list.map((sl) => {
+      if (same) return duplicateSlide(sl);
+      const r = adaptForDeck(sl.shapes, theme, { theme: d.theme, tableStyleIds: ids });
+      skipped += r.skipped;
+      const keep = new Set(r.shapes.map((x) => x.id));
+      const n: Slide = { ...sl, key: newId("slide"), path: null, shapes: r.shapes.map((x) => ({ ...x, spId: undefined, placeholder: undefined })), layoutPath: d.slides[cur]?.layoutPath };
+      delete n.source;
+      delete n.backgroundRef;
+      delete n.underlay;
+      if (n.backgroundImage) n.backgroundImage = { dataUri: n.backgroundImage.dataUri };
+      n.anims = n.anims?.filter((a) => a.preset && !a.raw && keep.has(a.target) && (!a.onShape || keep.has(a.onShape)));
+      if (!n.anims?.length) delete n.anims;
+      return refreshIds(n);
+    });
+    const slides = [...d.slides.slice(0, cur + 1), ...made, ...d.slides.slice(cur + 1)];
+    commit({ ...d, slides });
+    setCur(cur + 1);
+    setSlideSel(new Set(made.map((x) => x.key)));
+    setSelection(new Set());
+    if (skipped) host.notify(`Bỏ qua ${skipped} video/âm thanh: không dán được sang bản trình chiếu khác.`, "warning");
+  };
+
+  const pasteRoot = useRef<HTMLDivElement>(null);
+  const copySlides = () => {
+    const d = deckRef.current;
+    if (!d) return;
+    flushAndCommit();
+    const keys = selectedSlideKeys();
+    const slides = deckRef.current!.slides.filter((x) => keys.has(x.key));
+    if (!slides.length) return;
+    const copyId = newCopyId();
+    slideClipboard.set({ source: clipToken, slides: slides.map((x) => structuredClone(x)), theme: deckRef.current?.theme, copyId });
+    toSystemClipboard("slides", copyId, [], slides);
+    host.notify(slides.length > 1 ? `Đã chép ${slides.length} slide.` : "Đã chép slide.", "info");
+  };
+
+  /** Dán từ bảng tạm hệ thống (Ctrl+V): định dạng Taki (kiểm lược đồ) → ảnh (PNG/HTML từ PowerPoint, trình duyệt) → bảng tạm trong cửa sổ. */
+  const onSystemPaste = (e: ClipboardEvent) => {
+    // Sự kiện paste đi tới phần tử có vùng chọn (thường là body) chứ không phải phần tử đang focus → xét phần tử đang focus.
+    const root = pasteRoot.current;
+    const act = document.activeElement as HTMLElement | null;
+    const t = act && root?.contains(act) ? act : (e.target as HTMLElement);
+    if (!root || !active || !root.contains(t) || !e.clipboardData) return;
+    if (e.defaultPrevented || t.closest("input,textarea,[contenteditable='true'],[contenteditable='']")) return;
+    if (editingId || tableSel?.editing) return;
+    // Hộp thoại (biểu đồ, menu) hoặc đang trình chiếu: không dán vào slide phía sau; cũng chặn bản dự phòng dán trong cửa sổ.
+    if (presenting || chartDlg || t.closest("[role='dialog'],[aria-modal='true'],.ps-present")) {
+      pasteHandled.current = true;
+      return;
+    }
+    pasteHandled.current = true;
+    e.preventDefault();
+    if (readOnly) return;
+    const cd = e.clipboardData;
+    const raw = cd.getData(TAKI_CLIP_MIME);
+    if (raw) {
+      const r = decodeSystemClip(raw);
+      if (!r.ok) {
+        host.notify(`Không dán được: ${r.reason}`, "warning");
+        return;
+      }
+      const c = r.clip;
+      // Bản trong bộ nhớ chỉ dùng khi đúng lần chép này (mã lần chép khớp) — giữ video, hiệu ứng giữ nguyên XML.
+      const own = c.origin === CLIP_ORIGIN && !!c.copyId;
+      if (c.kind === "slides") {
+        const mem = slideClipboard.get();
+        if (own && mem?.copyId === c.copyId) return insertSlides(mem.slides, mem.theme, mem.source === clipToken);
+        if (c.oversize) return host.notify("Không dán được: bản chép quá lớn để chuyển giữa các cửa sổ.", "warning");
+        if (r.skipped) host.notify(`Bỏ qua ${r.skipped} đối tượng không dán được sang tệp khác (nhóm, video, đối tượng chỉ xem).`, "warning");
+        return insertSlides(c.slides ?? [], c.theme, false);
+      }
+      if (own && shapeClipboard.get()?.copyId === c.copyId) return pasteShapes();
+      if (c.oversize) return host.notify("Không dán được: bản chép quá lớn để chuyển giữa các cửa sổ.", "warning");
+      if (r.skipped) host.notify(`Bỏ qua ${r.skipped} đối tượng không dán được sang tệp khác (nhóm, video, đối tượng chỉ xem).`, "warning");
+      return pasteShapes({ shapes: c.shapes ?? [], theme: c.theme });
+    }
+    const file = [...cd.files].find((f) => /^image\/(png|jpeg|gif|bmp|webp)$/.test(f.type));
+    if (file) {
+      if (file.size > 10 * 1024 * 1024) host.notify("Ảnh trên bảng tạm quá lớn (tối đa 10 MB).", "warning");
+      else onImageFile(file);
+      return;
+    }
+    const img = imageFromHtml(cd.getData("text/html"));
+    if (img) {
+      const bytes = Uint8Array.from(atob(img.split(",")[1]), (ch) => ch.charCodeAt(0));
+      onImageFile(new File([bytes], "Ảnh dán.png", { type: img.slice(5, img.indexOf(";")) }));
+      return;
+    }
+    // Chỉ có văn bản (từ ứng dụng khác): tạo hộp chữ như PowerPoint — không dán lại đối tượng cũ trong bộ nhớ.
+    const text = cd.getData("text/plain");
+    if (text.trim()) return pasteText(text);
+    // Bảng tạm trống / định dạng lạ: không làm gì.
+  };
+
+  /** Hộp chữ mới từ văn bản dán (mỗi dòng một đoạn; giới hạn kích thước). */
+  const pasteText = (text: string) => {
+    const d = deckRef.current;
+    if (!d || readOnly) return;
+    const lines = text.slice(0, 100_000).replace(/\r\n?/g, "\n").split("\n").slice(0, 2000);
+    const w = Math.round(d.size.cx * 0.6);
+    const h = Math.min(Math.round(d.size.cy * 0.8), Math.max(457200, lines.length * 300000));
+    addShape({ id: newId("sh"), kind: "text", name: "Hộp văn bản", ...centerBox(w, h), rot: 0, editable: true, fill: null, paragraphs: lines.map((l) => ({ runs: [{ text: l }] })) });
+  };
+  // Đổi slide, rời tab, đóng trình biên tập: dừng xem trước hoạt ảnh.
+  useEffect(() => () => stopPreview.current?.(), [cur, active]);
+  const pasteLatest = useRef(onSystemPaste);
+  pasteLatest.current = onSystemPaste;
+  useEffect(() => {
+    const h = (e: ClipboardEvent) => pasteLatest.current(e);
+    document.addEventListener("paste", h);
+    return () => document.removeEventListener("paste", h);
+  }, []);
+
+
   const deleteShapes = () => {
     if (!deckRef.current || readOnly) return;
     const ids = new Set(selShapes.map((s) => s.id));
     if (!ids.size) return;
     // Hiệu ứng của đối tượng bị xóa cũng bỏ theo.
-    commit(updateSlide(deckRef.current, cur, (sl) => ({ ...sl, shapes: sl.shapes.filter((s) => !ids.has(s.id)), ...(sl.anims ? { anims: sl.anims.filter((a) => !ids.has(a.target)) } : {}) })));
+    commit(updateSlide(deckRef.current, cur, (sl) => ({ ...sl, shapes: sl.shapes.filter((s) => !ids.has(s.id)), ...(sl.anims ? { anims: sl.anims.filter((a) => !ids.has(a.target) && !(a.onShape && ids.has(a.onShape))) } : {}) })));
     setSelection(new Set());
   };
 
@@ -651,7 +841,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       if (cmd === "paste") return pasteShapes();
       const c = copyable();
       if (!c.length) return;
-      setClip(c);
+      toSystemClipboard("shapes", setClip(c), c);
       if (cmd === "cut") deleteShapes();
     },
     align(mode) {
@@ -674,6 +864,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       geoUpdate(new Map([[s.id, patch]]));
     },
     present(fromCurrent, presenter) {
+      stopPreview.current?.();
       flushAndCommit();
       setPresenting({ start: fromCurrent ? cur : 0, presenter });
     },
@@ -824,10 +1015,20 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
       commitAnims((l) => [...l, ...added]);
       setAnimSel(added[0].id);
     },
-    updateAnim(id, patch) {
+    updateAnim(id, { onShape, ...patch }) {
       commitAnims((l) => l.map((a) => {
-        if (a.id !== id || !a.preset) return a;
+        if (a.id !== id) return a;
+        // Hiệu ứng giữ nguyên XML: chỉ đổi kích hoạt (khi bấm vào hình nào) và cách bắt đầu.
+        if (!a.preset) {
+          if (onShape === undefined && !patch.trigger) return a;
+          const r: SlideAnimation = { ...a, ...(patch.trigger ? { trigger: patch.trigger } : {}) };
+          if (onShape === null) delete r.onShape;
+          else if (onShape) r.onShape = onShape;
+          return r;
+        }
         const n: SlideAnimation = { ...a, ...patch };
+        if (onShape === null) delete n.onShape;
+        else if (onShape) n.onShape = onShape;
         if (patch.cls && !presetsFor(patch.cls).includes(n.preset!)) n.preset = presetsFor(patch.cls)[0];
         if (presetHasDir(n.preset)) n.dir = n.dir ?? "b";
         else delete n.dir;
@@ -836,6 +1037,38 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
         n.delay = Math.max(0, Math.min(600000, Math.round(n.delay)));
         return n;
       }));
+    },
+    animByParagraph(id, on) {
+      const src = slide?.anims?.find((x) => x.id === id);
+      if (!src?.preset) return;
+      const idx = textParas(slide?.shapes ?? [], src.target);
+      commitAnims((l) => {
+        const i = l.findIndex((a) => a.id === id);
+        if (i < 0) return l;
+        // Gộp: bỏ các hiệu ứng theo đoạn cùng hình/kiểu/mẫu liền kề, giữ một hiệu ứng cho cả hình.
+        const same = (a: SlideAnimation) => a.target === src.target && a.cls === src.cls && a.preset === src.preset && a.onShape === src.onShape && a.para !== undefined;
+        if (!on) {
+          const { para: _p, ...whole } = l[i];
+          return l.filter((a, j) => j === i || !same(a)).map((a) => (a.id === id ? whole : a));
+        }
+        if (idx.length < 2 || src.para !== undefined) return l;
+        const parts = idx.map((pi, k): SlideAnimation => ({ ...src, id: k === 0 ? src.id : newAnimId(), para: pi, trigger: k === 0 ? src.trigger : "click", delay: k === 0 ? src.delay : 0 }));
+        return [...l.slice(0, i), ...parts, ...l.slice(i + 1)];
+      });
+    },
+    previewAnims() {
+      if (stopPreview.current) {
+        stopPreview.current();
+        return;
+      }
+      const root = canvasWrap.current?.querySelector<HTMLElement>(".ps-stage");
+      const anims = slide?.anims ?? [];
+      if (!root || !anims.length || !deck) return;
+      setPreviewing(true);
+      stopPreview.current = previewAnimations(root, anims, slide!.shapes, deck.size, () => {
+        stopPreview.current = null;
+        setPreviewing(false);
+      });
     },
     removeAnim(id) {
       commitAnims((l) => l.filter((a) => a.id !== id));
@@ -950,7 +1183,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     if (el && el.dataset.slide === String(cur)) setNotes(el.value);
   };
 
-  const loadMedia = useCallback((path: string) => (handleRef.current ? readPart(handleRef.current, path) : Promise.resolve(null)), []);
+  const loadMedia = useCallback((path: string, maxBytes?: number) => (handleRef.current ? readPart(handleRef.current, path, maxBytes) : Promise.resolve(null)), []);
 
   // ---------- handle cho shell ----------
   useImperativeHandle(ref, () => ({
@@ -1025,6 +1258,16 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
       e.preventDefault();
       actions.duplicateSlides();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+      e.preventDefault();
+      copySlides();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+      // Không chặn: sự kiện paste (bảng tạm hệ thống) xử lý; nếu trình duyệt không phát sự kiện thì dán bảng tạm trong cửa sổ.
+      pasteHandled.current = false;
+      setTimeout(() => {
+        const mem = slideClipboard.get();
+        if (!pasteHandled.current && mem) insertSlides(mem.slides, mem.theme, mem.source === clipToken);
+      }, 0);
     } else if (e.key === "Home") goSlide(0);
     else if (e.key === "End") goSlide(deck.slides.length - 1);
   };
@@ -1053,6 +1296,8 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
     anims: slide?.anims ?? [],
     animSel,
     animPane,
+    previewing,
+    paraCounts: Object.fromEntries((slide?.shapes ?? []).map((x) => [x.id, x.paragraphs?.filter((p) => p.runs.some((r) => r.text.trim())).length ?? 0])),
     shapeNames: Object.fromEntries((slide?.shapes ?? []).flatMap(function names(x: Shape): [string, string][] {
       // Như PowerPoint: tên đối tượng kèm đoạn chữ đầu để dễ nhận ra.
       const txt = (x.paragraphs ?? []).map((p) => p.runs.map((r) => r.text).join("")).join(" ").trim().slice(0, 40);
@@ -1064,7 +1309,7 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
   const trp = trPreview && slide ? transitionStyle(slide) : null;
 
   return (
-    <div className="tk-editor ps-root" onKeyDown={onRootKey}>
+    <div className="tk-editor ps-root" ref={pasteRoot} onKeyDown={onRootKey}>
       <Ribbon f={fmt} a={actions} d={design} readOnly={readOnly} sizeInfo={sizeInfo} panelOpen={panel} hiddenCurrent={!!slide?.hidden} />
       {showWarn && warnings.length > 0 && (
         <Banner kind="info" onClose={() => setShowWarn(false)}>
@@ -1163,7 +1408,12 @@ export const SlidesEditor = forwardRef<EditorHandle, EditorProps>(function Slide
                 setClip(cpy);
                 pasteShapes();
               } else if (c === "selectAll") select(slide?.shapes.map((s) => s.id) ?? []);
-              else actions.clipboard(c);
+              else if (c === "pasteKey") {
+                pasteHandled.current = false;
+                setTimeout(() => {
+                  if (!pasteHandled.current) actions.clipboard("paste");
+                }, 0);
+              } else actions.clipboard(c);
             }}
             editorRef={editorRef}
             readOnly={readOnly}

@@ -2,6 +2,7 @@ import { LegacyPasswordDialog, type PasswordRequest } from "./LegacyPasswordDial
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NATIVE_SAVE, replaceExt, type DocFormat, type ErrorPayload, type ExportFormat, type RecoverySnapshotMeta, type UserSettings } from "@taki/core";
 import { setLocale, t } from "@taki/i18n";
+import { netErrorText } from "../shared/neterrors";
 import { Icon, isComposing, mod, nextAiRequestId, type AiService, type EditorHandle, type EditorHost, type ExportPayload, type ToolHost } from "@taki/ui";
 import type { ClassifiedFile, ForeignLock, MenuCommand, OpenedDocument, Result, SaveMode } from "../shared/api";
 import { taki } from "./bridge";
@@ -57,6 +58,8 @@ const AI_DETAIL: Record<string, string> = {
 
 export function aiErrorText(e: ErrorPayload): string {
   if (e.detail && AI_DETAIL[e.detail]) return AI_DETAIL[e.detail];
+  const net = netErrorText(e.detail);
+  if (net) return net;
   if (e.detail && /Cài đặt/.test(e.detail)) return e.detail;
   return t(e.messageKey);
 }

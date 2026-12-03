@@ -5,6 +5,7 @@ import type { ErrorPayload } from "@taki/core";
 import type { CatalogProbe, CatalogState, CatalogTemplateView, CatalogView } from "../main/catalog";
 import { taki } from "./bridge";
 import { toast } from "./toasts";
+import { netErrorText } from "../shared/neterrors";
 
 /** Thông báo tiếng Việt cho mã lỗi kho mẫu trực tuyến (detail của TakiError từ Main). */
 const CATALOG_ERR: Record<string, string> = {
@@ -39,6 +40,8 @@ const CATALOG_ERR: Record<string, string> = {
 export function catalogErrorText(e: ErrorPayload): string {
   const d = e.detail ?? "";
   if (CATALOG_ERR[d]) return CATALOG_ERR[d];
+  const net = netErrorText(d);
+  if (net) return net;
   if (d.startsWith("catalogHttp:")) return `Máy chủ danh mục trả lỗi HTTP ${d.slice(12)}.`;
   if (d.startsWith("catalogSchema:")) return `Danh mục sai cấu trúc (${d.slice(14)}).`;
   if (d.startsWith("catalogDuplicate:")) return `Danh mục có hai mẫu trùng mã “${d.slice(17)}”.`;

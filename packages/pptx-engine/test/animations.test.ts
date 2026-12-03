@@ -28,8 +28,11 @@ describe.runIf(PYPPTX)("Hoạt ảnh — đọc/ghi p:timing", () => {
     const sl = deck.slides[0];
     const name = (id: string) => sl.shapes.find((s) => s.id === id)?.name;
     const a = sl.anims!;
-    expect(a).toHaveLength(5);
-    expect(a.map((x) => [name(x.target), x.cls, x.preset, x.trigger])).toEqual([
+    expect(a).toHaveLength(6);
+    // Chuỗi tương tác "khi bấm vào Hình B" đọc thành hiệu ứng có onShape (sửa được trong ngăn hoạt ảnh).
+    expect([name(a[5].target), a[5].preset, name(a[5].onShape!)]).toEqual(["Tiêu đề", "pulse", "Hình B"]);
+    expect(a[4].fx?.motion).toBe("M 0 0 L 0.25 0.1 E");
+    expect(a.slice(0, 5).map((x) => [name(x.target), x.cls, x.preset, x.trigger])).toEqual([
       ["Tiêu đề", "entr", "fade", "click"],
       ["Hình A", "entr", "fly", "with"],
       ["Tiêu đề", "emph", "pulse", "after"],
@@ -77,8 +80,10 @@ describe.runIf(PYPPTX)("Hoạt ảnh — đọc/ghi p:timing", () => {
       ["emph", null, "click", 2000],
       ["exit", "wipe", "with", 500],
       ["entr", "zoom", "after", 500],
+      ["emph", "pulse", "click", 500],
     ]);
     expect(re.shapes.find((s) => s.id === re.anims![5].target)?.name).toBe("Ghi chú mới");
+    expect(re.shapes.find((s) => s.id === re.anims![6].onShape)?.name).toBe("Hình B");
     // Hình mới có chữ → có p:bldP.
     const spid = /<p:cNvPr id="(\d+)" name="Ghi chú mới"/.exec(xml)![1];
     expect(xml).toContain(`<p:bldP spid="${spid}" grpId="0" animBg="1"/>`);
@@ -88,12 +93,14 @@ describe.runIf(PYPPTX)("Hoạt ảnh — đọc/ghi p:timing", () => {
     expect(execFileSync("python3", ["-c", "import sys; from pptx import Presentation; print(len(Presentation(sys.argv[1]).slides[0].shapes))", f]).toString().trim()).toBe("4");
   });
 
-  it("xóa hết hiệu ứng: bỏ chuỗi chính nhưng giữ chuỗi tương tác; xóa hình thì bỏ hiệu ứng của hình", async () => {
+  it("xóa hết hiệu ứng: bỏ chuỗi chính và chuỗi tương tác (đã đọc thành hiệu ứng); xóa hình thì bỏ hiệu ứng của hình", async () => {
     const { deck, handle } = await loadPptx(await fixture());
-    deck.slides[0].anims = [];
+    deck.slides[0].anims = deck.slides[0].anims!.filter((a) => a.onShape);
     const xml = await slideXml(await savePptx(deck, handle));
     expect(xml).not.toContain("mainSeq");
     expect(xml).toContain("interactiveSeq");
+    deck.slides[0].anims = [];
+    expect(await slideXml(await savePptx(deck, handle))).not.toContain("p:timing");
     // Hình B bị xóa (không còn trong model): hiệu ứng của nó bị bỏ khi lưu.
     const r2 = await loadPptx(await fixture());
     const b = r2.deck.slides[0].shapes.find((s) => s.name === "Hình B")!;

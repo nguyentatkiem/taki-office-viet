@@ -5,10 +5,21 @@ import type { DesignState, SlideActions } from "./actions";
 /** Số thứ tự lần bấm của từng hiệu ứng (0 = tự chạy khi vào slide), như cột số của ngăn hoạt ảnh PowerPoint. */
 export function clickNumbers(list: SlideAnimation[]): number[] {
   let n = 0;
-  return list.map((a, i) => {
+  const main = list.filter((a) => !a.onShape);
+  return list.map((a) => {
+    if (a.onShape) return 0;
+    const i = main.indexOf(a);
     if (a.trigger === "click") n++;
     return i === 0 && a.trigger !== "click" ? 0 : n;
   });
+}
+
+/** Mô tả thêm của hiệu ứng giữ nguyên (phát được khi trình chiếu). */
+function fxNote(a: SlideAnimation): string {
+  const f = a.fx;
+  if (!f) return "";
+  const parts = [f.motion && "đường chuyển động", f.rotate && "xoay", f.scale && "phóng/thu", f.color && "đổi màu", f.repeat && (f.repeat === "indefinite" ? "lặp đến hết" : `lặp ${f.repeat}×`), f.autoRev && "tự đảo chiều", f.soundRid && `âm thanh${f.soundName ? ` “${f.soundName}”` : ""}`].filter(Boolean);
+  return parts.length ? ` · ${parts.join(", ")}` : "";
 }
 
 const sec = (ms: number) => Math.round(ms / 10) / 100;
@@ -23,6 +34,8 @@ export function AnimPane({ d, a, readOnly, onClose }: { d: DesignState; a: Slide
   const nums = clickNumbers(list);
   const sel = list.find((x) => x.id === d.animSel);
   const ro = readOnly || !sel?.preset;
+  const names = d.shapeNames;
+  const startValue = sel?.onShape ? "shape" : sel?.trigger ?? "click";
   return (
     <aside className="ps-format ps-animpane" aria-label="Ngăn hoạt ảnh">
       <header>
@@ -33,10 +46,10 @@ export function AnimPane({ d, a, readOnly, onClose }: { d: DesignState; a: Slide
         <ol className="ps-anim-list" aria-label="Danh sách hiệu ứng" role="listbox">
           {list.map((x, i) => (
             <li key={x.id} role="option" aria-selected={x.id === d.animSel} className={`ps-anim-item ps-anim-${x.cls} ${x.id === d.animSel ? "is-sel" : ""} ${x.preset ? "" : "is-raw"}`} onClick={() => a.selectAnim(x.id)}>
-              <span className="ps-anim-n" title={nums[i] ? `Lần bấm ${nums[i]}` : "Tự chạy khi vào slide"}>{x.trigger === "click" || i === 0 ? nums[i] : ""}</span>
+              <span className="ps-anim-n" title={x.onShape ? `Khi bấm vào ${names[x.onShape] ?? "hình"}` : nums[i] ? `Lần bấm ${nums[i]}` : "Tự chạy khi vào slide"}>{x.onShape ? "⚡" : x.trigger === "click" || list.filter((y) => !y.onShape)[0] === x ? nums[i] : ""}</span>
               <span className="ps-anim-text">
-                <b>{d.shapeNames[x.target] ?? "Đối tượng"}</b>
-                <small>{animLabel(x)} · {x.trigger === "click" ? "Khi bấm" : x.trigger === "with" ? "Cùng lúc" : "Sau"}</small>
+                <b>{names[x.target] ?? "Đối tượng"}{x.para !== undefined ? ` · đoạn ${x.para + 1}` : ""}</b>
+                <small>{animLabel(x)}{fxNote(x)} · {x.onShape ? `Khi bấm vào “${names[x.onShape] ?? "hình"}”` : x.trigger === "click" ? "Khi bấm" : x.trigger === "with" ? "Cùng lúc" : "Sau"}</small>
               </span>
               <span className="ps-anim-btns">
                 <button type="button" className="tk-tool" aria-label={`Đưa hiệu ứng ${i + 1} lên`} disabled={readOnly || i === 0} onClick={(e) => { e.stopPropagation(); a.moveAnim(x.id, -1); }}><Icon name="up" size={12} /></button>
@@ -51,7 +64,7 @@ export function AnimPane({ d, a, readOnly, onClose }: { d: DesignState; a: Slide
       )}
       {sel && (
         <div className="ps-anim-edit" role="group" aria-label="Tùy chọn hiệu ứng">
-          {!sel.preset && <p className="ps-muted">Hiệu ứng này chưa sửa được trong Taki — được giữ nguyên khi lưu (có thể đổi thứ tự hoặc xóa).</p>}
+          {!sel.preset && <p className="ps-muted">Hiệu ứng này chưa sửa được trong Taki — được giữ nguyên khi lưu và phát khi trình chiếu (có thể đổi thứ tự, kích hoạt hoặc xóa).</p>}
           <label>Kiểu
             <select aria-label="Kiểu hiệu ứng" value={sel.cls} disabled={ro} onChange={(e) => a.updateAnim(sel.id, { cls: e.target.value as AnimClass })}>
               {(Object.keys(ANIM_CLASS_LABEL) as AnimClass[]).map((k) => <option key={k} value={k}>{ANIM_CLASS_LABEL[k]}</option>)}
@@ -71,10 +84,29 @@ export function AnimPane({ d, a, readOnly, onClose }: { d: DesignState; a: Slide
             </label>
           )}
           <label>Bắt đầu
-            <select aria-label="Bắt đầu hiệu ứng" value={sel.trigger} disabled={ro} onChange={(e) => a.updateAnim(sel.id, { trigger: e.target.value as AnimTrigger })}>
+            <select aria-label="Bắt đầu hiệu ứng" value={startValue} disabled={readOnly} onChange={(e) => {
+              const v = e.target.value;
+              if (v === "shape") {
+                const first = Object.keys(names).find((k) => k !== sel.target) ?? sel.target;
+                a.updateAnim(sel.id, { trigger: "click", onShape: sel.onShape ?? first });
+              } else a.updateAnim(sel.id, { trigger: v as AnimTrigger, onShape: null });
+            }}>
               {(Object.keys(ANIM_TRIGGER_LABEL) as AnimTrigger[]).map((k) => <option key={k} value={k}>{ANIM_TRIGGER_LABEL[k]}</option>)}
+              <option value="shape">Khi bấm vào hình…</option>
             </select>
           </label>
+          {sel.onShape && (
+            <label>Hình kích hoạt
+              <select aria-label="Hình kích hoạt" value={sel.onShape} disabled={readOnly} onChange={(e) => a.updateAnim(sel.id, { onShape: e.target.value })}>
+                {Object.entries(names).map(([id, n]) => <option key={id} value={id}>{n}</option>)}
+              </select>
+            </label>
+          )}
+          {sel.preset && ((d.paraCounts[sel.target] ?? 0) > 1 || sel.para !== undefined) && (
+            <label className="ps-check">
+              <input type="checkbox" aria-label="Dựng theo đoạn văn" checked={sel.para !== undefined} disabled={readOnly} onChange={(e) => a.animByParagraph(sel.id, e.target.checked)} /> Theo đoạn văn (mỗi đoạn một lần bấm)
+            </label>
+          )}
           <label>Thời lượng (giây)
             <input type="number" aria-label="Thời lượng hiệu ứng (giây)" min={0} max={60} step={0.25} disabled={ro || sel.preset === "appear"} value={sec(sel.duration)}
               onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v)) a.updateAnim(sel.id, { duration: v * 1000 }); }} />
@@ -85,6 +117,7 @@ export function AnimPane({ d, a, readOnly, onClose }: { d: DesignState; a: Slide
           </label>
         </div>
       )}
+      <button type="button" className="ps-small" aria-pressed={d.previewing} disabled={!list.length} onClick={() => a.previewAnims()}>{d.previewing ? "Dừng xem trước" : "▶ Xem trước"}</button>
       <p className="ps-muted ps-anim-hint">Hiệu ứng chạy khi trình chiếu (F5) và trong chế độ người thuyết trình. Bấm chuột / → để chạy bước tiếp theo.</p>
     </aside>
   );

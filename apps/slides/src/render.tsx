@@ -58,7 +58,7 @@ export function ParagraphsView({ shape, placeholder }: { shape: Shape; placehold
         num = p.bullet === "num" ? num + 1 : 0;
         const b = bulletText(p, num);
         return (
-          <p key={i} style={paraStyle(p, shape)}>
+          <p key={i} data-para={i} style={paraStyle(p, shape)}>
             {b && <span style={{ display: "inline-block", width: ptPx(p.runs.find((r) => r.sz)?.sz ?? shape.defaultSz ?? 18) * 1.1, textIndent: 0, ...runStyle(p.runs[0] ?? { text: "" }, shape), textDecoration: "none", backgroundColor: undefined }}>{b}</span>}
             {p.runs.map((r, j) => (r.text === "\n" ? <br key={j} /> : <span key={j} style={runStyle(r, shape)}>{r.text}</span>))}
             {!p.runs.some((r) => r.text) && <br />}

@@ -403,6 +403,38 @@ export const LockedBlock = Node.create({
 });
 
 /** Tham chiếu chú thích cuối trang/cuối tài liệu: giữ chỗ, khi lưu được thay bằng run gốc. */
+/** Hiển thị ô công thức bằng KaTeX: khóa ô → LaTeX (đọc từ tệp gốc khi mở). Dùng chung mọi tài liệu (khóa có tiền tố riêng). */
+const objLatex = new Map<string, string>();
+const objViews = new Set<() => void>();
+let katexRender: ((latex: string) => string) | null = null;
+export function setObjectDisplay(entries: Record<string, string>, render: (latex: string) => string): void {
+  katexRender = render;
+  for (const [k, v] of Object.entries(entries)) objLatex.set(k, v);
+  for (const f of objViews) f();
+}
+
+/** Bỏ công thức đã nạp của một tài liệu (gọi khi đóng trình soạn) — tránh bản đồ cấp mô-đun phình mãi. */
+export function clearObjectDisplay(keys: Iterable<string>): void {
+  for (const k of keys) objLatex.delete(k);
+}
+
+/**
+ * Chú thích cuối trang đã sửa (mã → các đoạn) lưu trong THUỘC TÍNH CỦA NÚT doc — thay đổi đi qua giao dịch
+ * (`tr.setDocAttribute`) nên nằm trong lịch sử ProseMirror: Ctrl+Z / Ctrl+Y hoàn tác được. Không xuất ra HTML.
+ */
+export const NoteEditsAttr = Extension.create({
+  name: "noteEditsAttr",
+  addGlobalAttributes() {
+    return [{ types: ["doc"], attributes: { tkNotes: { default: null, rendered: false } } }];
+  },
+});
+
+/** Các chú thích đã sửa trong tài liệu hiện tại. */
+export function docNoteEdits(doc: { attrs: Record<string, unknown> }): Record<string, string[]> {
+  return (doc.attrs.tkNotes as Record<string, string[]> | null) ?? EMPTY_NOTES;
+}
+const EMPTY_NOTES: Record<string, string[]> = Object.freeze({}) as Record<string, string[]>;
+
 export const NoteRef = Node.create({
   name: "noteRef",
   group: "inline",
@@ -413,6 +445,10 @@ export const NoteRef = Node.create({
     return {
       key: { default: "", parseHTML: (el) => (el as HTMLElement).getAttribute("data-tk-opaque") ?? "", renderHTML: (a) => ({ "data-tk-opaque": a.key }) },
       label: { default: "", parseHTML: (el) => (el as HTMLElement).getAttribute("data-label") ?? "", renderHTML: (a) => ({ "data-label": a.label }) },
+      // Số lần sửa ô (mã trường/công thức) — làm khối khác ảnh lúc mở để khi lưu được ghép lại với XML đã sửa.
+      edit: { default: null, parseHTML: (el) => (el as HTMLElement).getAttribute("data-tk-edit"), renderHTML: (a) => (a.edit ? { "data-tk-edit": a.edit } : {}) },
+      // LaTeX của công thức đã sửa (chỉ để hiển thị trong phiên).
+      latex: { default: null, parseHTML: () => null, renderHTML: () => ({}) },
     };
   },
   parseHTML() {
@@ -422,9 +458,51 @@ export const NoteRef = Node.create({
     const key = String(node.attrs.key);
     // Trường (ngày, tham chiếu, trộn thư…) / công thức trong đoạn: ô chỉ đọc, giữ nguyên XML gốc khi lưu.
     if (key.startsWith("op:"))
-      return ["span", { ...HTMLAttributes, class: "dx-field", contenteditable: "false", title: "Trường hoặc công thức của tệp gốc — giữ nguyên khi lưu (sửa trong Word)" }, String(node.attrs.label)];
+      return ["span", { ...HTMLAttributes, class: "dx-field", contenteditable: "false", title: "Trường hoặc công thức của tệp gốc — bấm đúp để sửa" }, String(node.attrs.label)];
     const kind = key.startsWith("en:") ? "chú thích cuối tài liệu" : "chú thích cuối trang";
-    return ["span", { ...HTMLAttributes, class: "dx-noteref", title: `Tham chiếu ${kind} ${node.attrs.label} (nội dung giữ nguyên trong tệp)` }, String(node.attrs.label)];
+    return ["span", { ...HTMLAttributes, class: "dx-noteref", title: `Tham chiếu ${kind} ${node.attrs.label}${key.startsWith("fn:") ? " — bấm để xem chú thích" : ""}` }, String(node.attrs.label)];
+  },
+  addNodeView() {
+    return ({ node }) => {
+      const dom = document.createElement("span");
+      let cur = node;
+      const render = () => {
+        const key = String(cur.attrs.key);
+        const label = String(cur.attrs.label);
+        const isOp = key.startsWith("op:");
+        dom.setAttribute("data-tk-opaque", key);
+        dom.setAttribute("data-label", label);
+        if (isOp) {
+          dom.className = "dx-field";
+          dom.contentEditable = "false";
+          dom.title = "Trường hoặc công thức của tệp gốc — bấm đúp để sửa";
+          const latex = (cur.attrs.latex as string | null) ?? objLatex.get(key);
+          if (latex && katexRender) {
+            dom.classList.add("dx-eq");
+            dom.innerHTML = katexRender(latex);
+            return;
+          }
+        } else {
+          const kind = key.startsWith("en:") ? "chú thích cuối tài liệu" : "chú thích cuối trang";
+          dom.className = "dx-noteref";
+          dom.title = `Tham chiếu ${kind} ${label}${key.startsWith("fn:") ? " — bấm để xem chú thích" : ""}`;
+        }
+        dom.textContent = label;
+      };
+      render();
+      objViews.add(render);
+      return {
+        dom,
+        update: (n) => {
+          if (n.type !== cur.type) return false;
+          cur = n;
+          render();
+          return true;
+        },
+        destroy: () => objViews.delete(render),
+        ignoreMutation: () => true,
+      };
+    };
   },
   renderText({ node }) {
     return String(node.attrs.key).startsWith("op:") ? String(node.attrs.label) : `[${node.attrs.label}]`;

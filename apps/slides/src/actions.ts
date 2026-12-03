@@ -82,7 +82,11 @@ export interface SlideActions {
   tableBorders(mode: "all" | "none", color?: string, width?: number): void;
   /** Đổi kiểu bảng (bỏ nền/viền đặt trực tiếp như PowerPoint) hoặc chỉ đổi cờ tùy chọn kiểu. */
   addAnim(cls: AnimClass, preset: AnimPreset): void;
-  updateAnim(id: string, patch: Partial<Pick<SlideAnimation, "cls" | "preset" | "dir" | "trigger" | "duration" | "delay">>): void;
+  updateAnim(id: string, patch: Partial<Pick<SlideAnimation, "cls" | "preset" | "dir" | "trigger" | "duration" | "delay">> & { onShape?: string | null }): void;
+  /** Dựng theo đoạn văn: tách hiệu ứng thành một hiệu ứng cho mỗi đoạn (bấm lần lượt), hoặc gộp lại cả hình. */
+  animByParagraph(id: string, on: boolean): void;
+  /** Xem trước hoạt ảnh của slide trên vùng soạn (bấm lại để dừng). */
+  previewAnims(): void;
   removeAnim(id: string): void;
   moveAnim(id: string, delta: number): void;
   selectAnim(id: string | undefined): void;
@@ -104,6 +108,10 @@ export interface DesignState {
   /** Hiệu ứng đang chọn trong ngăn hoạt ảnh. */
   animSel?: string;
   animPane: boolean;
+  /** Đang xem trước hoạt ảnh trên vùng soạn. */
+  previewing: boolean;
+  /** Số đoạn văn của đối tượng theo Shape.id (cho tùy chọn dựng theo đoạn). */
+  paraCounts: Record<string, number>;
   /** Tên hiển thị của đối tượng theo Shape.id (cho ngăn hoạt ảnh). */
   shapeNames: Record<string, string>;
   /** Có đối tượng sửa được đang chọn (để thêm hiệu ứng). */

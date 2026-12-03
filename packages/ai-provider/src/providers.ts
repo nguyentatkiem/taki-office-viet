@@ -161,6 +161,8 @@ async function call(fetchFn: FetchLike, url: string, init: { method: string; hea
     } catch (e) {
       if (w.timedOut()) throw new TakiError("PROCESS_FAILED", "aiTimeout", { retryable: true });
       if (signal?.aborted) throw new TakiError("CANCELED");
+      // Lỗi tầng tải có nguyên nhân rõ (chứng chỉ, đăng nhập proxy, SOCKS…) → giữ mã net* để giao diện báo đúng.
+      if (e instanceof TakiError && /^net(Tls|Proxy|Socks)/.test(e.detail ?? "")) throw new TakiError(e.code, e.detail, { retryable: e.retryable, cause: e });
       throw new TakiError("PROCESS_FAILED", "aiConnect", { retryable: true, cause: e });
     }
     if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) throw new TakiError("PROCESS_FAILED", "aiRedirect");

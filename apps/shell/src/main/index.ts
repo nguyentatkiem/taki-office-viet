@@ -13,6 +13,8 @@ import { AiManager, applyAiConfigPatch, assertAiConfigAllowed } from "./ai";
 import { applyOrgPolicyAtStartup, assertKvWriteAllowed, assertMcpRegisterAllowed, settingsPolicyHooks } from "./org";
 import { getPolicy, loadPolicy, setPolicy } from "./policy";
 import { envProxyFor, makeSecureFetch } from "./netfetch";
+import { dedupePrompt, ProxyCredStore } from "./proxyauth";
+import { makeProxyPrompt } from "./proxyauth-dialog";
 import { renderSectionedPdf } from "./wordpdf";
 import { conversionInfo, findLibreOffice, runBuiltin, runLibreOffice } from "./legacy";
 import { inspectLegacy, legacyKindFromName } from "@taki/legacy-import";
@@ -56,13 +58,15 @@ async function systemProxy(u: string): Promise<string> {
     return env;
   }
 }
-const catalog = new CatalogService({ dir: path.join(userData, "templates"), kv, policy: () => getPolicy(), resolveProxy: systemProxy });
+// Đăng nhập proxy (407 Basic / SOCKS5): chỉ ở Main; ghi nhớ mã hóa safeStorage; hộp thoại riêng của Main.
+const proxyAuth = { store: new ProxyCredStore(path.join(userData, "proxy-auth.bin"), safeStorage), prompt: dedupePrompt(makeProxyPrompt(() => win)) };
+const catalog = new CatalogService({ dir: path.join(userData, "templates"), kv, policy: () => getPolicy(), resolveProxy: systemProxy, proxyAuth });
 const templates = new TemplateStore(templatesDir, catalog);
 const history = new HistoryStore(path.join(userData, "history"));
 // COLLAB-01: khóa sửa trên thư mục dùng chung (docs/P2_DAC_TA.md §4).
 const locks = new LockManager({ deviceId: loadDeviceId(userData), userName: async () => (await settings.get()).displayName?.trim() ?? "", config: () => collabConfigFrom(getPolicy().policy) });
 // AG-04: gọi nhà cung cấp AI qua proxy công ty (nếu có); không chặn địa chỉ nội bộ (Ollama/LLM nội bộ hợp lệ).
-const aiFetch = makeSecureFetch({ resolveProxy: systemProxy, maxResponseBytes: AI_RESPONSE_MAX_BYTES });
+const aiFetch = makeSecureFetch({ resolveProxy: systemProxy, maxResponseBytes: AI_RESPONSE_MAX_BYTES, proxyAuth });
 const ai = new AiManager(path.join(userData, "ai-keys.bin"), safeStorage, async () => (await settings.get()).aiConfig, ((u: string, init: Parameters<typeof aiFetch>[1]) => aiFetch(u, { ...init, allowPrivate: true })) as never, getPolicy);
 
 // SYNC-01: đồng bộ hồ sơ, cấu hình, cài đặt qua thư mục đám mây/NAS (docs/P2_DAC_TA.md §3).

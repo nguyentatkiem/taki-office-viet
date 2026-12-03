@@ -266,3 +266,26 @@ describe("PivotTable — trường tính toán và hiển thị giá trị dạn
     }
   }, 600_000);
 });
+
+describe("Trường tính toán khi mở bằng LibreOffice", () => {
+  // Hành vi đã kiểm (LibreOffice 7.x/24.x): khi mở, LO luôn dựng lại PivotTable từ định nghĩa (dù có refreshOnLoad hay không)
+  // và BỎ trường giá trị là trường tính toán (LO không hỗ trợ). Các trường giá trị thường vẫn đúng số. Excel tính lại đủ.
+  // Kiểm này ghi lại chính xác giới hạn để phát hiện khi LO thay đổi hành vi.
+  it.runIf(hasSoffice)("LibreOffice giữ đúng số trường thường, bỏ cột trường tính toán (giới hạn LO, đã ghi tài liệu)", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "taki-pivot-cf-"));
+    const w = data();
+    const p = pivot({ rows: [0], calcFields: [{ name: "Giá bình quân", formula: "'Doanh thu'/'Số lượng'" }], values: [{ field: 3, agg: "sum" }, { field: 0, calc: 0, agg: "sum" }] });
+    place(w, p);
+    const f = path.join(dir, "cf.xlsx");
+    writeFileSync(f, await saveXlsx(w));
+    execFileSync("soffice", ["--headless", `-env:UserInstallation=file://${dir}/lo`, "--convert-to", "csv", "--outdir", dir, f], { stdio: "ignore", timeout: 120000 });
+    const lo = readFileSync(f.replace(/xlsx$/, "csv"), "utf8").split("\n").map((l) => l.split(",").slice(p.extent!.c1).map((x) => x.replace(/"/g, "")));
+    const mine = cells(w, p);
+    for (const reg of ["Bắc", "Nam", "Trung"]) {
+      const m = mine.find((r) => r[0] === reg)!;
+      const l = lo.find((r) => r[0] === reg)!;
+      expect(Number(l[1]), reg).toBeCloseTo(m[1] as number, 2);
+    }
+    expect(lo.flat().some((x) => x.includes("Giá bình quân"))).toBe(false);
+  }, 300_000);
+});

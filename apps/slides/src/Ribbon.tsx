@@ -506,6 +506,9 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
                 ))}
               </div>
             </Group>
+            <Group label="Xem trước">
+              <Big icon="play" label={d.previewing ? "Dừng" : "Xem trước"} onClick={() => a.previewAnims()} disabled={!d.anims.length} title="Chạy thử hoạt ảnh của slide ngay trên vùng soạn" />
+            </Group>
             <Group label="Ngăn hoạt ảnh">
               <Big icon="listNumber" label={d.animPane ? "Ẩn ngăn" : "Ngăn hoạt ảnh"} onClick={a.toggleAnimPane} title="Danh sách hiệu ứng của slide: thứ tự, kích hoạt, thời lượng, độ trễ" />
               <div className="ps-info">{d.anims.length ? `${d.anims.length} hiệu ứng trên slide này` : "Slide này chưa có hoạt ảnh."}{d.anims.some((x) => !x.preset) && <><br /><span className="ps-muted">Có hiệu ứng chỉ xem (giữ nguyên khi lưu).</span></>}</div>

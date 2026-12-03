@@ -52,4 +52,8 @@ TAKI Office Việt (MIT) đóng gói các thư viện mã nguồn mở sau. Gi�
 | mermaid | 11.4.1 | MIT |
 | diff | 7.0.0 | BSD-3-Clause |
 
+## Định nghĩa dữ liệu chuyển thể
+
+- Định nghĩa 74 kiểu bảng dựng sẵn của PowerPoint trong `packages/pptx-engine/src/tablestyles.ts` được chuyển thể từ `oox/source/drawingml/table/predefined-table-styles.cxx` của LibreOffice (Mozilla Public License 2.0, https://www.libreoffice.org/), tham khảo bản chuyển sang JavaScript trong gói npm `@aiden0z/pptx-renderer` 1.4.0 (Apache-2.0). Không mã nào của hai dự án được đóng gói; chỉ bảng tham số (vùng, màu theme, tint/shade/alpha, viền) được viết lại.
+
 Electron và Chromium: MIT/BSD — xem `LICENSES.chromium.html` trong gói cài đặt.

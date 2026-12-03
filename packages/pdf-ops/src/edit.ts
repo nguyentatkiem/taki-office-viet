@@ -1,8 +1,8 @@
 import fontkit from "@pdf-lib/fontkit";
 import pako from "pako";
-import { EncryptedPDFError, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFStream, StandardFonts, decodePDFRawStream, type PDFFont, type PDFPage } from "pdf-lib";
+import { EncryptedPDFError, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFStream, StandardFonts, type PDFRef, decodePDFRawStream, type PDFFont, type PDFPage } from "pdf-lib";
 import { TakiError } from "@taki/core";
-import { IDENTITY, apply, invert, matOf, mul, nums, parseContent, rebuildContent, type ContentOp, type Mat, type Operand } from "./content";
+import { IDENTITY, apply, invert, matOf, mul, nums, parseContent, rebuildContent, serializeOp, type ContentOp, type Mat, type Operand } from "./content";
 import { embedImageSafely } from "./images";
 import type { PdfOpResult, PdfWarning } from "./index";
 
@@ -14,7 +14,12 @@ import type { PdfOpResult, PdfWarning } from "./index";
  * chứa đủ glyph); nếu không, thay bằng phông nhúng có đủ tiếng Việt ở đúng vị trí, cỡ chữ và ma trận chữ,
  * đồng thời xóa toán tử gốc.
  * Ảnh: xóa, thay ảnh (giữ ma trận đặt ảnh, giữ tỉ lệ trong khung cũ), di chuyển/đổi kích thước.
- * Giới hạn: chữ/ảnh nằm trong nhóm đối tượng (Form XObject) và phông Type3 chưa sửa được (vẫn được giữ nguyên).
+ * Chữ/ảnh trong nhóm đối tượng (Form XObject) đặt trực tiếp trên trang: sửa trên BẢN SAO riêng của nhóm cho trang
+ * này (nhóm dùng chung với trang khác không đổi; vị trí qua /Matrix của nhóm × CTM lúc Do).
+ * Phông Type3: không sửa tại chỗ; chỉ thay bằng phông thay thế khi người dùng đồng ý (`forceSubstitute`).
+ * Thêm chữ/ảnh MỚI: khối `q /TkAdd <<…>> BDC … EMC Q` nối sau luồng gốc (bọc q…Q luồng gốc khi cần cô lập trạng thái),
+ * phông nhúng subset + ToUnicode, tài nguyên riêng của trang; mô tả khối được lưu trong BDC để sửa/xóa lại sau khi mở lại.
+ * Giới hạn: nhóm lồng trong nhóm, cùng một nhóm đặt nhiều lần trên một trang (sửa → đổi mọi vị trí trên trang đó).
  *
  * An toàn: luồng nội dung giải nén có trần (64 MB/trang), luồng không giải mã được → từ chối (không bỏ qua im lặng);
  * ToUnicode/W có ngân sách số vòng lặp; mục Font/XObject sai kiểu được bỏ qua; tài nguyên dùng chung/kế thừa được
@@ -41,34 +46,72 @@ export interface PdfTextRun {
   visualSize: number;
   /** Khung bao trong không gian người dùng mặc định của trang (đơn vị PDF, gốc dưới-trái). */
   box: Box;
-  /** Sửa/xóa được (phông Type3: không). */
+  /** Sửa/xóa được tại chỗ (phông Type3: không). */
   editable: boolean;
+  /** Phông Type3: chỉ sửa được khi người dùng đồng ý thay bằng phông thay thế. */
+  substitutable?: boolean;
+  /** Nằm trong nhóm đối tượng (Form XObject) — sửa sẽ tạo bản sao riêng của nhóm cho trang này. */
+  inForm?: boolean;
 }
 
 export interface PdfImageObject {
   id: number;
   inline: boolean;
+  inForm?: boolean;
   name?: string;
   width?: number;
   height?: number;
   box: Box;
 }
 
+export type AddFont = "sans" | "mono";
+export type Align = "left" | "center" | "right";
+/** Chữ dài tối đa của một khung chữ thêm mới. */
+export const MAX_ADD_TEXT = 5000;
+
+/** Nội dung do người dùng THÊM vào trang (chữ/ảnh thật trong luồng nội dung, sửa/xóa lại được sau khi lưu). */
+export interface PdfAddedObject {
+  id: number;
+  kind: "text" | "image";
+  box: Box;
+  text?: string;
+  font?: AddFont;
+  size?: number;
+  color?: [number, number, number];
+  align?: Align;
+}
+
 export interface PageObjects {
   runs: PdfTextRun[];
   images: PdfImageObject[];
+  /** Khung chữ/ảnh đã thêm bằng TAKI. */
+  added: PdfAddedObject[];
   /** Băm luồng nội dung: chỉnh sửa gửi kèm để từ chối khi trang đã đổi (id cũ không còn đúng). */
   contentHash: string;
-  /** Số nhóm đối tượng (Form XObject) trên trang — nội dung bên trong chưa sửa được. */
+  /** Số nhóm đối tượng (Form XObject) lồng sâu/không đọc được — nội dung bên trong chưa sửa được. */
   formXObjects: number;
 }
 
+export interface AddTextSpec {
+  box: Box;
+  text: string;
+  font?: AddFont;
+  size?: number;
+  color?: [number, number, number];
+  align?: Align;
+}
+
 export type PdfEdit =
-  | { kind: "text"; id: number; text: string }
+  /** `forceSubstitute`: chữ phông Type3 — người dùng đã đồng ý thay bằng phông thay thế. */
+  | { kind: "text"; id: number; text: string; forceSubstitute?: boolean }
   | { kind: "deleteText"; id: number }
   | { kind: "deleteImage"; id: number }
   | { kind: "replaceImage"; id: number; bytes: Uint8Array }
-  | { kind: "moveImage"; id: number; box: Box };
+  | { kind: "moveImage"; id: number; box: Box }
+  | ({ kind: "addText" } & AddTextSpec)
+  | { kind: "addImage"; box: Box; bytes: Uint8Array }
+  | ({ kind: "editAdded"; id: number } & Partial<AddTextSpec>)
+  | { kind: "deleteAdded"; id: number };
 
 export interface EditResult extends PdfOpResult {
   /** Số lần sửa chữ phải dùng phông thay thế (phông gốc không mã hóa được chữ mới). */
@@ -531,6 +574,9 @@ interface PageCtx {
 
 interface ShowInfo {
   id: number;
+  /** Chỉ số toán tử trong luồng của đích (trang = 0, Form XObject = khe + 1). */
+  idx: number;
+  target: number;
   op: ContentOp;
   fontName: string | null;
   fontSize: number;
@@ -543,6 +589,8 @@ interface ShowInfo {
 
 interface ImageInfo2 {
   id: number;
+  idx: number;
+  target: number;
   op: ContentOp;
   ctm: Mat;
   inline: boolean;
@@ -629,160 +677,383 @@ function boxOf(m: Mat, x0: number, y0: number, x1: number, y1: number): Box {
   return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
 }
 
-/** Mô phỏng trạng thái đồ họa + chữ để định vị từng lệnh vẽ chữ và vẽ ảnh. */
-async function walk(pc: PageCtx): Promise<{ shows: ShowInfo[]; images: ImageInfo2[]; formXObjects: number }> {
-  const res = resourcesOf(pc.page);
-  const fontsDict = look(res, "Font", PDFDict);
+/** id của đối tượng nằm trong Form XObject: (khe + 1) × FORM_ID + chỉ số toán tử trong luồng của nhóm. */
+export const FORM_ID = 10_000_000;
+/** Số lần đặt Form XObject (trực tiếp trên trang) tối đa được mở ra để sửa. */
+const MAX_FORM_SLOTS = 64;
+/** Tổng số toán tử được duyệt qua mọi lần đặt nhóm trên một trang (chặn khuếch đại: nhóm lớn đặt nhiều lần). */
+const MAX_FORM_WALK_OPS = 4_000_000;
+
+interface FormSlot {
+  slot: number;
+  /** Tên tài nguyên XObject trên trang. */
+  name: string;
+  /** Chỉ số luồng nhóm (các lần đặt cùng một luồng dùng chung bản phân tích và bản sao khi sửa). */
+  key: number;
+  stream: PDFStream;
+  content: Uint8Array;
+  ops: ContentOp[];
+  res: PDFDict | undefined;
+}
+
+interface AddedBlock {
+  id: number;
+  start: number;
+  end: number;
+  data: AddedData;
+}
+
+/** Mô tả khối thêm mới — lấy TỪ TOÁN TỬ (JSON trong tệp chỉ góp căn lề và khung ngắt dòng đã kiểm). */
+type AddedData =
+  | { k: "text"; t: string; f: AddFont; s: number; c: [number, number, number]; a: Align; box: Box; r: string }
+  | { k: "img"; n: string; iw: number; ih: number; box: Box };
+
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const okBox = (b: unknown): b is Box => {
+  const x = b as Box;
+  return !!x && finite(x.x0) && finite(x.y0) && finite(x.x1) && finite(x.y1) && x.x1 > x.x0 && x.y1 > x.y0 && [x.x0, x.y0, x.x1, x.y1].every((v) => Math.abs(v) < 1e6);
+};
+
+/** Ma trận xoay ngược cho trang /Rotate 90/180/270 (đặt trong khối). */
+const ROT_MATS = [
+  [0, 1, -1, 0],
+  [-1, 0, 0, -1],
+  [0, -1, 1, 0],
+];
+const isRotMat = (m: Mat) => ROT_MATS.some((r) => r.every((v, i) => m[i] === v));
+
+/** JSON trong BDC (không tin cậy): chỉ đọc chữ, căn lề, khung. */
+function blockJson(op: ContentOp): Record<string, unknown> | null {
+  const d = op.operands[1];
+  if (d?.t !== "dict") return null;
+  const raw = d.entries.find(([k]) => k === "D")?.[1];
+  if (raw?.t !== "str" || raw.bytes.length > 65536) return null;
+  try {
+    const j = JSON.parse(new TextDecoder().decode(raw.bytes)) as unknown;
+    return j && typeof j === "object" && !Array.isArray(j) ? (j as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+interface BlockCand {
+  id: number;
+  start: number;
+  end: number;
+  json: Record<string, unknown>;
+  kind: "text" | "img";
+  font?: string;
+  fontKind?: AddFont;
+  size?: number;
+  color?: [number, number, number];
+  img?: string;
+}
+
+const numIs = (o: Operand | undefined, v: number) => o?.t === "num" && o.v === v;
+
+/**
+ * Khối thêm mới hợp lệ khi có ĐÚNG hình dạng TAKI ghi: `q /TkAdd <</D …>> BDC [cm xoay] (BT Tc0 Tw0 Tz100 Ts0 Tr0 rg Tf
+ * (Tm Tj)+ ET | q cm Do Q) EMC Q`, phông là phông TAKI nhúng (Liberation Sans / JetBrains Mono), ảnh là Image XObject
+ * có trong tài nguyên trang. Khối giả bọc nội dung gốc không khớp → nội dung gốc vẫn hiện và sửa như thường.
+ * Duyệt một lượt (thân khối không chứa BDC nên mỗi lần dò dừng trước BDC kế tiếp) → tuyến tính.
+ */
+function findAddedBlocks(ops: ContentOp[], res: PDFDict | undefined): BlockCand[] {
+  const out: BlockCand[] = [];
+  const fonts = look(res, "Font", PDFDict);
   const xobjs = look(res, "XObject", PDFDict);
+  for (let i = 1; i < ops.length; i++) {
+    const op = ops[i];
+    if (op.op !== "BDC" || op.operands[0]?.t !== "name" || op.operands[0].v !== "TkAdd" || ops[i - 1].op !== "q") continue;
+    const json = blockJson(op);
+    if (!json) continue;
+    let j = i + 1;
+    const at = (k: number) => ops[k] as ContentOp | undefined;
+    if (at(j)?.op === "cm") {
+      const m = matOf(ops[j].operands);
+      if (!m || !isRotMat(m)) continue;
+      j++;
+    }
+    let cand: BlockCand | null = null;
+    if (at(j)?.op === "BT") {
+      const seq: [string, number][] = [["Tc", 0], ["Tw", 0], ["Tz", 100], ["Ts", 0], ["Tr", 0]];
+      let ok = true;
+      for (const [o, v] of seq) {
+        j++;
+        const x = at(j);
+        if (x?.op !== o || x.operands.length !== 1 || !numIs(x.operands[0], v)) ok = false;
+        if (!ok) break;
+      }
+      if (!ok) continue;
+      const rg = at(++j);
+      const c = rg?.op === "rg" && rg.operands.length === 3 ? nums(rg.operands) : [];
+      if (c.length !== 3 || !c.every((v) => v >= 0 && v <= 1)) continue;
+      const tf = at(++j);
+      if (tf?.op !== "Tf" || tf.operands[0]?.t !== "name" || tf.operands[1]?.t !== "num") continue;
+      const fname = tf.operands[0].v;
+      const size = tf.operands[1].v;
+      if (!(size >= 2 && size <= 400)) continue;
+      const fd = look(fonts, fname, PDFDict);
+      const bf = look(fd, "BaseFont", PDFName)?.asString() ?? "";
+      const fontKind: AddFont | null = /JetBrainsMono/.test(bf) ? "mono" : /LiberationSans/.test(bf) ? "sans" : null;
+      if (!fontKind) continue;
+      let lines = 0;
+      j++;
+      while (at(j)?.op === "Tm" && at(j + 1)?.op === "Tj" && lines <= 5000) {
+        if (!matOf(ops[j].operands) || ops[j + 1].operands.length !== 1 || ops[j + 1].operands[0].t !== "str") break;
+        j += 2;
+        lines++;
+      }
+      if (!lines || at(j)?.op !== "ET") continue;
+      cand = { id: i, start: i - 1, end: 0, json, kind: "text", font: fname, fontKind, size, color: c as [number, number, number] };
+    } else if (at(j)?.op === "q") {
+      const cm = at(j + 1);
+      const m = cm?.op === "cm" ? matOf(cm.operands) : null;
+      const d = at(j + 2);
+      if (!m || !(m[0] > 0 && m[1] === 0 && m[2] === 0 && m[3] > 0) || d?.op !== "Do" || d.operands[0]?.t !== "name" || at(j + 3)?.op !== "Q") continue;
+      const nm = d.operands[0].v;
+      const x = look(xobjs, nm, PDFStream);
+      if (look(x?.dict, "Subtype", PDFName)?.asString() !== "/Image") continue;
+      j += 3;
+      cand = { id: i, start: i - 1, end: 0, json, kind: "img", img: nm };
+    }
+    if (!cand || at(j + 1)?.op !== "EMC" || at(j + 2)?.op !== "Q") continue;
+    cand.end = j + 2;
+    out.push(cand);
+    i = cand.end;
+  }
+  return out;
+}
+
+/** Mô phỏng trạng thái đồ họa + chữ để định vị từng lệnh vẽ chữ và vẽ ảnh (kể cả bên trong Form XObject cấp 1). */
+async function walk(pc: PageCtx): Promise<{ shows: ShowInfo[]; images: ImageInfo2[]; formXObjects: number; forms: FormSlot[]; added: AddedBlock[] }> {
   const shows: ShowInfo[] = [];
   const images: ImageInfo2[] = [];
+  const forms: FormSlot[] = [];
   let formXObjects = 0;
+  // Mỗi luồng nhóm chỉ giải nén + phân tích MỘT lần; ngân sách chung cho mọi nhóm của trang.
+  const formCache = new Map<PDFStream, { key: number; content: Uint8Array; ops: ContentOp[] } | null>();
+  let formBytes = 0;
+  let formWalkOps = 0;
   type GS = { ctm: Mat; tc: number; tw: number; th: number; tl: number; rise: number; fontName: string | null; fontSize: number };
-  let gs: GS = { ctm: IDENTITY, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, fontName: null, fontSize: 0 };
-  const stack: GS[] = [];
-  let tm: Mat = IDENTITY;
-  let tlm: Mat = IDENTITY;
-  const fontInfo = async (name: string | null) => (name && fontsDict ? pc.fonts.get(pc.doc, look(fontsDict, name, PDFDict)) : null);
-  const td = (tx: number, ty: number) => {
-    tlm = mul([1, 0, 0, 1, tx, ty], tlm);
-    tm = tlm;
-  };
-  const show = async (op: ContentOp, id: number, items: Operand[]) => {
-    const font = await fontInfo(gs.fontName);
-    const fs = gs.fontSize;
-    const start = tm;
-    let adv = 0;
-    let text = "";
-    let decoded = !!font;
-    for (const it of items) {
-      if (it.t === "num") {
-        adv += (-it.v / 1000) * fs * gs.th;
-        continue;
+
+  const walkOps = async (ops: ContentOp[], res: PDFDict | undefined, ctm0: Mat, target: number) => {
+    const fontsDict = look(res, "Font", PDFDict);
+    const xobjs = look(res, "XObject", PDFDict);
+    const base = target * FORM_ID;
+    let gs: GS = { ctm: ctm0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, fontName: null, fontSize: 0 };
+    const stack: GS[] = [];
+    let tm: Mat = IDENTITY;
+    let tlm: Mat = IDENTITY;
+    const fontInfo = async (name: string | null) => (name && fontsDict ? pc.fonts.get(pc.doc, look(fontsDict, name, PDFDict)) : null);
+    const td = (tx: number, ty: number) => {
+      tlm = mul([1, 0, 0, 1, tx, ty], tlm);
+      tm = tlm;
+    };
+    const show = async (op: ContentOp, idx: number, items: Operand[]) => {
+      const font = await fontInfo(gs.fontName);
+      const fs = gs.fontSize;
+      const start = tm;
+      let adv = 0;
+      let text = "";
+      let decoded = !!font;
+      for (const it of items) {
+        if (it.t === "num") {
+          adv += (-it.v / 1000) * fs * gs.th;
+          continue;
+        }
+        if (it.t !== "str") continue;
+        const codes = font ? codesOf(font, it.bytes) : Array.from(it.bytes);
+        for (const c of codes) {
+          const u = font ? unicodeOf(font, c) : undefined;
+          if (u === undefined) decoded = false;
+          text += u ?? "";
+          font?.seen.add(c);
+          const w0 = font ? advanceOf(font, c, u) : 0.5;
+          const spaceW = font && font.codeBytes === 1 && c === 32 ? gs.tw : 0;
+          adv += (w0 * fs + gs.tc + spaceW) * gs.th;
+        }
       }
-      if (it.t !== "str") continue;
-      const codes = font ? codesOf(font, it.bytes) : Array.from(it.bytes);
-      for (const c of codes) {
-        const u = font ? unicodeOf(font, c) : undefined;
-        if (u === undefined) decoded = false;
-        text += u ?? "";
-        font?.seen.add(c);
-        const w0 = font ? advanceOf(font, c, u) : 0.5;
-        const spaceW = font && font.codeBytes === 1 && c === 32 ? gs.tw : 0;
-        adv += (w0 * fs + gs.tc + spaceW) * gs.th;
+      tm = mul([1, 0, 0, 1, adv, 0], tm);
+      const trm = mul(start, gs.ctm);
+      const em = font?.type3 ? fs * font.unitScale * 1000 : fs;
+      const box = boxOf(trm, Math.min(0, adv), -0.22 * em + gs.rise, Math.max(adv, 0.01), 0.9 * em + gs.rise);
+      const visualSize = Math.abs(em) * Math.hypot(trm[2], trm[3]);
+      shows.push({ id: base + idx, idx, target, op, fontName: gs.fontName, fontSize: fs, font, text, decoded: decoded && text.length > 0, box, visualSize });
+    };
+    for (let idx = 0; idx < ops.length; idx++) {
+      const op = ops[idx];
+      const o = op.operands;
+      switch (op.op) {
+        case "q":
+          if (stack.length < 256) stack.push({ ...gs });
+          break;
+        case "Q":
+          gs = stack.pop() ?? gs;
+          break;
+        case "cm": {
+          const m = matOf(o);
+          if (m) gs.ctm = mul(m, gs.ctm);
+          break;
+        }
+        case "BT":
+          tm = IDENTITY;
+          tlm = IDENTITY;
+          break;
+        case "Tf":
+          if (o[0]?.t === "name") gs.fontName = o[0].v;
+          if (o[1]?.t === "num") gs.fontSize = o[1].v;
+          break;
+        case "Tc":
+          if (o[0]?.t === "num") gs.tc = o[0].v;
+          break;
+        case "Tw":
+          if (o[0]?.t === "num") gs.tw = o[0].v;
+          break;
+        case "Tz":
+          if (o[0]?.t === "num") gs.th = o[0].v / 100;
+          break;
+        case "TL":
+          if (o[0]?.t === "num") gs.tl = o[0].v;
+          break;
+        case "Ts":
+          if (o[0]?.t === "num") gs.rise = o[0].v;
+          break;
+        case "Td": {
+          const [tx, ty] = nums(o);
+          if (Number.isFinite(tx) && Number.isFinite(ty)) td(tx, ty);
+          break;
+        }
+        case "TD": {
+          const [tx, ty] = nums(o);
+          if (Number.isFinite(tx) && Number.isFinite(ty)) {
+            gs.tl = -ty;
+            td(tx, ty);
+          }
+          break;
+        }
+        case "Tm": {
+          const m = matOf(o);
+          if (m) {
+            tm = m;
+            tlm = m;
+          }
+          break;
+        }
+        case "T*":
+          td(0, -gs.tl);
+          break;
+        case "Tj":
+          await show(op, idx, o.slice(-1));
+          break;
+        case "'":
+          td(0, -gs.tl);
+          await show(op, idx, o.slice(-1));
+          break;
+        case '"': {
+          const [aw, ac] = nums(o);
+          if (Number.isFinite(aw)) gs.tw = aw;
+          if (Number.isFinite(ac)) gs.tc = ac;
+          td(0, -gs.tl);
+          await show(op, idx, o.slice(-1));
+          break;
+        }
+        case "TJ": {
+          const arr = o[o.length - 1];
+          await show(op, idx, arr?.t === "arr" ? arr.items : []);
+          break;
+        }
+        case "Do": {
+          const nm = o[0]?.t === "name" ? o[0].v : null;
+          const x = nm ? look(xobjs, nm, PDFStream) : undefined;
+          const st = x?.dict;
+          const sub = look(st, "Subtype", PDFName)?.asString();
+          if (sub === "/Image") {
+            const w = look(st, "Width", PDFNumber);
+            const h = look(st, "Height", PDFNumber);
+            images.push({ id: base + idx, idx, target, op, ctm: gs.ctm, inline: false, name: nm ?? undefined, width: w?.asNumber(), height: h?.asNumber(), box: boxOf(gs.ctm, 0, 0, 1, 1) });
+          } else if (sub === "/Form") {
+            // Nhóm đặt trực tiếp trên trang: mở ra để sửa (nhóm lồng sâu hơn vẫn giữ nguyên).
+            let parsed: { key: number; content: Uint8Array; ops: ContentOp[] } | null = null;
+            if (target === 0 && x && nm && forms.length < MAX_FORM_SLOTS) {
+              if (formCache.has(x)) parsed = formCache.get(x) ?? null;
+              else {
+                let fc: Uint8Array | null = null;
+                try {
+                  fc = streamBytes(x, MAX_PAGE_CONTENT - formBytes);
+                } catch {
+                  fc = null;
+                }
+                if (fc) formBytes += fc.length;
+                parsed = fc ? { key: formCache.size, content: fc, ops: parseContent(fc) } : null;
+                formCache.set(x, parsed);
+              }
+            }
+            if (!parsed || !nm || !x || formWalkOps + parsed.ops.length > MAX_FORM_WALK_OPS) {
+              formXObjects++;
+              break;
+            }
+            formWalkOps += parsed.ops.length;
+            const fm = look(st, "Matrix", PDFArray);
+            const mv = fm?.asArray().map((n) => (n instanceof PDFNumber ? n.asNumber() : NaN));
+            const fmat: Mat = mv && mv.length === 6 && mv.every(Number.isFinite) ? (mv as Mat) : IDENTITY;
+            const fres = look(st, "Resources", PDFDict);
+            const slot: FormSlot = { slot: forms.length, name: nm, key: parsed.key, stream: x, content: parsed.content, ops: parsed.ops, res: fres };
+            forms.push(slot);
+            await walkOps(parsed.ops, fres ?? res, mul(fmat, gs.ctm), slot.slot + 1);
+          }
+          break;
+        }
+        case "BI": {
+          const d = o[0]?.t === "dict" ? o[0].entries : [];
+          const get = (...keys: string[]) => {
+            const e = d.find(([k]) => keys.includes(k));
+            return e && e[1].t === "num" ? e[1].v : undefined;
+          };
+          images.push({ id: base + idx, idx, target, op, ctm: gs.ctm, inline: true, width: get("W", "Width"), height: get("H", "Height"), box: boxOf(gs.ctm, 0, 0, 1, 1) });
+          break;
+        }
       }
     }
-    tm = mul([1, 0, 0, 1, adv, 0], tm);
-    const trm = mul(start, gs.ctm);
-    const box = boxOf(trm, Math.min(0, adv), -0.22 * fs + gs.rise, Math.max(adv, 0.01), 0.9 * fs + gs.rise);
-    const visualSize = Math.abs(fs) * Math.hypot(trm[2], trm[3]);
-    shows.push({ id, op, fontName: gs.fontName, fontSize: fs, font, text, decoded: decoded && text.length > 0, box, visualSize });
   };
-  for (let id = 0; id < pc.ops.length; id++) {
-    const op = pc.ops[id];
-    const o = op.operands;
-    switch (op.op) {
-      case "q":
-        if (stack.length < 256) stack.push({ ...gs });
-        break;
-      case "Q":
-        gs = stack.pop() ?? gs;
-        break;
-      case "cm": {
-        const m = matOf(o);
-        if (m) gs.ctm = mul(m, gs.ctm);
-        break;
-      }
-      case "BT":
-        tm = IDENTITY;
-        tlm = IDENTITY;
-        break;
-      case "Tf":
-        if (o[0]?.t === "name") gs.fontName = o[0].v;
-        if (o[1]?.t === "num") gs.fontSize = o[1].v;
-        break;
-      case "Tc":
-        if (o[0]?.t === "num") gs.tc = o[0].v;
-        break;
-      case "Tw":
-        if (o[0]?.t === "num") gs.tw = o[0].v;
-        break;
-      case "Tz":
-        if (o[0]?.t === "num") gs.th = o[0].v / 100;
-        break;
-      case "TL":
-        if (o[0]?.t === "num") gs.tl = o[0].v;
-        break;
-      case "Ts":
-        if (o[0]?.t === "num") gs.rise = o[0].v;
-        break;
-      case "Td": {
-        const [tx, ty] = nums(o);
-        if (Number.isFinite(tx) && Number.isFinite(ty)) td(tx, ty);
-        break;
-      }
-      case "TD": {
-        const [tx, ty] = nums(o);
-        if (Number.isFinite(tx) && Number.isFinite(ty)) {
-          gs.tl = -ty;
-          td(tx, ty);
-        }
-        break;
-      }
-      case "Tm": {
-        const m = matOf(o);
-        if (m) {
-          tm = m;
-          tlm = m;
-        }
-        break;
-      }
-      case "T*":
-        td(0, -gs.tl);
-        break;
-      case "Tj":
-        await show(op, id, o.slice(-1));
-        break;
-      case "'":
-        td(0, -gs.tl);
-        await show(op, id, o.slice(-1));
-        break;
-      case '"': {
-        const [aw, ac] = nums(o);
-        if (Number.isFinite(aw)) gs.tw = aw;
-        if (Number.isFinite(ac)) gs.tc = ac;
-        td(0, -gs.tl);
-        await show(op, id, o.slice(-1));
-        break;
-      }
-      case "TJ": {
-        const arr = o[o.length - 1];
-        await show(op, id, arr?.t === "arr" ? arr.items : []);
-        break;
-      }
-      case "Do": {
-        const nm = o[0]?.t === "name" ? o[0].v : null;
-        const x = nm ? look(xobjs, nm, PDFStream) : undefined;
-        const st = x?.dict;
-        const sub = look(st, "Subtype", PDFName)?.asString();
-        if (sub === "/Image") {
-          const w = look(st, "Width", PDFNumber);
-          const h = look(st, "Height", PDFNumber);
-          images.push({ id, op, ctm: gs.ctm, inline: false, name: nm ?? undefined, width: w?.asNumber(), height: h?.asNumber(), box: boxOf(gs.ctm, 0, 0, 1, 1) });
-        } else if (sub === "/Form") formXObjects++;
-        break;
-      }
-      case "BI": {
-        const d = o[0]?.t === "dict" ? o[0].entries : [];
-        const get = (...keys: string[]) => {
-          const e = d.find(([k]) => keys.includes(k));
-          return e && e[1].t === "num" ? e[1].v : undefined;
-        };
-        images.push({ id, op, ctm: gs.ctm, inline: true, width: get("W", "Width"), height: get("H", "Height"), box: boxOf(gs.ctm, 0, 0, 1, 1) });
-        break;
-      }
+  const pageRes = resourcesOf(pc.page);
+  await walkOps(pc.ops, pageRes, IDENTITY, 0);
+  // Khối thêm mới: hình dạng đúng + nội dung vẽ ra khớp mô tả; khung tính từ toán tử.
+  const cands = findAddedBlocks(pc.ops, pageRes);
+  const mark = new Int32Array(pc.ops.length).fill(-1);
+  cands.forEach((b, k) => mark.fill(k, b.start, b.end + 1));
+  const inShows: ShowInfo[][] = cands.map(() => []);
+  const inImages: ImageInfo2[][] = cands.map(() => []);
+  for (const s of shows) if (s.target === 0 && mark[s.idx] >= 0) inShows[mark[s.idx]].push(s);
+  for (const s of images) if (s.target === 0 && mark[s.idx] >= 0) inImages[mark[s.idx]].push(s);
+  const added: AddedBlock[] = [];
+  const accepted = new Set<number>();
+  cands.forEach((b, k) => {
+    const j = b.json;
+    const a: Align = j.a === "center" || j.a === "right" ? j.a : "left";
+    if (b.kind === "img") {
+      const im = inImages[k][0];
+      if (!im || inImages[k].length !== 1 || !im.width || !im.height) return;
+      added.push({ id: b.id, start: b.start, end: b.end, data: { k: "img", n: b.img!, iw: im.width, ih: im.height, box: im.box } });
+      accepted.add(k);
+      return;
     }
-  }
-  return { shows, images, formXObjects };
+    const ss = inShows[k];
+    if (typeof j.t !== "string" || j.t.length > MAX_ADD_TEXT || !ss.length || !ss.every((s) => s.decoded)) return;
+    const strip = (t: string) => t.replace(/\s+/g, "");
+    const drawn = strip(ss.map((s) => s.text).join(""));
+    const want = strip(j.t);
+    // Chữ RTL (Do Thái…, có thể lẫn chữ Latin) được vẽ theo thứ tự HIỂN THỊ → so cùng một tập ký tự (vẫn đòi đúng từng ký tự).
+    const sameChars = (a: string, b: string) => [...a].sort().join("") === [...b].sort().join("");
+    if (drawn !== want && !(/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(want) && sameChars(drawn, want))) return;
+    const u: Box = { x0: Math.min(...ss.map((s) => s.box.x0)), y0: Math.min(...ss.map((s) => s.box.y0)), x1: Math.max(...ss.map((s) => s.box.x1)), y1: Math.max(...ss.map((s) => s.box.y1)) };
+    const tol = 2 + b.size! * 0.5;
+    const jb = j.box;
+    const fits = okBox(jb) && jb.x0 <= u.x0 + tol && jb.y0 <= u.y0 + tol && jb.x1 >= u.x1 - tol && jb.y1 >= u.y1 - tol && jb.x1 - jb.x0 <= 5000 && jb.y1 - jb.y0 <= 5000;
+    added.push({ id: b.id, start: b.start, end: b.end, data: { k: "text", t: j.t, f: b.fontKind!, s: b.size!, c: b.color!, a, box: fits ? jb : u, r: b.font! } });
+    accepted.add(k);
+  });
+  const hidden = (s: { target: number; idx: number }) => s.target === 0 && mark[s.idx] >= 0 && accepted.has(mark[s.idx]);
+  return { shows: shows.filter((s) => !hidden(s)), images: images.filter((s) => !hidden(s)), formXObjects, forms, added };
 }
 
 async function loadForEdit(bytes: Uint8Array): Promise<PDFDocument> {
@@ -806,15 +1077,263 @@ export async function listPageObjects(bytes: Uint8Array, pageIndex: number): Pro
   const page = pageOf(doc, pageIndex);
   const content = pageContentBytes(page);
   const ops = parseContent(content);
-  const { shows, images, formXObjects } = await walk({ doc, page, content, ops, fonts: new FontCache() });
+  const { shows, images, formXObjects, added } = await walk({ doc, page, content, ops, fonts: new FontCache() });
   return {
     runs: shows
       .filter((s) => s.text.trim().length > 0 || !s.decoded)
-      .map((s) => ({ id: s.id, text: s.text, decoded: s.decoded, fontName: s.fontName ?? "", baseFont: s.font?.baseFont ?? "", fontSize: s.fontSize, visualSize: s.visualSize, box: s.box, editable: !s.font?.type3 })),
-    images: images.map((i) => ({ id: i.id, inline: i.inline, name: i.name, width: i.width, height: i.height, box: i.box })),
+      .map((s) => ({
+        id: s.id,
+        text: s.text,
+        decoded: s.decoded,
+        fontName: s.fontName ?? "",
+        baseFont: s.font?.baseFont ?? "",
+        fontSize: s.fontSize,
+        visualSize: s.visualSize,
+        box: s.box,
+        editable: !s.font?.type3,
+        ...(s.font?.type3 ? { substitutable: true } : {}),
+        ...(s.target ? { inForm: true } : {}),
+      })),
+    images: images.map((i) => ({ id: i.id, inline: i.inline, name: i.name, width: i.width, height: i.height, box: i.box, ...(i.target ? { inForm: true } : {}) })),
+    added: added.map((b) =>
+      b.data.k === "text"
+        ? { id: b.id, kind: "text" as const, box: b.data.box, text: b.data.t, font: b.data.f, size: b.data.s, color: b.data.c, align: b.data.a }
+        : { id: b.id, kind: "image" as const, box: b.data.box },
+    ),
     contentHash: fnv(content),
     formXObjects,
   };
+}
+
+type NewOp = Pick<ContentOp, "op" | "operands" | "inlineData">;
+const str = (b: Uint8Array): Operand => ({ t: "str", bytes: b, hex: true });
+const num = (v: number): Operand => ({ t: "num", v: Math.round(v * 10000) / 10000 });
+const nameOp = (v: string): Operand => ({ t: "name", v });
+
+/**
+ * Luồng gốc có để lại trạng thái (q chưa đóng, Q thừa, BT mở, nội dung đánh dấu BDC/BMC chưa đóng, cm/clip/gs ở cấp
+ * ngoài cùng) → bọc trước khi nối nội dung mới: mở đủ q để Q thừa không chạm trạng thái ngoài, đóng ET/EMC/Q còn
+ * thiếu (lần thêm sau không phải bọc lại).
+ */
+function needsWrap(ops: ContentOp[]): { wrap: boolean; open: string; close: string } {
+  let depth = 0;
+  let minDepth = 0;
+  let inText = false;
+  let outer = false;
+  let marked = 0;
+  for (const o of ops) {
+    switch (o.op) {
+      case "q":
+        depth++;
+        break;
+      case "Q":
+        depth--;
+        if (depth < minDepth) minDepth = depth;
+        break;
+      case "BT":
+        inText = true;
+        break;
+      case "ET":
+        inText = false;
+        break;
+      case "BDC":
+      case "BMC":
+        marked++;
+        break;
+      case "EMC":
+        if (marked > 0) marked--;
+        break;
+      case "cm":
+      case "W":
+      case "W*":
+      case "gs":
+        if (depth <= 0) outer = true;
+        break;
+    }
+  }
+  const pre = Math.min(1 - minDepth, 1024);
+  const closeQ = Math.min(Math.max(pre + depth, 0), 2048);
+  return {
+    wrap: outer || depth !== 0 || minDepth < 0 || inText || marked > 0,
+    open: "q\n".repeat(pre),
+    close: (inText ? "ET\n" : "") + "EMC\n".repeat(Math.min(marked, 1024)) + "Q\n".repeat(closeQ),
+  };
+}
+
+/** Tên tài nguyên chưa dùng trong `res[kind]` (tạo từ điển con nếu thiếu). */
+function addResource(doc: PDFDocument, res: PDFDict, kind: "Font" | "XObject", prefix: string, ref: PDFRef): string {
+  let sub = look(res, kind, PDFDict);
+  if (!sub) {
+    sub = doc.context.obj({});
+    res.set(PDFName.of(kind), sub);
+  }
+  for (let i = 1; ; i++) {
+    const n = `${prefix}${i}`;
+    if (!sub.has(PDFName.of(n))) {
+      sub.set(PDFName.of(n), ref);
+      return n;
+    }
+  }
+}
+
+function blockOps(json: Record<string, unknown>, body: NewOp[], rot: Mat | null): NewOp[] {
+  const data = new TextEncoder().encode(JSON.stringify(json));
+  return [
+    { op: "q", operands: [] },
+    { op: "BDC", operands: [nameOp("TkAdd"), { t: "dict", entries: [["D", str(data)]] }] },
+    ...(rot ? [{ op: "cm", operands: rot.map((v) => ({ t: "num", v }) as Operand) }] : []),
+    ...body,
+    { op: "EMC", operands: [] },
+    { op: "Q", operands: [] },
+  ];
+}
+
+/** Số dòng tối đa của một khung chữ thêm mới (vượt → báo lỗi, không cắt im lặng). */
+export const MAX_ADD_LINES = 2000;
+
+/**
+ * Ngắt dòng theo bề rộng khung (ngắt theo từ; từ quá dài ngắt theo ký tự). Đo cộng dồn (bề rộng từ/ký tự được
+ * nhớ) → tuyến tính theo độ dài chữ. Quá MAX_ADD_LINES dòng → lỗi.
+ */
+export function wrapLines(text: string, maxW: number, width: (s: string) => number): string[] {
+  const out: string[] = [];
+  const memo = new Map<string, number>();
+  const w = (t: string) => {
+    let v = memo.get(t);
+    if (v === undefined) memo.set(t, (v = width(t)));
+    return v;
+  };
+  const space = w(" ");
+  const push = (l: string) => {
+    if (out.length >= MAX_ADD_LINES) throw new TakiError("INVALID_FILE", "pdf.addTooManyLines");
+    out.push(l);
+  };
+  for (const para of text.split("\n")) {
+    let cur = "";
+    let curW = 0;
+    for (const word of para.split(" ")) {
+      const ww = word.length > 64 ? Array.from(word).reduce((n, ch) => n + w(ch), 0) : w(word);
+      const candW = cur ? curW + space + ww : ww;
+      if (candW <= maxW || (!cur && ww <= maxW)) {
+        cur = cur ? `${cur} ${word}` : word;
+        curW = candW;
+        continue;
+      }
+      if (cur) push(cur);
+      cur = "";
+      curW = 0;
+      // Từ dài hơn khung: cắt theo ký tự.
+      let piece = "";
+      let pw = 0;
+      for (const ch of Array.from(word)) {
+        const cw = w(ch);
+        if (piece && pw + cw > maxW) {
+          push(piece);
+          piece = "";
+          pw = 0;
+        }
+        piece += ch;
+        pw += cw;
+      }
+      if (ww <= maxW) {
+        cur = word;
+        curW = ww;
+      } else {
+        cur = piece;
+        curW = pw;
+      }
+    }
+    push(cur);
+  }
+  return out;
+}
+
+/** Ký tự phông không có glyph → lỗi liệt kê ký tự thiếu (không bỏ chữ im lặng). */
+function assertGlyphs(font: PDFFont, text: string) {
+  const ff = (font as unknown as { embedder?: { font?: { hasGlyphForCodePoint?: (c: number) => boolean } } }).embedder?.font;
+  if (!ff?.hasGlyphForCodePoint) return;
+  const missing = new Set<string>();
+  for (const ch of text) {
+    if (ch === "\n") continue;
+    if (!ff.hasGlyphForCodePoint(ch.codePointAt(0)!)) missing.add(ch);
+    if (missing.size >= 12) break;
+  }
+  if (missing.size) throw new TakiError("FORMAT_UNSUPPORTED", `pdf.addGlyphs:${[...missing].join("")}`);
+}
+
+/** Khung theo hướng màn hình của trang /Rotate → (ma trận khối, khung cục bộ). Khung vào/ra theo không gian trang. */
+function rotFrame(rot: number, b: Box): { M: Mat | null; local: Box; toUser: (l: Box) => Box } {
+  const w = b.x1 - b.x0;
+  const h = b.y1 - b.y0;
+  let M: Mat | null = null;
+  let local: Box = b;
+  if (rot === 90) [M, local] = [[0, 1, -1, 0, b.x1, b.y0], { x0: 0, y0: 0, x1: h, y1: w }];
+  else if (rot === 180) [M, local] = [[-1, 0, 0, -1, b.x1, b.y1], { x0: 0, y0: 0, x1: w, y1: h }];
+  else if (rot === 270) [M, local] = [[0, -1, 1, 0, b.x0, b.y1], { x0: 0, y0: 0, x1: h, y1: w }];
+  const toUser = (l: Box): Box => {
+    if (!M) return l;
+    const pts = [apply(M, l.x0, l.y0), apply(M, l.x1, l.y1)];
+    return { x0: Math.min(pts[0][0], pts[1][0]), y0: Math.min(pts[0][1], pts[1][1]), x1: Math.max(pts[0][0], pts[1][0]), y1: Math.max(pts[0][1], pts[1][1]) };
+  };
+  return { M, local, toUser };
+}
+
+/** Khung chữ thêm mới → luồng BT…ET (phông nhúng subset có ToUnicode), trả về khung đã tính lại. */
+function layoutText(spec: Required<AddTextSpec>, font: PDFFont, resName: string): { body: NewOp[]; box: Box } {
+  const { box, size } = spec;
+  const maxW = Math.max(box.x1 - box.x0, size);
+  assertGlyphs(font, spec.text);
+  const lines = wrapLines(spec.text, maxW, (s) => font.widthOfTextAtSize(s, size));
+  const ascent = font.heightAtSize(size, { descender: false });
+  const lh = size * 1.2;
+  const need = ascent + (lines.length - 1) * lh + size * 0.3;
+  const nb: Box = { x0: box.x0, x1: box.x0 + maxW, y1: box.y1, y0: Math.min(box.y0, box.y1 - need) };
+  const body: NewOp[] = [
+    { op: "BT", operands: [] },
+    { op: "Tc", operands: [num(0)] },
+    { op: "Tw", operands: [num(0)] },
+    { op: "Tz", operands: [num(100)] },
+    { op: "Ts", operands: [num(0)] },
+    { op: "Tr", operands: [num(0)] },
+    { op: "rg", operands: spec.color.map(num) },
+    { op: "Tf", operands: [nameOp(resName), num(size)] },
+  ];
+  lines.forEach((ln, i) => {
+    if (!ln) return;
+    const w = font.widthOfTextAtSize(ln, size);
+    const x = spec.align === "center" ? nb.x0 + (maxW - w) / 2 : spec.align === "right" ? nb.x1 - w : nb.x0;
+    const y = box.y1 - ascent - i * lh;
+    body.push({ op: "Tm", operands: [1, 0, 0, 1, x, y].map(num) }, { op: "Tj", operands: [str((font.encodeText(ln) as PDFHexString).asBytes())] });
+  });
+  body.push({ op: "ET", operands: [] });
+  return { body, box: nb };
+}
+
+function imageBody(n: string, iw: number, ih: number, box: Box): { body: NewOp[]; box: Box } {
+  const bw = box.x1 - box.x0;
+  const bh = box.y1 - box.y0;
+  const s = Math.min(bw / iw, bh / ih);
+  const w = iw * s;
+  const h = ih * s;
+  const x = box.x0 + (bw - w) / 2;
+  const y = box.y0 + (bh - h) / 2;
+  return {
+    body: [{ op: "q", operands: [] }, { op: "cm", operands: [w, 0, 0, h, x, y].map(num) }, { op: "Do", operands: [nameOp(n)] }, { op: "Q", operands: [] }],
+    box: { x0: x, y0: y, x1: x + w, y1: y + h },
+  };
+}
+
+/** Bỏ nửa cặp thay thế (surrogate) lẻ; chuẩn hóa NFC, xuống dòng, ký tự điều khiển. */
+const dropLoneSurrogates = (t: string) => t.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "");
+const cleanText = (t: string) => dropLoneSurrogates(t).normalize("NFC").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ");
+
+function checkSpec(s: Partial<AddTextSpec>) {
+  if (s.box !== undefined && !(okBox(s.box) && s.box.x1 - s.box.x0 >= 2 && s.box.y1 - s.box.y0 >= 2)) throw new TakiError("INVALID_FILE", "pdf.addBox");
+  if (s.size !== undefined && !(finite(s.size) && s.size >= 2 && s.size <= 400)) throw new TakiError("INVALID_FILE", "pdf.addSize");
+  if (s.color !== undefined && !(Array.isArray(s.color) && s.color.length === 3 && s.color.every((v) => finite(v) && v >= 0 && v <= 1))) throw new TakiError("INVALID_FILE", "pdf.addColor");
+  if (s.font !== undefined && s.font !== "sans" && s.font !== "mono") throw new TakiError("INVALID_FILE", "pdf.addFont");
+  if (s.align !== undefined && s.align !== "left" && s.align !== "center" && s.align !== "right") throw new TakiError("INVALID_FILE", "pdf.addAlign");
+  if (s.text !== undefined && (typeof s.text !== "string" || s.text.length > MAX_ADD_TEXT)) throw new TakiError("INVALID_FILE", "pdf.addText");
 }
 
 /**
@@ -825,7 +1344,7 @@ export async function applyPdfEdits(
   bytes: Uint8Array,
   pageIndex: number,
   edits: PdfEdit[],
-  opts: { contentHash: string; fallbackFont: Uint8Array },
+  opts: { contentHash: string; fallbackFont: Uint8Array; monoFont?: Uint8Array },
 ): Promise<EditResult> {
   if (!edits.length) throw new TakiError("INVALID_FILE", "noEdits");
   const doc = await loadForEdit(bytes);
@@ -835,20 +1354,68 @@ export async function applyPdfEdits(
   if (fnv(content) !== opts.contentHash) throw new TakiError("FILE_CHANGED", "pdf.pageChanged");
   const ops = parseContent(content);
   const pc: PageCtx = { doc, page, content, ops, fonts: new FontCache() };
-  const { shows, images } = await walk(pc);
-  const replaced = new Map<number, Array<Pick<ContentOp, "op" | "operands" | "inlineData">>>();
+  const { shows, images, forms, added } = await walk(pc);
+  const rotA = page.getRotation().angle;
+  const rot = (((Math.round(rotA / 90) * 90) % 360) + 360) % 360;
+  /** Thay thế theo đích: 0 = trang, k = Form XObject khe k − 1. */
+  const replacedBy = new Map<number, Map<number, NewOp[]>>();
+  const rep = (target: number) => {
+    let m = replacedBy.get(target);
+    if (!m) replacedBy.set(target, (m = new Map()));
+    return m;
+  };
+  const appended: NewOp[] = [];
+  const touched = new Set<number>();
   const warnings: PdfWarning[] = [];
   let substituted = 0;
   let inPlace = 0;
-  let subFont: PDFFont | null = null;
-  let subName: string | null = null;
-  const ownResources = () => ownPageResources(page);
-  const str = (b: Uint8Array): Operand => ({ t: "str", bytes: b, hex: true });
-  const num = (v: number): Operand => ({ t: "num", v });
-  const name = (v: string): Operand => ({ t: "name", v });
+
+  // Tài nguyên theo đích (chép-khi-ghi: trang → bản riêng của trang; nhóm → bản sao Resources của nhóm).
+  const formRes = new Map<number, PDFDict>();
+  /** Khóa tài nguyên: trang, hoặc luồng nhóm (mọi lần đặt cùng luồng dùng chung một bản sao). */
+  const resKey = (target: number) => (target === 0 ? 0 : forms[target - 1].key + 1);
+  const resOf = (target: number): PDFDict => {
+    if (target === 0) {
+      ownPageResources(page);
+      const r = resourcesOf(page);
+      if (!r) throw new TakiError("INVALID_FILE", "pdf.resources");
+      return r;
+    }
+    let r = formRes.get(resKey(target));
+    if (!r) {
+      const f = forms[target - 1];
+      const src = f.res ?? resourcesOf(page);
+      r = src ? (src.clone(doc.context) as PDFDict) : doc.context.obj({});
+      for (const k of ["Font", "XObject"]) {
+        const sub = look(r, k, PDFDict);
+        if (sub) r.set(PDFName.of(k), sub.clone(doc.context));
+      }
+      formRes.set(resKey(target), r);
+    }
+    return r;
+  };
+  const fontCache = new Map<string, PDFFont>();
+  const embedFont = async (kind: AddFont | "sub") => {
+    let f = fontCache.get(kind);
+    if (!f) {
+      const data = kind === "mono" ? opts.monoFont : opts.fallbackFont;
+      if (!data) throw new TakiError("FORMAT_UNSUPPORTED", "pdf.addFont");
+      f = await doc.embedFont(data, { subset: true, features: { calt: false, liga: false, dlig: false, clig: false } } as never);
+      fontCache.set(kind, f);
+    }
+    return f;
+  };
+  const fontNames = new Map<string, string>();
+  const fontRes = async (target: number, kind: AddFont | "sub", prefix: string) => {
+    const key = `${resKey(target)}:${kind}`;
+    const f = await embedFont(kind);
+    let n = fontNames.get(key);
+    if (!n) fontNames.set(key, (n = addResource(doc, resOf(target), "Font", prefix, f.ref)));
+    return { font: f, name: n };
+  };
 
   /** Toán tử giữ chuyển động dòng của ' và " khi chữ bị xóa/thay. */
-  const lineMove = (op: ContentOp): Array<Pick<ContentOp, "op" | "operands">> => {
+  const lineMove = (op: ContentOp): NewOp[] => {
     if (op.op === "'") return [{ op: "T*", operands: [] }];
     if (op.op === '"') {
       const [aw, ac] = op.operands;
@@ -860,49 +1427,109 @@ export async function applyPdfEdits(
     }
     return [];
   };
+  const claim = (id: number) => {
+    if (touched.has(id)) throw new TakiError("INVALID_FILE", "pdf.duplicateEdit");
+    touched.add(id);
+  };
+  const textSpec = (s: Partial<AddTextSpec> & { box: Box; text: string }): Required<AddTextSpec> => ({
+    box: s.box,
+    text: cleanText(s.text),
+    font: s.font ?? "sans",
+    size: s.size ?? 12,
+    color: s.color ?? [0, 0, 0],
+    align: s.align ?? "left",
+  });
+  // Trang /Rotate: bố cục theo hướng màn hình trong khung cục bộ, khối có cm xoay ngược.
+  const textBlock = async (spec: Required<AddTextSpec>) => {
+    const { font, name } = await fontRes(0, spec.font, "TkF");
+    const fr = rotFrame(rot, spec.box);
+    const { body, box } = layoutText({ ...spec, box: fr.local }, font, name);
+    return blockOps({ k: "text", t: spec.text, f: spec.font, s: spec.size, c: spec.color, a: spec.align, box: fr.toUser(box) }, body, fr.M);
+  };
+  const imageBlock = (n: string, iw: number, ih: number, ubox: Box) => {
+    const fr = rotFrame(rot, ubox);
+    // Khung cục bộ đã theo hướng màn hình → ảnh đứng thẳng, giữ tỉ lệ gốc.
+    const { body, box } = imageBody(n, iw, ih, fr.local);
+    return blockOps({ k: "img", box: fr.toUser(box) }, body, fr.M);
+  };
 
   for (const e of edits) {
-    if (replaced.has(e.id)) throw new TakiError("INVALID_FILE", "pdf.duplicateEdit");
+    if (e.kind === "addText") {
+      checkSpec(e);
+      if (!cleanText(e.text).trim()) throw new TakiError("INVALID_FILE", "pdf.addText");
+      appended.push(...(await textBlock(textSpec(e))));
+      continue;
+    }
+    if (e.kind === "addImage") {
+      checkSpec({ box: e.box });
+      const emb = await embedImageSafely(doc, e.bytes);
+      const n = addResource(doc, resOf(0), "XObject", "TkAi", emb.ref);
+      appended.push(...imageBlock(n, emb.width, emb.height, e.box));
+      continue;
+    }
+    if (e.kind === "editAdded" || e.kind === "deleteAdded") {
+      const b = added.find((x) => x.id === e.id);
+      if (!b) throw new TakiError("NOT_FOUND", "pdf.added");
+      claim(b.id);
+      const m = rep(0);
+      for (let i = b.start; i <= b.end; i++) m.set(i, []);
+      if (e.kind === "deleteAdded") continue;
+      checkSpec(e);
+      let ops2: NewOp[];
+      if (b.data.k === "text") {
+        const d = b.data;
+        const t = e.text !== undefined ? cleanText(e.text) : d.t;
+        if (!t.trim()) continue; // xóa hết chữ = xóa khung
+        // Đổi khung: giữ chiều cao người dùng đặt (bố cục tự nới khi cần).
+        ops2 = await textBlock(textSpec({ box: e.box ?? d.box, text: t, font: e.font ?? d.f, size: e.size ?? d.s, color: e.color ?? d.c, align: e.align ?? d.a }));
+      } else {
+        const d = b.data;
+        if (!look(look(resOf(0), "XObject", PDFDict), d.n, PDFStream)) throw new TakiError("NOT_FOUND", "pdf.image");
+        ops2 = imageBlock(d.n, d.iw, d.ih, e.box ?? d.box);
+      }
+      m.set(b.start, ops2);
+      continue;
+    }
     if (e.kind === "text" || e.kind === "deleteText") {
       const s = shows.find((x) => x.id === e.id);
       if (!s) throw new TakiError("NOT_FOUND", "pdf.textRun");
-      if (s.font?.type3) throw new TakiError("FORMAT_UNSUPPORTED", "pdf.type3");
+      claim(s.id);
+      const type3 = !!s.font?.type3;
+      if (type3 && !(e.kind === "text" && e.forceSubstitute)) throw new TakiError("FORMAT_UNSUPPORTED", "pdf.type3");
       if (e.kind === "deleteText") {
-        replaced.set(e.id, lineMove(s.op));
+        rep(s.target).set(s.idx, lineMove(s.op));
         continue;
       }
-      const text = e.text.normalize("NFC").replace(/[\u0000-\u001f\u007f]/g, " ");
-      const own = s.font ? encodeWith(s.font, text) : null;
+      const text = dropLoneSurrogates(e.text).normalize("NFC").replace(/[\u0000-\u001f\u007f]/g, " ");
+      const own = s.font && !type3 ? encodeWith(s.font, text) : null;
       if (own) {
         // Sửa tại chỗ: giữ phông, giữ toán tử (TJ thành một chuỗi — bỏ khoảng chỉnh chữ cũ).
         const operands = s.op.op === "TJ" ? [{ t: "arr" as const, items: [str(own)] }] : [...s.op.operands.slice(0, -1), str(own)];
-        replaced.set(e.id, [{ op: s.op.op, operands }]);
+        rep(s.target).set(s.idx, [{ op: s.op.op, operands }]);
         inPlace++;
         continue;
       }
-      // Phông gốc không mã hóa được: phông thay thế nhúng (subset) tại đúng vị trí/cỡ/ma trận chữ.
-      if (!subFont) {
-        ownResources();
-        subFont = await doc.embedFont(opts.fallbackFont, { subset: true, features: { calt: false, liga: false, dlig: false, clig: false } } as never);
-        subName = page.node.newFontDictionary("TkSub", subFont.ref).asString().slice(1);
-      }
-      const encoded = (subFont.encodeText(text) as PDFHexString).asBytes();
-      const out: Array<Pick<ContentOp, "op" | "operands">> = [...lineMove(s.op), { op: "Tf", operands: [name(subName!), num(s.fontSize)] }, { op: "Tj", operands: [str(encoded)] }];
-      if (s.fontName) out.push({ op: "Tf", operands: [name(s.fontName), num(s.fontSize)] });
-      replaced.set(e.id, out);
+      // Phông gốc không mã hóa được (hoặc Type3 đã được đồng ý thay): phông nhúng subset tại đúng vị trí/cỡ/ma trận chữ.
+      const { font, name } = await fontRes(s.target, "sub", "TkSub");
+      assertGlyphs(font, text);
+      const em = type3 && s.font ? s.fontSize * s.font.unitScale * 1000 : s.fontSize;
+      const encoded = (font.encodeText(text) as PDFHexString).asBytes();
+      const out: NewOp[] = [...lineMove(s.op), { op: "Tf", operands: [nameOp(name), num(em)] }, { op: "Tj", operands: [str(encoded)] }];
+      if (s.fontName) out.push({ op: "Tf", operands: [nameOp(s.fontName), { t: "num", v: s.fontSize }] });
+      rep(s.target).set(s.idx, out);
       substituted++;
       continue;
     }
     const im = images.find((x) => x.id === e.id);
     if (!im) throw new TakiError("NOT_FOUND", "pdf.image");
+    claim(im.id);
     if (e.kind === "deleteImage") {
-      replaced.set(e.id, []);
+      rep(im.target).set(im.idx, []);
       continue;
     }
     if (e.kind === "replaceImage") {
       const emb = await embedImageSafely(doc, e.bytes);
-      ownResources();
-      const nm = page.node.newXObject("TkIm", emb.ref).asString().slice(1);
+      const nm = addResource(doc, resOf(im.target), "XObject", "TkIm", emb.ref);
       // Giữ ma trận đặt ảnh; giữ tỉ lệ ảnh mới bên trong khung cũ (căn giữa).
       const wU = Math.hypot(im.ctm[0], im.ctm[1]);
       const hU = Math.hypot(im.ctm[2], im.ctm[3]);
@@ -912,29 +1539,102 @@ export async function applyPdfEdits(
       let sy = 1;
       if (r > R) sx = R / r;
       else sy = r / R;
-      replaced.set(e.id, [
+      rep(im.target).set(im.idx, [
         { op: "q", operands: [] },
         { op: "cm", operands: [sx, 0, 0, sy, (1 - sx) / 2, (1 - sy) / 2].map(num) },
-        { op: "Do", operands: [name(nm)] },
+        { op: "Do", operands: [nameOp(nm)] },
         { op: "Q", operands: [] },
       ]);
       continue;
     }
     // Di chuyển/đổi kích thước: M = CTM × S × CTM⁻¹, S đưa khung cũ về khung mới (giữ góc xoay của ảnh).
+    // CTM gồm cả /Matrix của nhóm và ma trận lúc Do → đúng cả khi ảnh nằm trong Form XObject.
     const b = im.box;
     const nb = e.box;
     const bw = b.x1 - b.x0;
     const bh = b.y1 - b.y0;
     const inv = invert(im.ctm);
-    if (!inv || !(bw > 0 && bh > 0) || !(nb.x1 - nb.x0 > 0.5 && nb.y1 - nb.y0 > 0.5)) throw new TakiError("INVALID_FILE", "pdf.imageBox");
+    if (!inv || !(bw > 0 && bh > 0) || !okBox(nb) || !(nb.x1 - nb.x0 > 0.5 && nb.y1 - nb.y0 > 0.5)) throw new TakiError("INVALID_FILE", "pdf.imageBox");
     const S = mul(mul([1, 0, 0, 1, -b.x0, -b.y0], [(nb.x1 - nb.x0) / bw, 0, 0, (nb.y1 - nb.y0) / bh, 0, 0]), [1, 0, 0, 1, nb.x0, nb.y0]);
     const M = mul(mul(im.ctm, S), inv);
-    replaced.set(e.id, [{ op: "q", operands: [] }, { op: "cm", operands: M.map(num) }, { op: im.op.op, operands: im.op.operands, inlineData: im.op.inlineData }, { op: "Q", operands: [] }]);
+    rep(im.target).set(im.idx, [{ op: "q", operands: [] }, { op: "cm", operands: M.map((v) => ({ t: "num", v })) }, { op: im.op.op, operands: im.op.operands, inlineData: im.op.inlineData }, { op: "Q", operands: [] }]);
   }
 
-  const out = rebuildContent(content, ops, replaced);
-  const stream = doc.context.flateStream(out);
-  page.node.set(PDFName.of("Contents"), doc.context.obj([doc.context.register(stream)]));
+  // Nhóm đối tượng đã sửa: tạo luồng MỚI cho trang này (nhóm dùng chung với trang/vị trí khác không bị đổi).
+  // Sửa trên nhiều lần đặt của CÙNG một luồng nhóm: gộp theo luồng (cùng toán tử bị sửa hai lần → từ chối rõ).
+  const byStream = new Map<number, { f: FormSlot; m: Map<number, NewOp[]> }>();
+  for (const [target, m] of replacedBy) {
+    if (target === 0) continue;
+    const f = forms[target - 1];
+    const g = byStream.get(f.key) ?? { f, m: new Map<number, NewOp[]>() };
+    byStream.set(f.key, g);
+    for (const [idx, v] of m) {
+      if (g.m.has(idx)) throw new TakiError("INVALID_FILE", "pdf.formConflict");
+      g.m.set(idx, v);
+    }
+  }
+  for (const [key, { f, m }] of byStream) {
+    const ns = doc.context.flateStream(rebuildContent(f.content, f.ops, m));
+    for (const [k, v] of f.stream.dict.entries()) {
+      const key = k.asString();
+      if (key !== "/Length" && key !== "/Filter" && key !== "/DecodeParms") ns.dict.set(k, v);
+    }
+    const fr = formRes.get(key + 1);
+    if (fr) ns.dict.set(PDFName.of("Resources"), fr);
+    const ref = doc.context.register(ns);
+    const xo = look(resOf(0), "XObject", PDFDict);
+    if (!xo) throw new TakiError("INVALID_FILE", "pdf.resources");
+    for (const n of new Set(forms.filter((x) => x.key === key).map((x) => x.name))) xo.set(PDFName.of(n), ref);
+  }
+
+  const pageRep = replacedBy.get(0);
+  if (pageRep || appended.length) {
+    let out = pageRep ? rebuildContent(content, ops, pageRep) : content;
+    if (appended.length) {
+      const enc = new TextEncoder();
+      const w = needsWrap(ops);
+      const parts: Uint8Array[] = w.wrap ? [enc.encode(w.open), out, enc.encode("\n" + w.close)] : [out];
+      for (const o of appended) parts.push(enc.encode("\n"), serializeOp(o));
+      parts.push(enc.encode("\n"));
+      out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+      let at = 0;
+      for (const p of parts) {
+        out.set(p, at);
+        at += p.length;
+      }
+    }
+    const stream = doc.context.flateStream(out);
+    page.node.set(PDFName.of("Contents"), doc.context.obj([doc.context.register(stream)]));
+  }
+  // Khung đã thêm bị sửa/xóa: bỏ tài nguyên TAKI không còn ai dùng. Không xóa tên mà nội dung gốc (ngoài khối),
+  // khối còn giữ hoặc khối mới vẫn dùng, cũng không xóa khi đối tượng đó còn được tên khác trỏ tới.
+  const gone = new Set(edits.flatMap((e) => (e.kind === "deleteAdded" || e.kind === "editAdded" ? [e.id] : [])));
+  if (gone.size) {
+    const blockAt = new Int32Array(ops.length).fill(0);
+    for (const b of added) blockAt.fill(1, b.start, b.end + 1);
+    const usedOutside = new Set<string>();
+    ops.forEach((o, i) => {
+      if (blockAt[i]) return;
+      if ((o.op === "Tf" || o.op === "Do") && o.operands[0]?.t === "name") usedOutside.add(o.operands[0].v);
+    });
+    const keepNames = new Set(added.filter((o) => !gone.has(o.id)).map((o) => (o.data.k === "img" ? o.data.n : o.data.r)));
+    for (const v of fontNames.values()) keepNames.add(v);
+    for (const o of appended) if ((o.op === "Tf" || o.op === "Do") && o.operands[0]?.t === "name") keepNames.add(o.operands[0].v);
+    const drop = (kind: "Font" | "XObject", n: string) => {
+      if (!/^Tk(F|Ai)\d+$/.test(n) || usedOutside.has(n) || keepNames.has(n)) return;
+      const sub = look(resOf(0), kind, PDFDict);
+      const ref = sub?.get(PDFName.of(n));
+      if (!sub || !ref) return;
+      const shared = sub.entries().some(([k, v]) => k.asString() !== `/${n}` && v === ref);
+      if (!shared) sub.delete(PDFName.of(n));
+    };
+    for (const e of edits) {
+      if (e.kind !== "deleteAdded" && e.kind !== "editAdded") continue;
+      const b = added.find((x) => x.id === e.id);
+      if (b?.data.k === "img" && e.kind === "deleteAdded") drop("XObject", b.data.n);
+      if (b?.data.k === "text") drop("Font", b.data.r);
+    }
+  }
   const signed = hasSigField(doc);
   if (signed) warnings.push("signatureInvalidated");
   const saved = await doc.save({ useObjectStreams: false });

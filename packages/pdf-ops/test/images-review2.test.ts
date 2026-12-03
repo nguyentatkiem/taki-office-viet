@@ -10,7 +10,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { PDFDocument } from "pdf-lib";
-import { ImageBatch, imageInfo, placeImage, requiresDecode, verifyPngData } from "../src";
+import { ImageBatch, imageInfo, placeImage, pngRawSize, pngStructure, requiresDecode, verifyPngData, verifyPngDataPako } from "../src";
 
 const chunk = (type: string, data: Uint8Array) => {
   const len = Buffer.alloc(4);
@@ -73,6 +73,23 @@ describe("PNG: cấu trúc chặt như bộ giải mã của pdf-lib", () => {
     const raw = Buffer.alloc(50 * 1024 * 1024); // 50 MB số 0 cho ảnh 16×16
     const b = new Uint8Array(Buffer.concat([SIG, ihdr(16, 16), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", new Uint8Array())]));
     await expect(verifyPngData(b)).rejects.toMatchObject({ code: "INVALID_FILE" });
+  });
+
+  it("nhánh pako (renderer/Web Worker không có zlib của Node): ảnh tốt qua, bom/dòng hỏng bị chặn nhanh", () => {
+    const exp = (b: Uint8Array) => {
+      const st = pngStructure(b);
+      return [st, pngRawSize(st)] as const;
+    };
+    const good = rgbPng(40, 30, [200, 40, 10]);
+    expect(() => verifyPngDataPako(good, ...exp(good))).not.toThrow();
+    const bomb = new Uint8Array(Buffer.concat([SIG, ihdr(16, 16), chunk("IDAT", zlib.deflateSync(Buffer.alloc(200 * 1024 * 1024))), chunk("IEND", new Uint8Array())]));
+    const t = Date.now();
+    expect(() => verifyPngDataPako(bomb, ...exp(bomb))).toThrow(/INVALID_FILE/);
+    expect(Date.now() - t).toBeLessThan(1500);
+    const broken = good.slice();
+    const st = pngStructure(broken);
+    broken.fill(0xff, st.idat[0][0] + 4, st.idat[0][1]);
+    expect(() => verifyPngDataPako(broken, ...exp(broken))).toThrow(/INVALID_FILE/);
   });
 
   it("PNG RGB không alpha được đặt nguyên dòng nén (Predictor 15) — không giải mã, pdftoppm hiển thị đúng màu", async () => {

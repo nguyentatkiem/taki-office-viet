@@ -204,6 +204,59 @@ await step("Mở lại: hiệu ứng giữ nguyên, sửa được", async () =>
   check("Sửa độ trễ đánh dấu thay đổi", await dirty());
 });
 
+await step("Xem trước trên vùng soạn; kích hoạt khi bấm vào hình; đường chuyển động/xoay khi trình chiếu", async () => {
+  // Xem trước: chạy hiệu ứng ngay trên vùng soạn rồi trả lại trạng thái soạn.
+  await view().locator(".ps-ribbon button", { hasText: "Xem trước" }).click();
+  await page.waitForTimeout(400);
+  const during = await view().locator(".ps-stage").evaluate((el) => [el.hasAttribute("data-anim-scope"), document.getAnimations().length]);
+  check("Xem trước: vùng soạn chạy hiệu ứng", during[0] === true && during[1] > 0, JSON.stringify(during));
+  await page.waitForFunction(() => !document.querySelector("section.sh-view:not([hidden]) .ps-stage[data-anim-scope]"), null, { timeout: 20000 });
+  check("Xem trước xong: trả lại trạng thái soạn", await shape("Tiêu đề hoạt ảnh").isVisible());
+  // Thêm Xoay tròn cho "Ghi chú cuối", kích hoạt khi bấm vào chính nó (hình duy nhất hiện lúc đầu — hình đang ẩn không bấm được, như PowerPoint).
+  await shape("Ghi chú cuối").click({ force: true });
+  await view().getByRole("button", { name: "Nhấn mạnh: Xoay tròn" }).click();
+  const ed = pane().getByRole("group", { name: "Tùy chọn hiệu ứng" });
+  await ed.getByLabel("Bắt đầu hiệu ứng").selectOption("shape");
+  const opts = await ed.getByLabel("Hình kích hoạt").locator("option").evaluateAll((os) => os.map((o) => [o.value, o.textContent]));
+  // Tên hình do PowerPoint/PptxGenJS đặt: chọn theo mã hình.
+  const target = await shape("Ghi chú cuối").locator("[data-shape]").first().getAttribute("data-shape");
+  if (target) await ed.getByLabel("Hình kích hoạt").selectOption(target);
+  const last = await pane().locator(".ps-anim-item").last().innerText();
+  check("Ngăn hoạt ảnh: hiệu ứng kích hoạt khi bấm vào hình", last.includes("Khi bấm vào") && last.includes("Xoay tròn"), last + " " + JSON.stringify(opts));
+  // Trình chiếu từ đầu: bấm vào hình kích hoạt → xoay, không sang bước/slide khác.
+  await view().locator(".ps-tab", { hasText: "Trình chiếu" }).click();
+  await view().locator(".ps-ribbon button", { hasText: "Từ đầu" }).click();
+  await page.locator(".ps-present").waitFor({ timeout: 5000 });
+  await page.waitForTimeout(300);
+  // Bước 1 (đường chuyển động của "Ghi chú cuối"): có hiệu ứng dời (translate).
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(200);
+  const motion = await presentShape("Ghi chú cuối").evaluate((el) => el.getAnimations().map((a) => JSON.stringify(a.effect.getKeyframes().at(-1))));
+  check("Trình chiếu: đường chuyển động chạy (translate)", motion.some((k) => k.includes("translate")), JSON.stringify(motion));
+  await page.waitForTimeout(2300);
+  const held = await presentShape("Ghi chú cuối").evaluate((el) => getComputedStyle(el).translate);
+  check("Đường chuyển động: giữ vị trí cuối", held !== "none" && held !== "0px", held);
+  const pill = await page.locator(".ps-present-pill").innerText();
+  await presentShape("Ghi chú cuối").click({ force: true });
+  await page.waitForTimeout(150);
+  const spin = await presentShape("Ghi chú cuối").evaluate((el) => el.getAnimations().map((a) => JSON.stringify(a.effect.getKeyframes().at(-1))));
+  const dbg = await page.evaluate(() => document.getAnimations().map((a) => (a.effect.target?.getAttribute?.("data-shape") ?? a.effect.target?.className) + ":" + a.playState + ":" + JSON.stringify(a.effect.getKeyframes().at(-1))));
+  check("Bấm vào hình kích hoạt: Xoay tròn chạy", spin.some((k) => k.includes("360deg")), JSON.stringify(spin) + " " + JSON.stringify(dbg));
+  check("Bấm vào hình kích hoạt không sang bước/slide khác", (await page.locator(".ps-present-pill").innerText()) === pill);
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(400);
+  await save();
+  const xml = await (await JSZip.loadAsync(readFileSync(file))).file("ppt/slides/slide1.xml").async("string");
+  check("Lưu: chuỗi tương tác onClick hình + p:animRot", /nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="\d+"\/>/.test(xml) && xml.includes('<p:animRot by="21600000">'));
+  if (PYPPTX) check("python-pptx mở được (sau chuỗi tương tác)", execFileSync("python3", ["-c", "import sys; from pptx import Presentation; print(len(Presentation(sys.argv[1]).slides))", file]).toString().trim() === "2");
+  if (SOFFICE) {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "taki-anim-lo-"));
+    execFileSync("soffice", ["--headless", `-env:UserInstallation=file://${dir}/lo`, "--convert-to", "odp", "--outdir", dir, file], { stdio: "ignore", timeout: 120000 });
+    const content = await (await JSZip.loadAsync(readFileSync(path.join(dir, path.basename(file).replace(/pptx$/, "odp"))))).file("content.xml").async("string");
+    check("LibreOffice: đọc được chuỗi tương tác (kích hoạt khi bấm hình) và xoay", /smil:begin="[^"]*\.click/.test(content) && content.includes("ooo-emphasis-spin"), (content.match(/smil:begin="[^"]*"/g) ?? []).join(" "));
+  }
+});
+
 check("Không có lỗi JavaScript", errors.length === 0, errors.join(" | "));
 await Promise.race([app.close(), new Promise((r) => setTimeout(r, 5000))]);
 try {

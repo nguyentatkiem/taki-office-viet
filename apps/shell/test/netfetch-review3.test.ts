@@ -118,12 +118,12 @@ describe("netfetch — hồi quy rà soát lượt 3", () => {
     expect(e?.detail).toBe("netPrivateAddress");
   });
 
-  it("NO_PROXY tên miền trần gồm cả tên con; CIDR; proxy https/socks/có mật khẩu trong biến môi trường → báo không hỗ trợ (không đi thẳng)", async () => {
+  it("NO_PROXY tên miền trần gồm cả tên con; CIDR; proxy https:// → báo không hỗ trợ (không đi thẳng); socks5 và có mật khẩu → hỗ trợ (N2)", async () => {
     expect(noProxyMatches(new URL("https://api.corp.example/"), "corp.example")).toBe(true);
     expect(noProxyMatches(new URL("https://notcorp.example/"), "corp.example")).toBe(false);
     expect(envProxyFor(new URL("https://x.example/"), { HTTPS_PROXY: "https://proxy.corp.example:3128" })).toMatch(/^UNSUPPORTED/);
-    expect(envProxyFor(new URL("https://x.example/"), { HTTPS_PROXY: "socks5://p:1080" })).toMatch(/^UNSUPPORTED/);
-    expect(envProxyFor(new URL("https://x.example/"), { HTTPS_PROXY: "http://u:p@proxy:3128" })).toMatch(/^UNSUPPORTED/);
+    expect(envProxyFor(new URL("https://x.example/"), { HTTPS_PROXY: "socks5://p:1080" })).toBe("SOCKS5-LOCAL p:1080");
+    expect(envProxyFor(new URL("https://x.example/"), { HTTPS_PROXY: "http://u:p@proxy:3128" })).toBe("PROXY proxy:3128");
     expect(noProxyMatches(new URL("https://203.0.113.5/"), "203.0.113.0/24")).toBe(true);
     expect(noProxyMatches(new URL("https://203.0.114.5/"), "203.0.113.0/24")).toBe(false);
     expect(noProxyMatches(new URL("https://[fd00::5]/"), "fd00::/8")).toBe(true);

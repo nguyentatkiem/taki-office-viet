@@ -7,11 +7,12 @@ import { TakiError } from "@taki/core";
 import { isZip, openZipSafely, sniff, verifyZipInflation } from "@taki/zip-gate";
 import { assertWellFormed } from "./sanitize";
 import { Cfb, CfbError, isCfb } from "./cfb";
-import { DocError, readDoc, type DocPara } from "./doc";
+import { DocError, readDoc, type DocBlock, type DocHeaderSet, type DocPara } from "./doc";
 import type { Para, SlideBox, TextDoc } from "./model";
 import { openOdf, readOdp, readOds, readOdt } from "./odf";
 import { writeDocx, writePptx, writeXlsx } from "./ooxml";
 import { readPpt } from "./ppt";
+import type { PptShape } from "./pptdraw";
 import { readXls, XlsError } from "./xls";
 import { decryptDoc, decryptPpt, decryptXls, pptIsEncrypted } from "./decrypt";
 
@@ -31,9 +32,9 @@ export const FIDELITY: Record<LegacyKind, string> = {
   odt: "Chữ, tiêu đề, định dạng ký tự, căn lề, danh sách, bảng (có ô gộp), ảnh, liên kết.",
   ods: "Giá trị, công thức, định dạng số/ngày, ô gộp, độ rộng cột, chữ đậm/nghiêng, nhiều sheet.",
   odp: "Hộp chữ (vị trí, danh sách), ảnh, ghi chú người thuyết trình, cỡ slide.",
-  doc: "Chữ, định dạng ký tự (đậm, nghiêng, gạch chân, cỡ, phông, màu), căn lề/thụt lề/giãn dòng, kiểu tiêu đề, danh sách, bảng (độ rộng cột, ô gộp ngang), ảnh nội dòng PNG/JPEG/BMP — không giữ đầu/chân trang, hình nổi, ảnh EMF/WMF, tô nền ô.",
+  doc: "Chữ, định dạng ký tự (đậm, nghiêng, gạch chân, cỡ, phông, màu), căn lề/thụt lề/giãn dòng, kiểu tiêu đề, danh sách, bảng (độ rộng cột, ô gộp ngang, màu nền ô), ảnh PNG/JPEG/BMP/EMF/WMF, phần (khổ giấy, hướng, lề), đầu/chân trang, chú thích cuối trang/cuối tài liệu — không giữ hình vẽ nổi (hình khối, hộp chữ), nhận xét, ảnh trong chú thích.",
   xls: "Giá trị, công thức thông dụng, định dạng số/ngày, ô gộp, độ rộng cột, chữ đậm/nghiêng, nhiều sheet.",
-  ppt: "Giữ chữ có định dạng, vị trí khung, ảnh PNG/JPEG/BMP, hình chữ nhật/elip tô màu, màu nền — không giữ hiệu ứng, chuyển cảnh, biểu đồ, hình trên slide master, ảnh EMF/WMF.",
+  ppt: "Giữ chữ có định dạng, vị trí khung, lề chữ, xoay/lật, ảnh PNG/JPEG/BMP/EMF/WMF, hình dựng sẵn và hình tự do, bảng, biểu đồ (dạng ảnh), hình trên slide cái, màu nền — không giữ hiệu ứng, chuyển cảnh, biểu đồ sửa được.",
   docm: "Giữ nguyên tài liệu, chỉ gỡ macro.",
   xlsm: "Giữ nguyên bảng tính, chỉ gỡ macro.",
   pptm: "Giữ nguyên bản trình chiếu, chỉ gỡ macro.",
@@ -154,16 +155,37 @@ function cleanFonts(list: string[]): string[] {
   return [...new Set(list.map((f) => f.trim()).filter((f) => f && f.length < 64 && !IGNORE_FONT.test(f)))];
 }
 
-function docToTextDoc(blocks: ReturnType<typeof readDoc>["blocks"]): TextDoc {
+function docToTextDoc(r: ReturnType<typeof readDoc>): TextDoc {
   const p = (d: DocPara): Para => {
     const { text: _text, ...rest } = d;
     void _text;
     return rest;
   };
+  const conv = (blocks: DocBlock[]): TextDoc["blocks"] =>
+    blocks.map((b) =>
+      b.type === "p"
+        ? p(b)
+        : {
+            type: "table" as const,
+            ...(b.colWidthsTw ? { colWidthsTw: b.colWidthsTw } : {}),
+            rows: b.rows.map((row, ri) => ({ cells: row.map((c, ci) => ({ blocks: c.map(p), ...((b.spans?.[ri]?.[ci] ?? 1) > 1 ? { colSpan: b.spans![ri][ci] } : {}), ...(b.shades?.[ri]?.[ci] ? { shade: b.shades[ri][ci] } : {}) })) })),
+          },
+    );
+  const hs = (h: DocHeaderSet) => ({ ...(h.default ? { default: conv(h.default) } : {}), ...(h.first ? { first: conv(h.first) } : {}), ...(h.even ? { even: conv(h.even) } : {}) });
+  let from = 0;
+  const sections = r.sections.map((s) => {
+    const blocks = conv(r.blocks.slice(from, s.blockEnd));
+    from = Math.max(from, s.blockEnd);
+    return { blocks, page: s.page, titlePage: s.titlePage, start: s.start, headers: hs(s.headers), footers: hs(s.footers) };
+  });
+  if (sections.length && from < r.blocks.length) for (const b of conv(r.blocks.slice(from))) sections[sections.length - 1].blocks.push(b);
+  const notes = (m: Map<number, DocPara[]>) => new Map([...m].map(([id, ps]) => [id, ps.map(p)]));
   return {
-    blocks: blocks.map((b) =>
-      b.type === "p" ? p(b) : { type: "table" as const, ...(b.colWidthsTw ? { colWidthsTw: b.colWidthsTw } : {}), rows: b.rows.map((r, ri) => ({ cells: r.map((c, ci) => ({ blocks: c.map(p), ...((b.spans?.[ri]?.[ci] ?? 1) > 1 ? { colSpan: b.spans![ri][ci] } : {}) })) })) },
-    ),
+    blocks: sections.length ? [] : conv(r.blocks),
+    ...(sections.length ? { sections } : {}),
+    ...(r.evenAndOdd ? { evenAndOdd: true } : {}),
+    ...(r.footnotes.size ? { footnotes: notes(r.footnotes) } : {}),
+    ...(r.endnotes.size ? { endnotes: notes(r.endnotes) } : {}),
   };
 }
 
@@ -291,10 +313,10 @@ export async function convertLegacy(bytes: Uint8Array, name: string, opts: Conve
     switch (kind) {
       case "doc": {
         const r = readDoc(bytes, cfbOverride);
-        out = await writeDocx(docToTextDoc(r.blocks), title);
+        out = await writeDocx(docToTextDoc(r), title);
         fonts = r.fonts;
         if (r.objects) notes.push(`${r.objects} ảnh/đối tượng nhúng không được chuyển.`);
-        if (r.extraStories) notes.push("Đầu trang/chân trang và chú thích không được chuyển.");
+        if (r.extraStories) notes.push("Một phần đầu trang/chân trang hoặc chú thích bị hỏng hay quá lớn — không được chuyển.");
         if (r.macros) notes.push("Macro trong tệp đã bị bỏ (ứng dụng không chạy macro).");
         break;
       }
@@ -312,27 +334,29 @@ export async function convertLegacy(bytes: Uint8Array, name: string, opts: Conve
         const w = r.widthIn;
         const h = r.heightIn;
         let drawn = 0;
+        type PPara = NonNullable<PptShape["paragraphs"]>[number];
+        const para = (q: PPara) => ({ text: q.runs.map((r) => r.text).join(""), level: q.level, bullet: q.bullet, ...(q.align ? { align: q.align } : {}), runs: q.runs });
+        const toBox = ({ table, paragraphs, ...x }: PptShape): SlideBox => ({
+          ...x,
+          ...(paragraphs ? { paragraphs: paragraphs.map(para) } : {}),
+          ...(table ? { table: { ...table, rows: table.rows.map((row) => row.map(({ paragraphs: ps, ...c }) => ({ ...c, text: ps.map(para) }))) } } : {}),
+        });
+        const masterOf = (s: (typeof r.slides)[number]) => (s.master !== undefined ? { master: s.master } : {});
         out = await writePptx(
           {
             widthIn: w,
             heightIn: h,
+            ...(r.masters ? { masters: r.masters.map((m) => ({ boxes: m.shapes.map(toBox), ...(m.background ? { background: m.background } : {}) })) } : {}),
             slides: r.slides.map((s) => {
               const notes = s.notes.filter(Boolean).length ? { notes: s.notes.filter(Boolean).join("\n") } : {};
               const bg = s.background ? { background: s.background } : {};
               const shapes = s.shapes ?? [];
-              // Có hình chứa chữ → dựng theo vị trí, định dạng gốc.
-              if (shapes.some((x) => x.paragraphs?.length)) {
+              // Có hình chứa chữ (hoặc bảng) → dựng theo vị trí, định dạng gốc.
+              if (shapes.some((x) => x.paragraphs?.length || x.table)) {
                 drawn++;
-                return {
-                  boxes: shapes.map((x) => ({
-                    ...x,
-                    paragraphs: x.paragraphs?.map((q) => ({ text: q.runs.map((r) => r.text).join(""), level: q.level, bullet: q.bullet, ...(q.align ? { align: q.align } : {}), runs: q.runs })),
-                  })),
-                  ...notes,
-                  ...bg,
-                };
+                return { boxes: shapes.map(toBox), ...notes, ...bg, ...masterOf(s) };
               }
-              const extra: SlideBox[] = shapes.filter((x) => x.kind === "image" || x.kind === "shape").map((x) => ({ x: x.x, y: x.y, w: x.w, h: x.h, kind: x.kind, ...(x.image ? { image: x.image } : {}), ...(x.geom ? { geom: x.geom } : {}), ...(x.fill ? { fill: x.fill } : {}), ...(x.line ? { line: x.line } : {}) }));
+              const extra: SlideBox[] = shapes.filter((x) => x.kind === "image" || x.kind === "shape").map(toBox);
               const title = s.title.filter(Boolean).join(" ") || "";
               const body = s.body.filter((b, i) => !(title === "" && i === 0 && b.text.trim()) || title !== "");
               const titleText = title || s.body.find((b) => b.text.trim())?.text || "";
@@ -345,13 +369,14 @@ export async function convertLegacy(bytes: Uint8Array, name: string, opts: Conve
                 ],
                 ...notes,
                 ...bg,
+                ...masterOf(s),
               };
             }),
           },
           title,
         );
         fonts = r.fonts;
-        if (r.skippedImages) notes.push(`${r.skippedImages} ảnh không chuyển được (định dạng EMF/WMF/PICT, hỏng hoặc vượt giới hạn dung lượng).`);
+        if (r.skippedImages) notes.push(`${r.skippedImages} ảnh không chuyển được (định dạng PICT/TIFF, hỏng hoặc vượt giới hạn dung lượng).`);
         if (r.slides.length && drawn < r.slides.length) notes.push(`${r.slides.length - drawn}/${r.slides.length} slide không đọc được bố cục — chữ được dàn lại theo tiêu đề/nội dung.`);
         if (r.truncated) notes.push("Tệp có quá nhiều chữ hoặc tham chiếu lặp — chỉ chuyển phần đầu.");
         break;

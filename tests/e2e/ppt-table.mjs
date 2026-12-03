@@ -286,6 +286,84 @@ print(json.dumps([len(ts), str(c.fill.fore_color.rgb) if c.fill.type == 1 else N
     // Theme hai tệp khác nhau → kiểu được "nướng" thành nền trực tiếp; cùng theme → giữ tableStyleId dựng sẵn.
     check("python-pptx: bảng dán giữ diện mạo (nền tiêu đề trực tiếp đúng màu hoặc cùng kiểu dựng sẵn)", fills[0] === 2 && (fills[1] === hex || (fills[1] === null && fills[2] === "{21E4AEA4-8DFA-4A89-87EB-49C32662AFE0}")), JSON.stringify(fills) + " " + hex);
   }
+
+  // ---- Bảng tạm hệ thống: dán bảng / slide sang PHIÊN BẢN ỨNG DỤNG KHÁC; dán ảnh từ ứng dụng khác (HTML/PNG) ----
+  {
+    const p2 = new Ctor();
+    p2.layout = "LAYOUT_WIDE";
+    p2.addSlide().addText("Bản đích", { x: 1, y: 0.5, w: 6, h: 1, fontSize: 28 });
+    const file2 = path.join(work, "Bản đích.pptx");
+    writeFileSync(file2, Buffer.from(await p2.write({ outputType: "nodebuffer" })));
+    // Chép bảng lần nữa ở cửa sổ 1 (ghi định dạng Taki lên bảng tạm hệ thống).
+    await view().locator(".ps-stage .ps-table").first().locator('td[data-r="0"][data-c="1"]').click();
+    await page.keyboard.press("Control+c");
+    await page.waitForTimeout(300);
+    const formats = await app.evaluate(({ clipboard }) => clipboard.availableFormats());
+    check("Bảng tạm hệ thống có HTML + văn bản (+ dữ liệu riêng)", formats.includes("text/html") && formats.includes("text/plain"), JSON.stringify(formats));
+    const env2 = { ...process.env, TAKI_USER_DATA: path.join(work, "ud2"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir };
+    const app2 = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env: env2 });
+    try {
+      const pg2 = await app2.firstWindow();
+      pg2.on("pageerror", (e) => errors.push("[2] " + e.message));
+      await app2.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 900));
+      await pg2.waitForSelector(".hm-cards", { timeout: 30000 });
+      await app2.evaluate(({ BrowserWindow }, e) => BrowserWindow.getAllWindows()[0].webContents.send("taki:event", e), { type: "open-paths", paths: [file2] });
+      const v2 = () => pg2.locator("section.sh-view:not([hidden])");
+      await v2().locator(".ps-stage .ps-slide").first().waitFor({ timeout: 30000 });
+      await v2().locator(".ps-stage .ps-slide").first().click({ position: { x: 20, y: 20 } });
+      await pg2.keyboard.press("Control+v");
+      await pg2.waitForTimeout(600);
+      const t2 = v2().locator(".ps-stage .ps-table");
+      check("Dán bảng sang phiên bản ứng dụng khác (bảng tạm hệ thống)", (await t2.count()) === 1);
+      if (await t2.count()) {
+        const bg = await t2.first().locator('td[data-r="0"][data-c="1"]').evaluate((el) => getComputedStyle(el).backgroundColor);
+        check("Bảng dán ở phiên bản khác giữ màu tiêu đề", bg === head2, `${bg} vs ${head2}`);
+      }
+      // Slide: chép ở thanh slide cửa sổ 1, dán ở thanh slide cửa sổ 2.
+      await view().locator(".ps-thumbs li").first().click();
+      await view().locator(".ps-thumbs").focus();
+      await page.keyboard.press("Control+c");
+      await page.waitForTimeout(300);
+      const before = await v2().locator(".ps-thumbs li").count();
+      await v2().locator(".ps-thumbs li").first().click();
+      await v2().locator(".ps-thumbs").focus();
+      await pg2.keyboard.press("Control+v");
+      await pg2.waitForTimeout(800);
+      check("Dán slide sang phiên bản ứng dụng khác", (await v2().locator(".ps-thumbs li").count()) === before + 1, `${before} → ${await v2().locator(".ps-thumbs li").count()} ${await pg2.locator(".sh-toasts").innerText().catch(() => "")} | ${await page.locator(".sh-toasts").innerText().catch(() => "")}`);
+      check("Slide dán có bảng", (await v2().locator(".ps-stage .ps-table").count()) >= 1);
+      // Ảnh từ ứng dụng khác (giả lập PowerPoint: HTML có ảnh data:, hoặc ảnh PNG trên bảng tạm).
+      const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==";
+      const imgs = async () => v2().locator(".ps-stage img").count();
+      const i0 = await imgs();
+      await app2.evaluate(({ clipboard }, png) => clipboard.write({ html: `<html><body><img src="${png}"></body></html>`, text: "" }), PNG);
+      await v2().locator(".ps-stage .ps-slide").first().click({ position: { x: 20, y: 20 } });
+      await pg2.keyboard.press("Control+v");
+      await pg2.waitForTimeout(800);
+      check("Dán ảnh từ HTML của ứng dụng khác", (await imgs()) === i0 + 1, `${i0} → ${await imgs()}`);
+      await app2.evaluate(({ clipboard, nativeImage }, png) => clipboard.writeImage(nativeImage.createFromDataURL(png)), PNG);
+      await v2().locator(".ps-stage .ps-slide").first().click({ position: { x: 20, y: 20 } });
+      await pg2.keyboard.press("Control+v");
+      await pg2.waitForTimeout(800);
+      check("Dán ảnh PNG từ bảng tạm hệ thống", (await imgs()) === i0 + 2, `${i0} → ${await imgs()}`);
+      // Định dạng Taki hỏng/giả mạo: từ chối, không chèn gì.
+      const n0 = await v2().locator(".ps-stage .ps-shape").count();
+      await pg2.evaluate(() => {
+        const dt = new DataTransfer();
+        dt.setData("application/x-taki-slides+json", JSON.stringify({ v: 1, app: "taki-slides", origin: "x", kind: "shapes", size: { cx: 1, cy: 1 }, shapes: [{ id: "a", kind: "image", name: "x", x: 0, y: 0, w: 1, h: 1, rot: 0, editable: true, image: { dataUri: "https://example.invalid/a.png" } }] }));
+        document.querySelector("section.sh-view:not([hidden]) .ps-stage").dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      });
+      await pg2.waitForTimeout(300);
+      check("Từ chối dữ liệu bảng tạm có ảnh tham chiếu ngoài", (await v2().locator(".ps-stage .ps-shape").count()) === n0);
+      await pg2.screenshot({ path: path.join(shots, "dan-phien-ban-khac.png") });
+    } finally {
+      await Promise.race([app2.close(), new Promise((r) => setTimeout(r, 5000))]);
+      try {
+        app2.process().kill("SIGKILL");
+      } catch {
+        /* đã thoát */
+      }
+    }
+  }
 } catch (e) {
   check("Kịch bản chạy hết", false, String(e.message).split("\n")[0]);
   await page.screenshot({ path: path.join(shots, "loi.png") }).catch(() => undefined);

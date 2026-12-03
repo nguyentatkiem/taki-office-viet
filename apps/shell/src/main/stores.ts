@@ -174,10 +174,12 @@ export class RecoveryStore {
     return { meta: path.join(this.dir, `${docId}.json`), bin: path.join(this.dir, `${docId}.bin`) };
   }
   async write(meta: Omit<RecoverySnapshotMeta, "checksum" | "time" | "size">, bytes: Uint8Array) {
-    await fsp.mkdir(this.dir, { recursive: true });
     const f = this.files(meta.docId);
     const full: RecoverySnapshotMeta = { ...meta, checksum: sha256(bytes), time: Date.now(), size: bytes.byteLength };
+    // Xếp hàng khóa NGAY (đồng bộ) trước mọi await: nếu mkdir chạy trước khóa, discard() gọi xen vào sẽ
+    // lấy khóa trước rồi bản nháp bị ghi lại (“sống lại”) sau khi đã bỏ.
     await withFileLock(f.bin, async () => {
+      await fsp.mkdir(this.dir, { recursive: true });
       await atomicWrite(f.bin, bytes);
       await atomicWrite(f.meta, new TextEncoder().encode(JSON.stringify(full)));
     });

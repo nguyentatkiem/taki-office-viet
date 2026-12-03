@@ -47,3 +47,5 @@ export async function docxToHtmlDocument(bytes: Uint8Array, title = "Tài liệu
   const { html } = await importDocx(bytes);
   return `<!doctype html>\n<html lang="vi"><head><meta charset="utf-8"><title>${title.replace(/[<&>]/g, "")}</title></head><body>\n${html}\n</body></html>\n`;
 }
+export { applyFootnoteEdits, applyOpaqueEdit, computeFieldResult, EDITABLE_FIELDS, fieldEditProblem, isNestedField, editFootnotesXml, fieldInstr, formatWordDate, inlineObjectInfo, latexToOmml, LatexError, ommlToLatex, rewriteField, type FieldContext, type FieldEdit, type InlineObjInfo, type OpaqueEdits } from "./edits";
+export { DEFAULT_VECTOR_BUDGET, dibToBmp, VectorSession, emfToSvg, vectorPlaceholderUri, vectorToSvgUri, wmfToSvg, type VectorBudget, type VectorResult } from "./emf";

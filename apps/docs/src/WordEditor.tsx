@@ -18,6 +18,7 @@ import {
   exportDocx,
   htmlToMarkdown,
   importDocx,
+  inlineObjectInfo,
   initialsOf,
   PAGE_SIZES,
   partForPage,
@@ -30,6 +31,8 @@ import {
   type HeaderFooterModel,
   type HFKind,
   type HFPart,
+  type InlineObjInfo,
+  type OpaqueEdits,
   type PageSetup,
   type PrintInfo,
 } from "@taki/docx-engine";
@@ -63,7 +66,9 @@ import {
 import { ReviewPanel } from "./ReviewPanel";
 import { suggest } from "./spell";
 import { applyTextDiff, rangeTouched } from "./aiApply";
-import { DocImage, DocLink, FindHighlight, FontSize, Indent, LockedBlock, NoteRef, PageBreak, ParagraphStyle, SourceId, findInDoc, findKey, type Match } from "./extensions";
+import { DocImage, DocLink, docNoteEdits, FindHighlight, FontSize, Indent, LockedBlock, NoteEditsAttr, NoteRef, PageBreak, ParagraphStyle, SourceId, clearObjectDisplay, findInDoc, findKey, setObjectDisplay, type Match } from "./extensions";
+import { Pagination } from "./pagination";
+import { FootnoteAreas, NoteEditDialog, ObjectEditDialog, katexHtml, katexMathMl, revealNote, revealRef, usePageLayout, type ObjEdit } from "./NotesLayer";
 import { BigBtn, Dropdown, DxIcon, Group, HRuler, MenuItem, Swatches, TBtn, VRuler } from "./parts";
 import { DEFAULT_FONT, DEFAULT_SIZE_PT, FONTS, HIGHLIGHTS, MARGIN_PRESETS, SAVE_HINT, SIZES, STYLES, TEXT_COLORS, WARNING_TEXT, type StyleId } from "./strings";
 
@@ -90,6 +95,14 @@ function anchorVars(d: ReturnType<typeof pageDims>, slotTop: number): CSSPropert
 }
 
 /** CSS kiểu chữ tài liệu — dùng chung cho trang soạn, xuất HTML và PDF. */
+/** Bản PrintInfo dùng chú thích đã sửa (PDF/In khớp nội dung sẽ lưu). */
+function printWithEdits(print: PrintInfo | undefined, edits: Record<string, string[]>): PrintInfo | undefined {
+  if (!print || !Object.keys(edits).length) return print;
+  const html = { ...(print.footnotesHtml ?? {}) };
+  for (const id of Object.keys(edits)) delete html[id];
+  return { ...print, footnotes: { ...print.footnotes, ...edits }, ...(print.footnotesHtml ? { footnotesHtml: html } : {}) };
+}
+
 const DOC_TYPO = `
 .dx-doc{font-family:"${DEFAULT_FONT}","Noto Serif","DejaVu Serif",serif;font-size:${DEFAULT_SIZE_PT}pt;line-height:1.44;color:#000}
 .dx-doc p{margin:0 0 6pt}
@@ -253,6 +266,16 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
   const [pendingImage, setPendingImage] = useState<{ src: string; alt: string; width?: number } | null>(null);
   const [outline, setOutline] = useState<{ level: number; text: string; pos: number }[]>([]);
   const [pages, setPages] = useState({ count: 1, current: 1 });
+  /** Chú thích cuối trang đã sửa (mã → đoạn chữ) và ô trường/công thức đã sửa (khóa → bản sửa). */
+  // Nguồn thật: thuộc tính tkNotes của nút doc (nằm trong lịch sử hoàn tác); state này chỉ để vẽ lại.
+  const [noteEdits, setNoteEditsView] = useState<Record<string, string[]>>({});
+  const noteEditsRef = useRef(noteEdits);
+  noteEditsRef.current = noteEdits;
+  const objEditsRef = useRef<Record<string, ObjEdit[]>>({});
+  const [noteEditing, setNoteEditing] = useState<{ id: string; label: string } | null>(null);
+  const [objEditing, setObjEditing] = useState<{ key: string; pos: number; label: string; info: InlineObjInfo } | null>(null);
+  const objInfoRef = useRef<Record<string, InlineObjInfo> | null>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
   const [counts, setCounts] = useState({ words: 0, chars: 0 });
   const canvasRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
@@ -276,6 +299,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
       PageBreak,
       SourceId,
       NoteRef,
+      NoteEditsAttr,
+      Pagination,
       LockedBlock,
       DocLink,
       DocImage,
@@ -307,6 +332,13 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
     onUpdate: ({ transaction }) => {
       if (transaction.docChanged) hostRef.current.changed();
     },
+    onTransaction: ({ editor: ed }) => {
+      const n = docNoteEdits(ed.state.doc);
+      if (n !== noteEditsRef.current) {
+        noteEditsRef.current = n;
+        setNoteEditsView(n);
+      }
+    },
   });
 
   /** Ảnh HTML từng khối ngay sau khi mở (trước mọi chỉnh sửa) — khối nào còn khớp được chép nguyên XML gốc khi lưu. */
@@ -332,16 +364,45 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
     setCounts({ words, chars: text.replace(/\s/g, "").length });
   }, [editor]);
 
+  const layoutPagesRef = useRef<number | null>(null);
   const measurePages = useCallback(() => {
     const page = pageRef.current;
     const canvas = canvasRef.current;
     if (!page || !canvas) return;
     const { h } = pageDims(setupRef.current);
-    const count = Math.max(1, Math.ceil((page.scrollHeight - 2) / h));
+    const count = layoutPagesRef.current ?? Math.max(1, Math.ceil((page.scrollHeight - 2) / h));
     const rel = canvas.scrollTop + canvas.clientHeight / 3 - page.offsetTop * zoom;
     const current = Math.min(count, Math.max(1, Math.floor(rel / (h * zoom)) + 1));
     setPages((p) => (p.count === count && p.current === current ? p : { count, current }));
   }, [zoom]);
+
+  /* ------------ Dàn trang + chú thích cuối trang trên màn hình ------------ */
+  const { layout } = usePageLayout(editor, pageRef, measureRef, pageDims(setup), print, noteEdits);
+  layoutPagesRef.current = layout?.pages ?? null;
+  useEffect(() => {
+    measurePages();
+  }, [layout, measurePages]);
+
+  // Mã trường / LaTeX của công thức (đọc từ tệp gốc) — hiển thị công thức bằng KaTeX, mở hộp sửa.
+  useEffect(() => {
+    if (!source) return;
+    let alive = true;
+    let shown: string[] = [];
+    void inlineObjectInfo(source.bytes, source.prefix)
+      .then((info) => {
+        if (!alive) return;
+        objInfoRef.current = info;
+        const eq: Record<string, string> = {};
+        for (const [k, v] of Object.entries(info)) if (v.kind === "equation" && v.code && !v.lossy) eq[k] = v.code;
+        shown = Object.keys(eq);
+        setObjectDisplay(eq, (l) => katexHtml(l));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      clearObjectDisplay(shown);
+    };
+  }, [source]);
 
   useEffect(() => {
     if (!editor) return;
@@ -867,6 +928,92 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
     return list.length ? [...list, SAVE_HINT] : [];
   }, [warnings, doc.bytes]);
 
+  /** PDF/In: ô công thức → MathML (KaTeX) thay cho chữ thuần của ô. */
+  const mathForPrint = useCallback(
+    (html: string): string => {
+      if (!editor) return html;
+      const info = objInfoRef.current ?? {};
+      const map = new Map<string, string>();
+      editor.state.doc.descendants((n) => {
+        if (n.type.name !== "noteRef") return true;
+        const k = String(n.attrs.key);
+        const i = info[k];
+        const l = (n.attrs.latex as string | null) ?? (i?.kind === "equation" && !i.lossy ? i.code : null);
+        if (l) map.set(k, l);
+        return true;
+      });
+      if (!map.size) return html;
+      return html.replace(/<span\b[^>]*\bdata-tk-opaque="([^"]+)"[^>]*>[^<]*<\/span>/g, (m, k: string) => {
+        const l = map.get(k);
+        return l ? `<span class="dx-eq-print">${katexMathMl(l)}</span>` : m;
+      });
+    },
+    [editor],
+  );
+
+  /** Ô trường/công thức đã sửa còn trong tài liệu (theo số lần sửa trên ô — hoàn tác đưa về bản sửa trước/bản gốc). */
+  const liveObjEdits = useCallback((): OpaqueEdits => {
+    const out: OpaqueEdits = {};
+    editor?.state.doc.descendants((n) => {
+      if (n.type.name !== "noteRef" || !n.attrs.edit) return true;
+      const key = String(n.attrs.key);
+      const e = objEditsRef.current[key]?.[Number(n.attrs.edit) - 1];
+      if (e) out[key] = e.kind === "equation" && e.omml ? { omml: e.omml } : { field: { code: e.code, result: e.result } };
+      return true;
+    });
+    return out;
+  }, [editor]);
+
+  /** Mở hộp sửa ô trường/công thức (bấm đúp vào ô). */
+  const openObjEditor = (el: HTMLElement) => {
+    if (!editor || readOnly) return;
+    const key = el.getAttribute("data-tk-opaque") ?? "";
+    let pos = -1;
+    try {
+      const p = editor.view.posAtDOM(el, 0);
+      for (const c of [p, p - 1]) if (c >= 0 && editor.state.doc.nodeAt(c)?.attrs.key === key) pos = c;
+    } catch {
+      /* tìm theo khóa bên dưới */
+    }
+    if (pos < 0)
+      editor.state.doc.descendants((n, p) => {
+        if (pos < 0 && n.type.name === "noteRef" && n.attrs.key === key) pos = p;
+        return pos < 0;
+      });
+    const node = pos >= 0 ? editor.state.doc.nodeAt(pos) : null;
+    const base = objInfoRef.current?.[key];
+    if (!node || !base) {
+      host.notify("Ô này không sửa được trong TAKI (không tìm thấy mã gốc của trường/công thức).", "warning");
+      return;
+    }
+    if (base.readOnly) {
+      host.notify(base.readOnly, "warning");
+      return;
+    }
+    const prev = objEditsRef.current[key]?.[Number(node.attrs.edit ?? 0) - 1];
+    setObjEditing({ key, pos, label: String(node.attrs.label), info: prev ? { ...base, code: prev.code, lossy: false } : base });
+  };
+
+  const applyObjEdit = (e: ObjEdit) => {
+    const cur = objEditing;
+    setObjEditing(null);
+    if (!editor || !cur) return;
+    const node = editor.state.doc.nodeAt(cur.pos);
+    if (!node || node.attrs.key !== cur.key) return;
+    // Mã không đổi → không ghi bản sửa, không đánh dấu tài liệu đã đổi.
+    if (e.code.trim() === cur.info.code.trim()) return;
+    const list = (objEditsRef.current[cur.key] ??= []);
+    list.push(e);
+    const label = e.kind === "equation" ? e.code : (e.result ?? String(node.attrs.label));
+    editor
+      .chain()
+      .command(({ tr }) => {
+        tr.setNodeMarkup(cur.pos, undefined, { ...node.attrs, label, edit: String(list.length), latex: e.kind === "equation" ? e.code : null });
+        return true;
+      })
+      .run();
+  };
+
   useImperativeHandle(
     ref,
     (): EditorHandle => ({
@@ -882,6 +1029,8 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
           source: snap ? source : undefined,
           snapshot: snap,
           headerFooter: hfRef.current,
+          ...(snap && Object.keys(noteEditsRef.current).length ? { footnoteEdits: noteEditsRef.current } : {}),
+          ...(snap ? { opaqueEdits: liveObjEdits() } : {}),
         });
       },
       async exportAs(format): Promise<ExportPayload> {
@@ -893,13 +1042,13 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
           // DOC-05: mỗi section dựng riêng (khổ/hướng trang, đầu/chân trang, đánh số của nó). Tài liệu một section,
           // không đầu/chân trang → một section duy nhất, kết quả như trước.
           const sections = buildPdfSections({
-            html: contentHtml(),
+            html: mathForPrint(contentHtml()),
             model: m,
             prefix: source?.prefix,
             setup: s,
             setupChanged: JSON.stringify(s) !== JSON.stringify(initialSetup),
             initialSetup,
-            print,
+            print: printWithEdits(print, noteEditsRef.current),
             title,
             css: DOC_TYPO,
             final: editor ? !!trackKey.getState(editor.state)?.final : false,
@@ -1607,7 +1756,17 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
           onContextMenu={(e) => {
             if (openSpellMenu(e.target as HTMLElement, e.clientX, e.clientY)) e.preventDefault();
           }}
+          onDoubleClick={(e) => {
+            const f = (e.target as HTMLElement).closest?.(".dx-field") as HTMLElement | null;
+            if (f && !f.closest(".dx-hf-band,.dx-hf-mini")) {
+              e.preventDefault();
+              openObjEditor(f);
+            }
+          }}
           onClick={(e) => {
+            const ref = (e.target as HTMLElement).closest?.(".dx-noteref") as HTMLElement | null;
+            const k = ref?.getAttribute("data-tk-opaque") ?? "";
+            if (k.startsWith("fn:")) revealNote(pageRef.current, k.slice(3));
             const el = (e.target as HTMLElement).closest?.(".dx-cmt") as HTMLElement | null;
             if (el && editor) {
               const ids = (el.getAttribute("data-comment-ids") ?? "").split(",").filter(Boolean);
@@ -1631,7 +1790,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
                 className="dx-page"
                 style={{
                   width: dims.w,
-                  minHeight: dims.h,
+                  minHeight: (layout?.pages ?? 1) * dims.h,
                   padding: `${dims.mt}px ${dims.mr}px ${dims.mb}px ${dims.ml}px`,
                   backgroundSize: `100% ${dims.h}px`,
                 }}
@@ -1646,6 +1805,18 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
                   <HfBand part={partForPage(hf, "header", 1)} kind="header" page={1} total={pages.count} onOpen={() => setModal("header")} />
                 </div>
                 <EditorContent editor={editor} />
+                <div ref={measureRef} className="dx-fnarea dx-fnmeasure" style={{ width: dims.w - dims.ml - dims.mr }} aria-hidden="true" />
+                {layout && (
+                  <FootnoteAreas
+                    notes={layout.notes}
+                    dims={dims}
+                    print={print}
+                    noteEdits={noteEdits}
+                    readOnly={readOnly}
+                    onJump={(id) => revealRef(editor, id)}
+                    onEdit={(id) => setNoteEditing({ id, label: layout.notes.flatMap((n) => n.items).find((x) => x.id === id)?.label ?? id })}
+                  />
+                )}
                 {Array.from({ length: pages.count - 1 }, (_, i) => (
                   <div key={i} className="dx-pageline" style={{ top: (i + 1) * dims.h }} aria-hidden="true">
                     <span>Trang {i + 2}</span>
@@ -1840,6 +2011,23 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
           }}
         />
       )}
+      {noteEditing && (
+        <NoteEditDialog
+          id={noteEditing.id}
+          label={noteEditing.label}
+          initial={(noteEdits[noteEditing.id] ?? print?.footnotes[noteEditing.id] ?? []).join("\n")}
+          onClose={() => setNoteEditing(null)}
+          onSave={(paras) => {
+            const id = noteEditing.id;
+            setNoteEditing(null);
+            const old = noteEdits[id] ?? print?.footnotes[id] ?? [];
+            if (!editor || JSON.stringify(old) === JSON.stringify(paras)) return;
+            // Qua giao dịch → vào lịch sử hoàn tác; onUpdate gọi host.changed().
+            editor.view.dispatch(editor.state.tr.setDocAttribute("tkNotes", { ...docNoteEdits(editor.state.doc), [id]: paras }));
+          }}
+        />
+      )}
+      {objEditing && <ObjectEditDialog info={objEditing.info} label={objEditing.label} ctx={{ page: pages.current, pages: pages.count }} onClose={() => setObjEditing(null)} onSave={applyObjEdit} />}
       {(modal === "imageInsert" || modal === "imageAlt") && pendingImage && (
         <Modal
           title={modal === "imageInsert" ? "Chèn ảnh" : "Văn bản thay thế cho ảnh"}

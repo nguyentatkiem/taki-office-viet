@@ -51,7 +51,7 @@ copyFileSync(path.join(root, "taki/templates/thu-chi.xlsx"), path.join(docs, "Th
 writeFileSync(path.join(docs, "Ghi chú.md"), "# Công thức\n\nĐoạn mở đầu.\n");
 
 const env = { ...process.env, TAKI_USER_DATA: path.join(work, "ud"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: out };
-const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
 const page = await app.firstWindow();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));

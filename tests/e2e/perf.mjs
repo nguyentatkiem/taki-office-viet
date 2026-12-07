@@ -30,7 +30,7 @@ const paras = [];
 for (let i = 0; i < 30 * 12; i++) paras.push(new Paragraph(i % 12 === 0 ? { text: `Mục ${i / 12 + 1}`, heading: HeadingLevel.HEADING_1 } : { text: "Đoạn văn mẫu tiếng Việt có dấu đầy đủ để đo hiệu năng hiển thị và soạn thảo trang. ".repeat(4) }));
 writeFileSync(path.join(dir, "lon.docx"), await Packer.toBuffer(new Document({ sections: [{ children: paras }] })));
 
-const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env: { ...process.env, TAKI_USER_DATA: ud, TAKI_MULTI_INSTANCE: "1" } });
+const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env: { ...process.env, TAKI_USER_DATA: ud, TAKI_MULTI_INSTANCE: "1" } });
 const t0 = Date.now();
 const page = await app.firstWindow();
 await page.waitForSelector(".hm-cards");

@@ -80,4 +80,12 @@ describe("DOCX: công thức và sơ đồ thành mã nguồn", () => {
     expect(html).not.toContain("katex");
     expect(html).not.toContain("mermaid-block");
   });
+  it("docxMath: công thức thành ô phương trình Word (new:eq) mang LaTeX, Mermaid giữ mã nguồn", () => {
+    const html = renderMarkdown('Có $a<b$ và\n\n$$\n\\frac{1}{2}\n$$\n\n```mermaid\ngraph TD\n```\n', { docxMath: true });
+    expect(html).toContain('<span data-tk-opaque="new:eq:md" data-tk-src="a&lt;b" data-label="a&lt;b"></span>');
+    expect(html).toContain('<p><span data-tk-opaque="new:eq:md" data-tk-src="\\frac{1}{2}"');
+    expect(html).not.toContain("katex");
+    expect(html).not.toContain("mermaid-block");
+    expect(html).toContain("<code>graph TD");
+  });
 });

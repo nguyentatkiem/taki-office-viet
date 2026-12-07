@@ -371,6 +371,9 @@ export function latexToOmml(src: string, display = false): string {
       throw new LatexError(`Thiếu \\end{${env}}.`);
     }
     if (rows.length > 1 && rows[rows.length - 1].length === 1 && !rows[rows.length - 1][0]) rows.pop();
+    // Nhiều dòng canh hàng (aligned/align/gathered/split) → mảng phương trình của Word: mỗi dòng một m:e,
+    // điểm canh "&" ghép liền (OMML không có cột riêng cho eqArr).
+    if (/^(aligned|align\*?|gathered|gather\*?|split)$/.test(env)) return `<m:eqArr>${rows.map((r) => `<m:e>${r.join("")}</m:e>`).join("")}</m:eqArr>`;
     const cols = Math.max(...rows.map((r) => r.length));
     if (rows.length * cols > MAX_MATRIX_CELLS) throw new LatexError(`Ma trận quá lớn (tối đa ${MAX_MATRIX_CELLS} ô).`);
     const body = rows.map((r) => `<m:mr>${Array.from({ length: cols }, (_, k) => `<m:e>${r[k] ?? ""}</m:e>`).join("")}</m:mr>`).join("");
@@ -428,7 +431,7 @@ export function latexToOmml(src: string, display = false): string {
         const m = /^\{(\w+\*?)\}/.exec(s.slice(i));
         if (!m) throw new LatexError("\\begin thiếu tên môi trường.");
         i += m[0].length;
-        if (!/^(matrix|pmatrix|bmatrix|Bmatrix|vmatrix|cases|array)$/.test(m[1])) throw new LatexError(`Môi trường \\begin{${m[1]}} chưa hỗ trợ.`);
+        if (!/^(matrix|pmatrix|bmatrix|Bmatrix|vmatrix|cases|array|aligned|align\*?|gathered|gather\*?|split)$/.test(m[1])) throw new LatexError(`Môi trường \\begin{${m[1]}} chưa hỗ trợ.`);
         if (m[1] === "array") {
           const spec = /^\{[^}]*\}/.exec(s.slice(i));
           if (spec) i += spec[0].length;
@@ -609,6 +612,12 @@ export function ommlToLatex(xml: string): { latex: string; lossy: boolean } {
         }
         case "m:m":
           out += matrixLatex(inner, "matrix");
+          break;
+        case "m:eqArr":
+          out += `\\begin{aligned}${kids(inner)
+            .filter((e) => e.name === "m:e")
+            .map((e) => walk(kidsXml(e.xml)))
+            .join(" \\\\ ")}\\end{aligned}`;
           break;
         case "m:func":
           out += `${walk(kidsXml(part(inner, "m:fName")))} ${g(kidsXml(part(inner, "m:e")))}`;

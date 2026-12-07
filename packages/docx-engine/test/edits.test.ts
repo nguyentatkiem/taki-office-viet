@@ -144,6 +144,20 @@ describe("công thức LaTeX ↔ OMML", () => {
     expect(latexToOmml("\\left[ a \\right)")).toContain('<m:endChr m:val=")"/>');
     for (const x of [o, s, m]) expect(XMLValidator.validate(`<x ${M}>${x}</x>`)).toBe(true);
   });
+  it("aligned/gathered → mảng phương trình (m:eqArr), mỗi dòng một m:e; khứ hồi về aligned", () => {
+    const o = latexToOmml("\\begin{aligned} DT &= \\sum_{k=1}^{3} a_k \\\\ &\\approx 215 \\text{ tỷ} \\end{aligned}", true);
+    expect(o).toContain("<m:eqArr><m:e>");
+    expect((o.match(/<m:e>/g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(o).not.toContain("&amp;");
+    expect(XMLValidator.validate(`<x ${M}>${o}</x>`)).toBe(true);
+    expect(latexToOmml("\\begin{gathered} a \\\\ b \\end{gathered}")).toContain("<m:eqArr>");
+    // Khứ hồi (không dùng \text: chữ thường trong OMML chưa đọc ngược thành \text — giới hạn sẵn có).
+    const o2 = latexToOmml("\\begin{aligned} y &= \\frac{a}{b} \\\\ &\\le 2 \\end{aligned}", true);
+    const back = ommlToLatex(o2);
+    expect(back.lossy).toBe(false);
+    expect(back.latex).toMatch(/^\\begin\{aligned\}.*\\\\.*\\end\{aligned\}$/);
+    expect(latexToOmml(back.latex, true)).toBe(o2);
+  });
   it("báo lỗi cú pháp bằng tiếng Việt", () => {
     expect(() => latexToOmml("\\frac{1}{")).toThrow(/Thiếu/);
     expect(() => latexToOmml("\\foo")).toThrow(/chưa hỗ trợ/);

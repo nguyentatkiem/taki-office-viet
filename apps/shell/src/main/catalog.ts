@@ -149,7 +149,7 @@ export interface InstalledRecord extends TemplateRecord {
   fields?: CatalogEntry["fields"];
 }
 
-const ManifestSchema = z.object({ v: z.literal(1), templates: z.array(z.record(z.unknown())) });
+const ManifestSchema = z.object({ v: z.literal(1), templates: z.array(z.record(z.string(), z.unknown())) });
 
 const err = (code: "PERMISSION_DENIED" | "INVALID_FILE" | "PROCESS_FAILED" | "FEATURE_UNAVAILABLE" | "NOT_FOUND", detail: string, retryable?: boolean) =>
   new TakiError(code, detail, retryable === undefined ? {} : { retryable });

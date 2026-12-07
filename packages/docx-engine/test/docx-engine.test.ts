@@ -158,3 +158,18 @@ describe("hồi quy sau rà soát", () => {
     expect(html).toContain("Khối trong liên kết");
   });
 });
+
+describe("task list của markdown-it khi xuất DOCX", () => {
+  it("giữ chữ nằm trong <label> và đánh dấu ☑/☐ (trước đây mất toàn bộ chữ)", async () => {
+    const html =
+      '<ul class="contains-task-list"><li class="task-list-item"><label><input class="task-list-item-checkbox" checked="" disabled="" type="checkbox"> Chốt số liệu – <em>Kế toán</em></label></li>' +
+      '<li class="task-list-item"><label><input class="task-list-item-checkbox" disabled="" type="checkbox"> Lấy báo giá</label></li></ul>';
+    const back = await importDocx(await exportDocx(html));
+    expect(back.html).toContain("<li>☑ Chốt số liệu – <em>Kế toán</em></li>");
+    expect(back.html).toContain("<li>☐ Lấy báo giá</li>");
+  });
+  it("task item của Tiptap (label chỉ có checkbox) không đổi", async () => {
+    const back = await importDocx(await exportDocx('<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><label><input type="checkbox"><span></span></label><div><p>Xong</p></div></li></ul>'));
+    expect(back.html).toContain("☑ Xong");
+  });
+});

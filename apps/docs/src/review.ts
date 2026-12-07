@@ -134,8 +134,19 @@ export const TocNode = Node.create({
   parseHTML() {
     return [{ tag: "div[data-toc]" }];
   },
-  renderHTML({ HTMLAttributes }) {
-    return ["div", { ...HTMLAttributes, "data-toc": "true", class: "dx-toc" }];
+  renderHTML({ node, HTMLAttributes }) {
+    // getHTML() dùng cho Xuất PDF / In: dựng sẵn tiêu đề và các dòng mục lục (NodeView chỉ vẽ trong trình soạn).
+    // Xuất DOCX chỉ đọc data-entries và bỏ qua phần con này.
+    let entries: TocEntry[] = [];
+    try {
+      entries = JSON.parse(node.attrs.entries as string);
+    } catch {
+      entries = [];
+    }
+    const rows = (Array.isArray(entries) ? entries : [])
+      .filter((e) => e && typeof e.text === "string")
+      .map((e) => ["div", { class: `dx-toc-row lvl-${Math.min(3, Math.max(1, Number(e.level) || 1))}` }, e.text] as const);
+    return ["div", { ...HTMLAttributes, "data-toc": "true", class: "dx-toc" }, ["div", { class: "dx-toc-head" }, ["strong", "Mục lục"]], ...rows];
   },
   addNodeView() {
     return ({ node, editor, getPos }) => {

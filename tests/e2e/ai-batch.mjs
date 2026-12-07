@@ -70,7 +70,7 @@ async function launch(name, extraSettings = {}, policy) {
     writeFileSync(pf, JSON.stringify(policy));
     env.TAKI_POLICY_FILE = pf;
   }
-  const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+  const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
   const page = await app.firstWindow();
   await page.waitForURL(/index\.html/, { timeout: 30000 });
   const errors = [];

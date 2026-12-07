@@ -168,7 +168,7 @@ try {
 
 // ---------- Ứng dụng ----------
 const env = { ...process.env, TAKI_USER_DATA: userData, TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir };
-let app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+let app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
 let page = await app.firstWindow();
 const size = async () => {
   await app.evaluate(({ BrowserWindow }) => {
@@ -400,7 +400,7 @@ await step("Khôi phục", async () => {
   await page.waitForTimeout(17000);
   app.process().kill("SIGKILL");
   await new Promise((r) => setTimeout(r, 1000));
-  app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+  app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
   page = await app.firstWindow();
   watch(page);
   await size();

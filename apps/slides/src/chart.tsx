@@ -31,7 +31,9 @@ export function ChartView({ chart, width, height }: { chart: ChartModel; width: 
     const s = chart.series[0];
     const vals = (s?.values ?? []).map((v) => Math.max(0, v ?? 0));
     const total = vals.reduce((a, b) => a + b, 0) || 1;
-    const legendW = legendOn ? Math.min(W * 0.35, 160) : 0;
+    // Chú giải rộng theo nhãn dài nhất (ước lượng ~0,55 em/ký tự), tối đa 45% bề rộng, để tên danh mục không bị cắt.
+    const longest = cats.reduce((m, c) => Math.max(m, String(c ?? "").length), 0);
+    const legendW = legendOn ? Math.min(W * 0.45, Math.max(60, fs * 1.2 + longest * fs * 0.55 + 12)) : 0;
     const r = Math.max(10, Math.min(W - legendW - 20, H - titleH - 16) / 2);
     const cx = (W - legendW) / 2;
     const cy = titleH + (H - titleH) / 2;

@@ -38,7 +38,7 @@ const check = (name, cond, extra = "") => {
 
 const app = await electron.launch({
   executablePath: require("electron"),
-  args: [root, "--no-sandbox"],
+  args: [root, "--no-sandbox", "--use-mock-keychain"],
   env: { ...process.env, TAKI_USER_DATA: path.join(work, "ud"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir },
 });
 const page = await app.firstWindow();

@@ -43,7 +43,7 @@ function libre(file, to) {
 }
 
 const env = { ...process.env, TAKI_USER_DATA: userData, TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir };
-const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
 const page = await app.firstWindow();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));

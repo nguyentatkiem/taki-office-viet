@@ -83,14 +83,20 @@ export function mathPlugin(md: MarkdownIt) {
     state.line = line + 1;
     return true;
   }, { alt: ["paragraph", "reference", "blockquote", "list"] });
-  // env.plainMath: xuất mã TeX dạng <code> (cho DOCX — Word không hiển thị HTML của KaTeX).
-  md.renderer.rules.math_inline = (toks, i, _o, env) => (env?.plainMath ? `<code>${esc(toks[i].content)}</code>` : renderMath(toks[i].content, false));
-  md.renderer.rules.math_block = (toks, i, _o, env) => (env?.plainMath ? `<p><code>${esc(toks[i].content)}</code></p>\n` : renderMath(toks[i].content, true) + "\n");
+  // env.plainMath: xuất mã TeX dạng <code> (Word không hiển thị HTML của KaTeX).
+  // env.docxMath: ô công thức chèn mới (`new:eq:`) — bộ ghi DOCX dựng OMML (phương trình Word thật) từ LaTeX,
+  // không dựng được thì ghi mã TeX (data-label) như plainMath.
+  const eq = (tex: string) => `<span data-tk-opaque="new:eq:md" data-tk-src="${esc(tex.trim())}" data-label="${esc(tex.trim())}"></span>`;
+  md.renderer.rules.math_inline = (toks, i, _o, env) =>
+    env?.docxMath ? eq(toks[i].content) : env?.plainMath ? `<code>${esc(toks[i].content)}</code>` : renderMath(toks[i].content, false);
+  md.renderer.rules.math_block = (toks, i, _o, env) =>
+    env?.docxMath ? `<p>${eq(toks[i].content)}</p>\n` : env?.plainMath ? `<p><code>${esc(toks[i].content)}</code></p>\n` : renderMath(toks[i].content, true) + "\n";
   const fence = md.renderer.rules.fence!.bind(md.renderer.rules);
   md.renderer.rules.fence = (toks, i, opts, env, self) => {
     const t = toks[i];
     const lang = t.info.trim().split(/\s+/)[0].toLowerCase();
-    if (lang === "math" || lang === "latex" || lang === "katex") return env?.plainMath ? `<pre><code>${esc(t.content)}</code></pre>\n` : renderMath(t.content, true) + "\n";
+    if (lang === "math" || lang === "latex" || lang === "katex")
+      return env?.docxMath ? `<p>${eq(t.content)}</p>\n` : env?.plainMath ? `<pre><code>${esc(t.content)}</code></pre>\n` : renderMath(t.content, true) + "\n";
     if (lang === "mermaid") {
       if (env?.plainMath) return `<pre><code>${esc(t.content)}</code></pre>\n`;
       // Chỗ giữ: renderer chính dựng SVG bằng Mermaid rồi thay vào (preview sandbox không chạy script).

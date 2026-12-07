@@ -154,7 +154,7 @@ export const MarkdownEditor = forwardRef<EditorHandle, EditorProps>(function Mar
       const text = pane.current?.getText() ?? src.current;
       if (format === "html") return { bytes: new TextEncoder().encode(await richStandaloneHtml(text, doc.displayName)) };
       // DOCX: công thức và sơ đồ giữ dạng mã nguồn (Word không hiển thị được HTML KaTeX/SVG Mermaid).
-      if (format === "docx") return { bytes: await exportDocx(renderMarkdown(text, { plainMath: true })) };
+      if (format === "docx") return { bytes: await exportDocx(renderMarkdown(text, { docxMath: true })) };
       if (format === "pdf") return { printHtml: await richPrintHtml(text, doc.displayName) };
       if (format === "md") return { bytes: encodeSource(text, initial.meta) };
       return {};

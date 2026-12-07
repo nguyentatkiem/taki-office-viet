@@ -75,7 +75,7 @@ writeFileSync(file, Buffer.from(await p.write({ outputType: "nodebuffer" })));
 const untouchedBefore = await cellXml(file, 2); // ô (0,2) "Ghi chú"
 
 const env = { ...process.env, TAKI_USER_DATA: path.join(work, "ud"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir };
-const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
 const page = await app.firstWindow();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
@@ -294,14 +294,15 @@ print(json.dumps([len(ts), str(c.fill.fore_color.rgb) if c.fill.type == 1 else N
     p2.addSlide().addText("Bản đích", { x: 1, y: 0.5, w: 6, h: 1, fontSize: 28 });
     const file2 = path.join(work, "Bản đích.pptx");
     writeFileSync(file2, Buffer.from(await p2.write({ outputType: "nodebuffer" })));
-    // Chép bảng lần nữa ở cửa sổ 1 (ghi định dạng Taki lên bảng tạm hệ thống).
-    await view().locator(".ps-stage .ps-table").first().locator('td[data-r="0"][data-c="1"]').click();
+    // Chép bảng lần nữa ở cửa sổ 1 (ghi định dạng Taki lên bảng tạm hệ thống). Tab đang mở là "Báo cáo bảng":
+    // bảng ĐẦU là bảng gốc chưa có kiểu, bảng CUỐI là bảng vừa dán mang màu tiêu đề head2 → chép bảng cuối.
+    await view().locator(".ps-stage .ps-table").last().locator('td[data-r="0"][data-c="1"]').click();
     await page.keyboard.press("Control+c");
     await page.waitForTimeout(300);
     const formats = await app.evaluate(({ clipboard }) => clipboard.availableFormats());
     check("Bảng tạm hệ thống có HTML + văn bản (+ dữ liệu riêng)", formats.includes("text/html") && formats.includes("text/plain"), JSON.stringify(formats));
     const env2 = { ...process.env, TAKI_USER_DATA: path.join(work, "ud2"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir };
-    const app2 = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env: env2 });
+    const app2 = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env: env2 });
     try {
       const pg2 = await app2.firstWindow();
       pg2.on("pageerror", (e) => errors.push("[2] " + e.message));

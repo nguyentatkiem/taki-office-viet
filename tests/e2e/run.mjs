@@ -33,6 +33,8 @@ copyFileSync(path.join(root, "taki/templates/bao-cao-tuan.pptx"), fx("Báo cáo 
 writeFileSync(fx("Ghi chú họp.md"), "# Ghi chú họp\n\n## 1. Mục tiêu\n\n- [x] Sao lưu dữ liệu\n- [ ] Kiểm tra hệ thống\n\n| Hạng mục | Giá trị |\n|---|---|\n| Môi trường | Sản xuất |\n");
 writeFileSync(fx("Trang giới thiệu.html"), '<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Giới thiệu</title></head><body><h1>Xin chào</h1><img src="https://example.com/a.png"><script>document.title="HACK"</script></body></html>');
 writeFileSync(fx("đơn hàng.csv"), "﻿Mã đơn;Ngày;Số tiền;Trạng thái\r\n00027;04/05/2026;1.250.000;Đã thanh toán\r\n00028;05/05/2026;300.000;Chờ\r\n");
+// CSV nhiều cột chữ dài: bảng xem trước ở bước 3 rộng hơn cửa sổ (hồi quy: hộp thoại bị đẩy lệch, nút Nhập nằm ngoài màn hình).
+writeFileSync(fx("đơn hàng rộng.csv"), "\uFEFF" + ["Mã đơn;Ngày đặt;Khách hàng;Sản phẩm;Số lượng;Đơn giá;Thành tiền;Trạng thái;Ghi chú", ...Array.from({ length: 6 }, (_, k) => `0002${k};0${k + 1}/05/2026;Công ty Cổ phần Phần mềm Trường Sơn chi nhánh ${k};Bàn làm việc gỗ sồi tự nhiên 1m4 kèm hộc tủ;12;3.450.000;41.400.000;Đã thanh toán;Giao tầng 3, liên hệ bảo vệ trước khi lên`)].join("\r\n") + "\r\n");
 {
   const { PDFDocument, StandardFonts } = require("pdf-lib");
   const pdf = await PDFDocument.create();
@@ -134,6 +136,21 @@ try {
   await page.waitForTimeout(1500);
   check("Mở CSV hiện trình nhập", (await page.locator(".tk-modal").count()) > 0);
   await page.screenshot({ path: path.join(shots, "03-nhap-csv.png") });
+  await page.keyboard.press("Escape");
+
+  // Bước 3 của trình nhập với bảng xem trước rộng: hộp thoại phải nằm trọn trong cửa sổ, nút Nhập bấm được.
+  await openPaths(app, [fx("đơn hàng rộng.csv")]);
+  await page.locator(".tk-modal", { hasText: "Nhập dữ liệu CSV" }).waitFor({ timeout: 15000 });
+  await page.locator(".tk-modal button", { hasText: "Tiếp tục" }).click();
+  await page.locator(".tk-modal button", { hasText: "Nhập dữ liệu" }).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(400);
+  const csvGeo = await page.evaluate(() => {
+    const m = document.querySelector(".tk-modal").getBoundingClientRect();
+    const b = [...document.querySelectorAll(".tk-modal button")].find((x) => x.textContent.includes("Nhập dữ liệu")).getBoundingClientRect();
+    return { vw: innerWidth, vh: innerHeight, left: m.left, right: m.right, bRight: b.right, bBottom: b.bottom };
+  });
+  check("Trình nhập CSV bước 3 nằm trọn trong cửa sổ", csvGeo.left >= 0 && csvGeo.right <= csvGeo.vw && csvGeo.bRight <= csvGeo.vw && csvGeo.bBottom <= csvGeo.vh, JSON.stringify(csvGeo));
+  await page.screenshot({ path: path.join(shots, "03b-nhap-csv-buoc3.png") });
   await page.keyboard.press("Escape");
 
   // Đóng tab dirty → hỏi lưu (CORE-04)

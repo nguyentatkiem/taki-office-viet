@@ -1072,7 +1072,7 @@ export const SheetEditor = forwardRef<EditorHandle, EditorProps>(function SheetE
       throw new Error("FEATURE_UNAVAILABLE");
     },
     saveWarnings() {
-      return warnings.filter((w) => ["chartsMayBeLost", "pivotsMayBeLost", "macrosDropped", "drawingsMayBeLost", "slicersMayBeLost", "sparklinesMayBeLost"].includes(w)).map((w) => WARNING_TEXT[w]);
+      return warnings.filter((w) => ["chartsMayBeLost", "pivotsMayBeLost", "macrosDropped", "commentsMayBeLost", "drawingsMayBeLost", "slicersMayBeLost", "sparklinesMayBeLost"].includes(w)).map((w) => WARNING_TEXT[w]);
     },
     undo: doUndo,
     redo: doRedo,

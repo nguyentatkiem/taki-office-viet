@@ -119,8 +119,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .tk-select:focus, .tk-input:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
 .tk-input-sm { width: 64px; }
 
-.tk-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: grid; place-items: center; z-index: 1000; padding: 16px; }
-.tk-modal { background: var(--surface); border-radius: 10px; box-shadow: var(--shadow-lg); width: min(520px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; border: 1px solid var(--border); }
+/* Cột lưới minmax(0,1fr) + min-width:0: nội dung rộng (bảng xem trước không xuống dòng) không được giãn cột lưới làm hộp thoại lệch khỏi màn hình. */
+.tk-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; z-index: 1000; padding: 16px; }
+.tk-modal { background: var(--surface); border-radius: 10px; box-shadow: var(--shadow-lg); width: min(520px, 100%); min-width: 0; max-height: calc(100vh - 32px); display: flex; flex-direction: column; border: 1px solid var(--border); }
 .tk-modal.is-wide { width: min(980px, 100%); }
 .tk-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 6px; }
 .tk-modal-head h2 { margin: 0; font-size: 16px; font-weight: 600; }

@@ -13,8 +13,9 @@
  *   node scripts/catalog.mjs verify <catalog.json> <khóa-công-khai-base64>
  */
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
-import { existsSync, promises as fsp } from "node:fs";
+import { existsSync, promises as fsp, realpathSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const KINDS = new Set(["docx", "xlsx", "pptx"]);
 const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
@@ -147,10 +148,32 @@ async function verifyCmd(catFile, pub) {
   process.exit(ok ? 0 : 2);
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+/** Đường dẫn thật (giải symlink); không giải được thì dùng đường dẫn tuyệt đối. */
+function realPath(p) {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+// So đường dẫn thật cả hai phía: chạy qua symlink, ổ đĩa Windows, thư mục có dấu cách/tiếng Việt đều khớp.
+const selfPath = realPath(fileURLToPath(import.meta.url));
+const entryPath = process.argv[1] ? realPath(process.argv[1]) : "";
+const samePath = (x, y) => (process.platform === "win32" || process.platform === "darwin" ? x.toLowerCase() === y.toLowerCase() : x === y);
+const isMain = Boolean(entryPath) && samePath(entryPath, selfPath);
+// Được chạy như script nhưng không nhận ra chính mình → báo lỗi thay vì im lặng thoát 0.
+if (!isMain && entryPath && samePath(path.basename(entryPath), path.basename(selfPath))) {
+  die(`không xác định được script đang chạy (${entryPath} ≠ ${selfPath}) — không thực hiện lệnh nào`);
+}
 if (isMain) {
-  const [cmd, a, b] = process.argv.slice(2);
-  const force = process.argv.includes("--force");
+  const args = process.argv.slice(2);
+  const flags = args.filter((x) => x.startsWith("--"));
+  const unknown = flags.filter((x) => x !== "--force");
+  if (unknown.length) die(`tùy chọn không hỗ trợ: ${unknown.join(", ")}`);
+  // Tham số vị trí không bao giờ là cờ: "keygen --force mau.key" ghi vào mau.key, không phải tệp tên "--force".
+  const [cmd, a, b] = args.filter((x) => !x.startsWith("--"));
+  const force = flags.includes("--force");
   if (cmd === "keygen") await keygen(a, force);
   else if (cmd === "build") await build(a);
   else if (cmd === "sign") await signCmd(a, b);

@@ -133,7 +133,7 @@ try {
   await v.locator(".pf-editobj.is-added.is-text").first().click();
   const ed = v.getByRole("dialog", { name: "Sửa chữ đã thêm" });
   await ed.getByLabel("Nội dung chữ đã thêm").fill("Ghi chú: Đã duyệt\nngày 02/12/2026");
-  await ed.getByLabel("Nội dung chữ đã thêm").press("Control+Enter");
+  await ed.getByLabel("Nội dung chữ đã thêm").press("ControlOrMeta+Enter");
   await page.waitForFunction(() => /ngày 02\/12\/2026/.test(document.querySelector(".pf-editobj.is-added.is-text")?.getAttribute("aria-label") ?? ""), null, { timeout: 15000 });
   check("Sửa chữ đã thêm (2 dòng)", true);
 

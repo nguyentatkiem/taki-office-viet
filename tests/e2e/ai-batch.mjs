@@ -105,7 +105,7 @@ async function launch(name, extraSettings = {}, policy) {
   const text = await page.locator(".cm-content").first().innerText();
   check("Markdown: đã áp dụng cả hai đoạn", (text.match(/lỗi chính tả/g) ?? []).length === 2 && text.includes("const loi_chinh_ta"), text.slice(0, 200));
   await page.locator(".cm-content").first().click();
-  await page.keyboard.press("Control+z");
+  await page.keyboard.press("ControlOrMeta+z");
   const undone = await page.locator(".cm-content").first().innerText();
   check("Markdown: MỘT lần Hoàn tác khôi phục cả lượt", (undone.match(/loi chinh ta/g) ?? []).length === 2 + 0 && !undone.includes("lỗi chính tả"), undone.slice(0, 200));
   check("Markdown: không lỗi JavaScript", errors.length === 0, errors.join(" | "));

@@ -32,13 +32,14 @@ module.exports = {
   npmRebuild: false,
   // Electron fuses (chặn NODE_OPTIONS/--inspect vào Main, chỉ nạp app.asar) — xem build/after-pack.cjs.
   afterPack: "apps/shell/build/after-pack.cjs",
-  fileAssociations: fileAssoc,
-  // Không tự giành quyền mở tệp mặc định (NFR-07): chỉ đăng ký "Open With".
+  // Không tự giành quyền mở tệp mặc định (NFR-07). Windows: build/installer.nsh tự đăng ký «Mở bằng»
+  // (fileAssociations của electron-builder trên NSIS ghi đè chương trình mặc định nên không dùng ở đó).
   icon: "apps/shell/build/icon.png",
   linux: {
     target: ["AppImage", "deb"],
     maintainer: "TAKI Office Việt contributors",
     category: "Office",
+    fileAssociations: fileAssoc,
     synopsis: "Bộ văn phòng tiếng Việt chạy local",
     artifactName: "TAKI-Office-Viet-${version}-linux-${arch}.${ext}",
   },
@@ -47,12 +48,24 @@ module.exports = {
     target: [{ target: "dmg", arch: ["arm64", "x64"] }, { target: "zip", arch: ["arm64", "x64"] }],
     category: "public.app-category.productivity",
     hardenedRuntime: true,
+    fileAssociations: fileAssoc,
     artifactName: "TAKI-Office-Viet-${version}-mac-${arch}.${ext}",
   },
   win: {
     target: [{ target: "nsis", arch: ["x64"] }],
     artifactName: "TAKI-Office-Viet-${version}-win-${arch}.${ext}",
   },
-  nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true, deleteAppDataOnUninstall: false },
+  // Trình cài có hướng dẫn, tiếng Việt; các trang tuỳ biến ở build/installer.nsh (có trang chọn thư mục riêng
+  // nên tắt trang mặc định). Chữ trên trang: node scripts/installer-text.mjs; ảnh: scripts/installer-art.py.
+  nsis: {
+    oneClick: false,
+    perMachine: false,
+    allowToChangeInstallationDirectory: false,
+    deleteAppDataOnUninstall: false,
+    installerLanguages: ["vi_VN"],
+    language: "1066",
+    shortcutName: "TAKI Office Việt",
+    uninstallDisplayName: "TAKI Office Việt ${version}",
+  },
   publish: null,
 };

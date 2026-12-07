@@ -68,7 +68,15 @@ Ba agent rà mã độc lập (shell/bảo mật; Word/Excel; PowerPoint/PDF/HTM
 | Nền tảng | Trạng thái |
 | --- | --- |
 | Linux x64 AppImage/DEB | Cấu hình có (`apps/shell/electron-builder.cjs`), CI build trong `.github/workflows/taki-desktop.yml`; cài đặt trên máy sạch cần kiểm thử |
-| Windows x64 NSIS, macOS arm64/x64 DMG | Cấu hình có, **chưa build/chưa ký số**. Cập nhật tự động tắt (chưa có feed ký) |
+| Windows x64 NSIS | **Đã build và cài/gỡ thử trên Windows 11** (07/12/2026, xem dưới). **Chưa ký số** → SmartScreen sẽ cảnh báo. Cập nhật tự động tắt (chưa có feed ký) |
+| macOS arm64/x64 DMG | Cấu hình có, **chưa build/chưa ký số** |
+
+### Trình cài Windows (07/12/2026)
+
+- Trình cài có hướng dẫn, tiếng Việt, cài cho người dùng hiện tại (không cần quyền quản trị): Chào mừng (ảnh thanh bên + ô “Mới ở bản …” cuộn được) → Thoả thuận sử dụng (MIT, phải chọn “Tôi đồng ý”) → Thông tin cần biết → Chọn nơi cài (đường dẫn, “Chọn thư mục…”, chọn nhanh ổ đĩa kèm dung lượng trống, dung lượng cần) → Tuỳ chọn thêm (biểu tượng Desktop) → Sẵn sàng cài đặt (tóm tắt) → Đang cài → Đã cài xong (mở ứng dụng ngay). Mã: `apps/shell/build/installer.nsh`; chữ: `apps/shell/build/installer/*.md|txt` → `node scripts/installer-text.mjs` (chạy sẵn trong `dist:win`); ảnh: `scripts/installer-art.py` (thanh bên có thêm bản 4× `installerSidebar-4x.bmp`; trang Chào mừng/Hoàn tất thu nhỏ bản này đúng cỡ ô ảnh bằng HALFTONE, vì MUI phóng bản 164×314 lên bị mờ).
+- Loại tệp trên Windows do `installer.nsh` đăng ký (không dùng `fileAssociations` của electron-builder vì nó ghi đè chương trình mặc định): chỉ thêm vào «Mở bằng»; chỉ nhận làm mặc định khi loại tệp đó chưa có chương trình mặc định, chưa có chương trình nào trong «Mở bằng» và người dùng chưa chọn. Gỡ cài đặt chỉ xoá đúng giá trị của TAKI.
+- **Lỗi tự gây ra rồi đã sửa khi thử:** bản đầu gỡ cài đặt bằng `DeleteRegKey /ifempty` — lệnh này chỉ xét khoá con, không xét giá trị, nên xoá luôn các mục «Mở bằng» của ứng dụng khác (VS Code, trình duyệt, ứng dụng Store) trong `HKCU\Software\Classes\.<đuôi>`. Đã bỏ; máy thử đã được khôi phục từ đăng ký gốc của các ứng dụng đó.
+- Đã thử thật (tự động bấm qua từng trang, chụp màn hình): cài vào `%LOCALAPPDATA%\Programs\taki-office`; có/không tạo biểu tượng Desktop đúng lựa chọn; lối tắt menu Start “TAKI Office Việt”; không chương trình mặc định nào bị đổi; «Mở bằng» có TAKI; mở ứng dụng sau khi cài được; gỡ cài đặt im lặng (`/S`) trả registry 10 đuôi tệp về đúng như trước khi cài, giữ dữ liệu ở `%APPDATA%\taki-office-viet`. Chưa thử: máy sạch, bản cập nhật đè bản cũ, đường dẫn cài ngoài ổ hệ thống, Windows 10. Thư mục cài rỗng có lúc còn lại sau khi gỡ.
 
 ## Lỗi phát hiện khi chụp ảnh tài liệu (02/12/2026)
 

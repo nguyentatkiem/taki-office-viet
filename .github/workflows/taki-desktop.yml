@@ -19,6 +19,13 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # Công cụ mà test đối chiếu cần: poppler (pdftotext/pdfimages/pdftoppm/pdffonts/pdfinfo),
+      # ImageMagick (convert), tesseract tiếng Việt, python-pptx (dựng tệp PPTX mẫu cho test hoạt ảnh/dán).
+      - name: Công cụ hệ thống cho test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils imagemagick tesseract-ocr tesseract-ocr-vie
+          python3 -m pip install --user --break-system-packages python-pptx
       - run: npm run typecheck
       - run: npm test
       - run: npm run build:all

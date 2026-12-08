@@ -589,3 +589,11 @@ Giới hạn còn lại: kênh đọc bảng tạm chỉ cho cửa sổ đang c�
 | 3 | Hộp thoại rộng (trình nhập CSV bước 3) bị đẩy lệch khỏi cửa sổ khi bảng xem trước rộng: nút “Nhập dữ liệu” nằm ngoài màn hình | `.tk-backdrop` dùng `grid-template-columns: minmax(0, 1fr)`, `.tk-modal` `min-width: 0` (`packages/ui/src/styles.css`) | E2E `run.mjs` › “Trình nhập CSV bước 3 nằm trọn trong cửa sổ” |
 
 Giới hạn còn lại: ghi chú ô Excel vẫn chưa đọc/ghi được (chỉ cảnh báo).
+
+## Sửa lỗi: chữ trong ô có nền chìm mất ở giao diện tối (08/12/2026)
+
+Lỗi: bảng tính ở giao diện tối, ô có màu nền nhưng không đặt màu chữ (chữ “tự động”, ví dụ dòng xen kẽ #F1F8F4, dòng tổng) lấy màu chữ sáng của giao diện → chữ trắng trên nền sáng, gần như không đọc được. Gặp khi chụp ảnh giới thiệu với tệp doanh thu mẫu.
+
+Sửa (`apps/sheets/src/Grid.tsx`): chữ tự động trên nền sáng (độ sáng tương đối > 0,4) luôn tô tối `#1d1d1b` như Excel; nền tối hoặc không đọc được màu giữ màu của giao diện; màu chữ đã đặt của ô giữ nguyên. Định dạng có điều kiện đổi nền mà không đặt màu chữ → tính lại theo nền mới. Không đổi dữ liệu tệp (chỉ cách vẽ).
+
+Kiểm: `apps/sheets/test/auto-ink.test.ts` (đọc màu #RGB/#RRGGBB/#RRGGBBAA/rgb(), ô nền sáng/tối, ô có màu chữ riêng, định dạng có điều kiện); chụp app thật trên Windows ở giao diện tối với tệp có dòng xen kẽ và dòng tổng. Chưa chạy E2E xvfb cho thay đổi này.

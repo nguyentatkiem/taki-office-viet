@@ -79,7 +79,36 @@ function quads(L: Layout, sx: number, sy: number, vw: number, vh: number): Quad[
   return out;
 }
 
-function cellStyle(cell: CellModel | undefined, zoom: number): CSSProperties {
+/** Độ sáng tương đối (0–1) của màu #RGB, #RRGGBB, #RRGGBBAA hoặc rgb()/rgba(); không đọc được → null. */
+export function fillLuminance(color: string): number | null {
+  let rgb: number[] | null = null;
+  const c = color.trim().toLowerCase();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/.exec(c);
+  if (hex) {
+    const h = hex[1].length === 3 ? [...hex[1]].map((x) => x + x).join("") : hex[1].slice(0, 6);
+    rgb = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  } else {
+    const m = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/.exec(c);
+    if (m) rgb = [m[1], m[2], m[3]].map(Number);
+  }
+  if (!rgb || rgb.some((v) => !(v >= 0 && v <= 255))) return null;
+  const lin = rgb.map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+}
+
+/** Chữ màu "tự động" (ô không đặt màu chữ) trên nền sáng: luôn tối như Excel — kể cả ở giao diện tối,
+ *  nơi màu chữ mặc định của lưới là màu sáng và sẽ chìm vào nền. Nền tối hoặc không đọc được: giữ màu của giao diện. */
+const AUTO_INK_ON_LIGHT = "#1d1d1b";
+export function autoInk(fill: string | undefined): string | undefined {
+  if (!fill) return undefined;
+  const l = fillLuminance(fill);
+  return l !== null && l > 0.4 ? AUTO_INK_ON_LIGHT : undefined;
+}
+
+export function cellStyle(cell: CellModel | undefined, zoom: number): CSSProperties {
   const st = cell?.style;
   const s: CSSProperties = {};
   if (!cell) return s;
@@ -90,8 +119,9 @@ function cellStyle(cell: CellModel | undefined, zoom: number): CSSProperties {
   if (st?.bold) s.fontWeight = 700;
   if (st?.italic) s.fontStyle = "italic";
   if (st?.underline) s.textDecoration = "underline";
-  if (st?.color) s.color = st.color;
   if (st?.fill) s.background = st.fill;
+  const ink = st?.color ?? autoInk(st?.fill);
+  if (ink) s.color = ink;
   if (st?.font) s.fontFamily = `"${st.font}", var(--xs-font)`;
   if (st?.fontSize) s.fontSize = `${(st.fontSize * 4) / 3 * zoom * 0.92}px`;
   if (st?.wrap) {
@@ -110,10 +140,16 @@ function cellStyle(cell: CellModel | undefined, zoom: number): CSSProperties {
   return s;
 }
 
-function applyCf(style: CSSProperties, cf: CfStyle | null | undefined): CSSProperties {
+export function applyCf(style: CSSProperties, cf: CfStyle | null | undefined, cell?: CellModel): CSSProperties {
   if (!cf) return style;
   if (cf.fill) style.background = cf.fill;
   if (cf.color) style.color = cf.color;
+  else if (cf.fill && !cell?.style?.color) {
+    // Nền mới từ định dạng có điều kiện: chữ tự động tính lại theo nền này.
+    const ink = autoInk(cf.fill);
+    if (ink) style.color = ink;
+    else delete style.color;
+  }
   if (cf.bold) style.fontWeight = 700;
   return style;
 }
@@ -270,7 +306,7 @@ export function Grid(p: GridProps) {
         const cfs = p.cf ? p.cf(r, c, cell) : null;
         if (!cell || (cell.v === null && !cell.style?.fill && !cell.style?.border && !cfs?.fill)) continue;
         const text = formatValue(cell);
-        const style = applyCf(cellStyle(cell, L.zoom), cfs);
+        const style = applyCf(cellStyle(cell, L.zoom), cfs, cell);
         // Tràn chữ sang ô trống bên phải (như Excel) với chuỗi canh trái không ngắt dòng.
         if (!m && cell.t === "s" && !cell.style?.wrap && (!cell.style?.align || cell.style.align === "left") && text.length * 7 * L.zoom > w) {
           let c2 = c;

@@ -41,7 +41,7 @@ jobs:
         include:
           - os: ubuntu-latest
             script: dist:linux
-          - os: macos-14
+          - os: macos-latest
             script: dist:mac
           - os: windows-latest
             script: dist:win

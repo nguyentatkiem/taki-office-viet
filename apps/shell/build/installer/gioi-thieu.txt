@@ -1,0 +1,17 @@
+Mới ở bản 0.8.0
+● Văn bản: màn hình soạn chia trang theo từng dòng giống khi in; bảng dài tự ngắt giữa hàng và lặp lại hàng tiêu đề ở trang sau.
+● Văn bản: chú thích chân trang đánh số theo từng trang và sửa được có định dạng (đậm, nghiêng, chỉ số trên/dưới); chèn được trường (số trang, ngày…) và công thức mới.
+● Văn bản: ảnh EMF/WMF trong tệp Word được chuyển ở luồng nền, mở tệp nhiều ảnh không bị đứng.
+● Trình chiếu: nút Dán đọc được bảng tạm của Windows (chữ, ảnh, bảng chép từ ứng dụng khác); chữ chạy hiệu ứng theo từng từ, từng chữ cái; nghe thử âm thanh khi xem trước.
+● Tệp đời cũ .doc, .ppt: hiện ảnh trong chú thích, hình vẽ, hộp chữ, nhận xét, hình dựng sẵn và chân trang trình chiếu.
+● Bảng tính: in đậm hay đổi định dạng số một ô không còn làm các ô khác cùng kiểu đổi theo khi lưu; tệp có ghi chú ô được báo trước khi lưu đè.
+● Nhập CSV: hộp thoại xem trước không còn tràn ra ngoài màn hình khi bảng có nhiều cột.
+
+Có gì trong TAKI Office Việt
+● Văn bản (.docx): chia trang như khi in, đầu trang và chân trang, chú thích, mục lục, trộn thư, nhận xét và theo dõi thay đổi, bảng, ảnh, danh sách nhiều cấp; xuất PDF.
+● Bảng tính (.xlsx, .csv): công thức, PivotTable, biểu đồ, định dạng có điều kiện, danh sách thả xuống, lọc, cố định hàng/cột; nhập CSV tiếng Việt (dấu ; , số 0 ở đầu, số kiểu 1.250.000, ngày dd/mm/yyyy).
+● Trình chiếu (.pptx): bảng, biểu đồ, ảnh, chuyển trang, hiệu ứng, ghi chú người thuyết trình, trình chiếu toàn màn hình (F5).
+● PDF: đọc, tìm chữ không dấu, ghi chú, đánh dấu, điền biểu mẫu, sắp xếp/xoay/tách trang, che dữ liệu, thêm chữ và ảnh, nhận dạng chữ (OCR).
+● HTML và Markdown: soạn mã kèm xem trước, sơ đồ Mermaid, công thức toán; xem trước HTML chặn script và tài nguyên ngoài.
+● Mở và lưu thẳng tệp Office; Ctrl+S lưu vào tệp, "Lưu bản sao" để giữ nguyên tệp gốc; ghi tệp an toàn (ghi tạm rồi thay), ứng dụng tắt ngang thì lần mở sau lấy lại phần chưa lưu.
+● Dùng được khi không có mạng, không cần tài khoản. Có CLI và máy chủ MCP cho Claude Code / Codex làm việc với tài liệu.

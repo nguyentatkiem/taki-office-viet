@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { KEY } from "./keys.mjs";
 
 // Kiểm thử gửi đường dẫn trực tiếp (không qua hộp thoại Mở): bật móc cấp quyền — chỉ có tác dụng ở bản chưa đóng gói.
 process.env.TAKI_E2E_GRANT_ALL ??= "1";
@@ -168,7 +169,7 @@ try {
 
 // ---------- Ứng dụng ----------
 const env = { ...process.env, TAKI_USER_DATA: userData, TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir };
-let app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+let app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
 let page = await app.firstWindow();
 const size = async () => {
   await app.evaluate(({ BrowserWindow }) => {
@@ -280,7 +281,7 @@ await step("Excel", async () => {
   await openOne("Thu chi tháng 1.xlsx", ".xs-scroller");
   const v = view("Thu chi tháng 1.xlsx");
   await v.locator(".xs-namebox input, input.xs-namebox, .xs-namebox").first().click();
-  await page.keyboard.press("Control+a");
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("C9:C14");
   await page.keyboard.press("Enter");
   await page.waitForTimeout(400);
@@ -331,7 +332,7 @@ await step("PDF", async () => {
   await view("Hồ sơ đào tạo.pdf").locator("button", { hasText: "Tổ chức trang" }).first().click();
   await page.waitForTimeout(1500);
   await view("Hồ sơ đào tạo.pdf").locator(".pf-org-grid > *").nth(1).click();
-  await view("Hồ sơ đào tạo.pdf").locator(".pf-org-grid > *").nth(2).click({ modifiers: ["Control"] });
+  await view("Hồ sơ đào tạo.pdf").locator(".pf-org-grid > *").nth(2).click({ modifiers: ["ControlOrMeta"] });
   await shot("41-pdf-to-chuc-trang.png");
   await view("Hồ sơ đào tạo.pdf").locator("button", { hasText: "Tổ chức trang" }).first().click().catch(() => undefined);
 });
@@ -363,7 +364,7 @@ await step("Xuất tệp", async () => {
 await step("Đóng tab chưa lưu", async () => {
   await page.locator(".sh-tab", { hasText: "Kế hoạch đào tạo AI.docx" }).click();
   await view("Kế hoạch đào tạo AI.docx").locator(".ProseMirror").click();
-  await page.keyboard.press("Control+End");
+  await page.keyboard.press(KEY.docEnd);
   await page.keyboard.type(" Bổ sung: đánh giá sau 30 ngày.");
   await menu("close-tab");
   await page.locator(".tk-modal", { hasText: "Lưu thay đổi" }).waitFor();
@@ -395,12 +396,12 @@ await step("Cài đặt", async () => {
 await step("Khôi phục", async () => {
   await page.locator(".sh-tab", { hasText: "Sổ tay vận hành.md" }).click();
   await view("Sổ tay vận hành.md").locator(".cm-content").click();
-  await page.keyboard.press("Control+End");
+  await page.keyboard.press(KEY.docEnd);
   await page.keyboard.type("\n## 6. Liên hệ khẩn cấp\n\nTrực ca: 0900 000 000");
   await page.waitForTimeout(17000);
   app.process().kill("SIGKILL");
   await new Promise((r) => setTimeout(r, 1000));
-  app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+  app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
   page = await app.firstWindow();
   watch(page);
   await size();

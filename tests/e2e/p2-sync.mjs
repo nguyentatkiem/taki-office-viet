@@ -26,7 +26,7 @@ const check = (name, cond, extra = "") => {
 
 async function launch(name) {
   const env = { ...process.env, TAKI_USER_DATA: path.join(work, `ud-${name}`), TAKI_MULTI_INSTANCE: "1" };
-  const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+  const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
   const page = await app.firstWindow();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -79,7 +79,10 @@ await a.page.evaluate(() => window.taki.settings.set({ theme: "dark" }));
 await a.page.getByRole("button", { name: "Đồng bộ ngay" }).click();
 await a.page.getByTestId("sync-last").filter({ hasText: "gửi" }).waitFor({ timeout: 15000 });
 const syncRoot = path.join(shared, "TAKI Office Sync");
-check("A: tạo bố cục thư mục đồng bộ", existsSync(path.join(syncRoot, "format.json")) && readdirSync(path.join(syncRoot, "items", "profiles")).includes("p-e2e.json"));
+// "gửi" có thể đến từ lượt đồng bộ trước (do đổi cài đặt) trong khi hồ sơ còn đang ghi (tệp .tmp rồi đổi tên) → chờ tối đa 10 giây.
+const layoutOk = () => existsSync(path.join(syncRoot, "format.json")) && existsSync(path.join(syncRoot, "items", "profiles")) && readdirSync(path.join(syncRoot, "items", "profiles")).includes("p-e2e.json");
+for (let i = 0; i < 50 && !layoutOk(); i++) await new Promise((r) => setTimeout(r, 200));
+check("A: tạo bố cục thư mục đồng bộ", layoutOk());
 await a.page.screenshot({ path: path.join(shots, "a-dong-bo.png") });
 check("A: không lỗi JavaScript", a.errors.length === 0, a.errors.join(" | "));
 await a.app.close();

@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { KEY } from "./keys.mjs";
 
 // Kiểm thử gửi đường dẫn trực tiếp (không qua hộp thoại Mở): bật móc cấp quyền — chỉ có tác dụng ở bản chưa đóng gói.
 process.env.TAKI_E2E_GRANT_ALL ??= "1";
@@ -51,7 +52,7 @@ copyFileSync(path.join(root, "taki/templates/thu-chi.xlsx"), path.join(docs, "Th
 writeFileSync(path.join(docs, "Ghi chú.md"), "# Công thức\n\nĐoạn mở đầu.\n");
 
 const env = { ...process.env, TAKI_USER_DATA: path.join(work, "ud"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: out };
-const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
 const page = await app.firstWindow();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
@@ -177,7 +178,7 @@ await step("Excel biểu đồ", async () => {
   await v.locator(".xs-scroller").waitFor({ timeout: 20000 });
   const nb = v.locator(".xs-namebox input, input.xs-namebox, .xs-namebox").first();
   await nb.click();
-  await page.keyboard.press("Control+a");
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("B8:D14");
   await page.keyboard.press("Enter");
   await v.locator("[role=tab], button", { hasText: "Chèn" }).first().click();
@@ -203,7 +204,7 @@ await step("Word theo dõi thay đổi", async () => {
     await page.locator(".tk-modal button.tk-btn-primary").click();
   }
   await v.locator(".ProseMirror").click();
-  await page.keyboard.press("Control+End");
+  await page.keyboard.press(KEY.docEnd);
   await page.keyboard.type(" Bổ sung ý kiến.");
   await page.waitForTimeout(400);
   check("Gõ khi bật theo dõi tạo dấu chèn", (await v.locator(".ProseMirror ins").count()) >= 1);
@@ -214,7 +215,7 @@ await step("Markdown công thức", async () => {
   await send({ type: "open-paths", paths: [path.join(docs, "Ghi chú.md")] });
   const v = page.locator('section.sh-view[aria-label="Ghi chú.md"]');
   await v.locator(".cm-content").click();
-  await page.keyboard.press("Control+End");
+  await page.keyboard.press(KEY.docEnd);
   await page.keyboard.type("\n$$\\int_0^1 x^2\\,dx = \\frac{1}{3}$$\n");
   await page.waitForTimeout(1500);
   const frame = v.locator("iframe").first();

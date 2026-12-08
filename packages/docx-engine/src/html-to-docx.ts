@@ -737,10 +737,14 @@ function listItem(li: HTMLElement, ctx: Ctx, s: RunStyle): (Paragraph | Table)[]
   const numbering = { reference: ctx.listRef!, level: ctx.listDepth, instance: ctx.listRef?.startsWith("tk-number") ? ctx.listInstance : undefined };
   let first = true;
   let inlineBuf: Node[] = [];
-  const isTask = li.getAttribute("data-type") === "taskItem" || li.getAttribute("data-checked") !== undefined;
-  const checked = li.getAttribute("data-checked") === "true";
+  // Task item của Tiptap (data-type/data-checked) hoặc của markdown-it-task-lists (class task-list-item + ô checkbox).
+  const mdTask = (li.getAttribute("class") ?? "").split(/\s+/).includes("task-list-item");
+  const box = mdTask ? li.querySelector('input[type="checkbox"]') : null;
+  const isTask = li.getAttribute("data-type") === "taskItem" || li.getAttribute("data-checked") !== undefined || mdTask;
+  const checked = li.getAttribute("data-checked") !== undefined ? li.getAttribute("data-checked") === "true" : !!box && box.getAttribute("checked") !== undefined;
   const emit = (el: HTMLElement | null, kids: ParagraphChild[]) => {
-    if (isTask && first) kids.unshift(textRun(ctx, checked ? "☑ " : "☐ ", s));
+    // markdown-it luôn để một dấu cách sau ô checkbox → không thêm cách thứ hai.
+    if (isTask && first) kids.unshift(textRun(ctx, (checked ? "☑" : "☐") + (mdTask ? "" : " "), s));
     const own = markerFor(ctx, el);
     kids.unshift(...(own.length ? own : first ? markerFor(ctx, li) : []));
     if (first) {
@@ -760,10 +764,13 @@ function listItem(li: HTMLElement, ctx: Ctx, s: RunStyle): (Paragraph | Table)[]
       flushInline();
       if (first) emit(null, []);
       out.push(...blocks([c], ctx, s));
-    } else if (tag === "p" || /^h[1-6]$/.test(tag) || tag === "div" || tag === "label") {
+    } else if (tag === "label") {
+      // Tiptap: <label> chỉ chứa checkbox (chữ nằm trong <div> kế bên) → bỏ. markdown-it: chữ nằm ngay trong <label>
+      // (<label><input type=checkbox> Việc…</label>) → giữ như nội dung nội dòng (ô checkbox không sinh run).
+      if (decodeText(c as HTMLElement).trim()) inlineBuf.push(...(c as HTMLElement).childNodes);
+    } else if (tag === "p" || /^h[1-6]$/.test(tag) || tag === "div") {
       flushInline();
       const el = c as HTMLElement;
-      if (tag === "label") continue; // checkbox của task list
       if (hasBlockDescendant(el)) {
         // div bao (task item của Tiptap)
         for (const cc of el.childNodes) {

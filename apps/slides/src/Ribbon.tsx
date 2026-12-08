@@ -99,6 +99,20 @@ function sameTheme(a?: ThemeModel, b?: ThemeModel) {
   return !!a && !!b && a.major === b.major && a.minor === b.minor && ["accent1", "accent2", "dk1", "lt1"].every((k) => a.colors[k]?.toUpperCase() === b.colors[k]?.toUpperCase());
 }
 
+/**
+ * Menu thả xuống của ribbon nằm trong `.ps-tabpanel` (overflow-x: auto ⇒ overflow-y cũng bị cắt),
+ * nên đặt menu theo toạ độ màn hình (position: fixed) ngay dưới nút để không bị khung ribbon che mất.
+ */
+function placeMenu(el: HTMLDivElement | null) {
+  if (!el) return;
+  const wrap = el.parentElement;
+  if (!wrap) return;
+  const r = wrap.getBoundingClientRect();
+  el.style.position = "fixed";
+  el.style.top = `${Math.round(r.bottom)}px`;
+  el.style.left = `${Math.round(Math.max(4, Math.min(r.left, window.innerWidth - el.offsetWidth - 8)))}px`;
+}
+
 function Group({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="ps-group" role="group" aria-label={label}>
@@ -217,7 +231,7 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
               <div className="ps-menuwrap">
                 <Big icon="shape" label="Hình dạng ▾" onClick={() => setShapeMenu((v) => !v)} disabled={readOnly} />
                 {shapeMenu && (
-                  <div className="ps-menu" role="menu" onMouseLeave={() => setShapeMenu(false)}>
+                  <div ref={placeMenu} className="ps-menu" role="menu" onMouseLeave={() => setShapeMenu(false)}>
                     <button type="button" role="menuitem" onClick={() => { a.insert("rect"); setShapeMenu(false); }}>▭ Hình chữ nhật</button>
                     <button type="button" role="menuitem" onClick={() => { a.insert("ellipse"); setShapeMenu(false); }}>◯ Hình elip</button>
                     <button type="button" role="menuitem" onClick={() => { a.insert("line"); setShapeMenu(false); }}>╱ Đường thẳng</button>
@@ -246,7 +260,7 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
               <div className="ps-menuwrap">
                 <Big icon="sheet" label="Biểu đồ ▾" onClick={() => setChartMenu((v) => !v)} disabled={readOnly} title="Chèn biểu đồ thật (cột, thanh, đường, tròn) kèm bảng dữ liệu" />
                 {chartMenu && (
-                  <div className="ps-menu" role="menu" onMouseLeave={() => setChartMenu(false)}>
+                  <div ref={placeMenu} className="ps-menu" role="menu" onMouseLeave={() => setChartMenu(false)}>
                     {CHARTS.map(([t, label]) => (
                       <button key={t} type="button" role="menuitem" onClick={() => { a.insertChart(t); setChartMenu(false); }}>Biểu đồ {label.toLowerCase()}</button>
                     ))}
@@ -260,7 +274,7 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
               <div className="ps-menuwrap">
                 <Big icon="table" label="Bảng ▾" onClick={() => setTableMenu((v) => !v)} disabled={readOnly} title="Chèn bảng: chọn số hàng × cột" />
                 {tableMenu && (
-                  <div className="ps-menu ps-tblpick" role="dialog" aria-label="Chọn kích thước bảng" onMouseLeave={() => setTableMenu(false)}>
+                  <div ref={placeMenu} className="ps-menu ps-tblpick" role="dialog" aria-label="Chọn kích thước bảng" onMouseLeave={() => setTableMenu(false)}>
                     <div className="ps-tblpick-grid" role="grid">
                       {Array.from({ length: 8 }, (_, r) => (
                         <div key={r} role="row" className="ps-tblpick-row">
@@ -313,7 +327,7 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
                     ))}
                     <button type="button" className="ps-small" onClick={() => setTstyleMenu((v) => !v)} disabled={readOnly} aria-expanded={tstyleMenu}>Tất cả kiểu ▾</button>
                     {tstyleMenu && (
-                      <div className="ps-menu ps-tstyle-menu" role="dialog" aria-label="Thư viện kiểu bảng">
+                      <div ref={placeMenu} className="ps-menu ps-tstyle-menu" role="dialog" aria-label="Thư viện kiểu bảng">
                         {f.table!.fileStyles.length > 0 && (
                           <section>
                             <h4>Trong tệp</h4>

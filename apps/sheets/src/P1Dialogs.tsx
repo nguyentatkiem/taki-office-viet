@@ -70,7 +70,13 @@ export function CondFormatDialog({ sheet, range, onClose, onApply }: { sheet: Sh
   const num = (s: string) => cfNumber(s) ?? s;
   const canAdd = refOk && (!needs1 || v1.trim() !== "") && (!needs2 || v2.trim() !== "");
   const visual = kind === "dataBar" || kind === "iconSet" || kind.startsWith("scale");
-  const add = () => {
+  // Bản nháp đang soạn (chưa bấm "Thêm quy tắc"): "Áp dụng" cũng lấy nó nếu người dùng đã chỉnh và đủ điều kiện,
+  // như Excel — trước đây bản nháp bị bỏ im lặng và không có quy tắc nào được áp dụng.
+  const draftKey = JSON.stringify([kind, ref, v1, v2, preset, percent, bar, icons]);
+  const [savedDraft, setSavedDraft] = useState(draftKey);
+  // Chỉ với quy tắc mới; đang sửa quy tắc có sẵn thì phải bấm "Cập nhật quy tắc" (tránh dựng lại làm đổi màu tô).
+  const draftPending = editing === null && canAdd && draftKey !== savedDraft;
+  const buildRules = (): CfRule[] => {
     const p = FILL_PRESETS[preset];
     const values = kind === "top" || kind === "bottom" ? [Math.max(1, Math.round(cfNumber(v1) ?? 10))] : kind === "text" ? [v1] : needs2 ? [num(v1), num(v2)] : needs1 ? [num(v1)] : [];
     const prev = editing !== null ? rules[editing] : undefined;
@@ -90,11 +96,14 @@ export function CondFormatDialog({ sheet, range, onClose, onApply }: { sheet: Sh
     // Giữ ưu tiên gốc và "dừng nếu đúng" của quy tắc đang sửa.
     if (prev?.priority !== undefined) rule.priority = prev.priority;
     if (prev?.stopIfTrue) rule.stopIfTrue = true;
-    if (editing !== null) setRules(rules.map((r, i) => (i === editing ? rule : r)));
-    else setRules([...rules, rule]);
+    return editing !== null ? rules.map((r, i) => (i === editing ? rule : r)) : [...rules, rule];
+  };
+  const add = () => {
+    setRules(buildRules());
     setEditing(null);
     setV1("");
     setV2("");
+    setSavedDraft(JSON.stringify([kind, ref, "", "", preset, percent, bar, icons]));
   };
   const startEdit = (i: number) => {
     const r = rules[i];
@@ -118,7 +127,9 @@ export function CondFormatDialog({ sheet, range, onClose, onApply }: { sheet: Sh
       footer={
         <>
           <Button onClick={onClose}>Hủy</Button>
-          <Button variant="primary" onClick={() => onApply(rules)}>Áp dụng</Button>
+          <Button variant="primary" onClick={() => onApply(draftPending ? buildRules() : rules)} title={draftPending ? "Áp dụng cả quy tắc đang soạn (chưa bấm “Thêm quy tắc”)" : undefined}>
+            Áp dụng
+          </Button>
         </>
       }
     >

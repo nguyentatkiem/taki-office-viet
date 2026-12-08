@@ -75,7 +75,7 @@ writeFileSync(file, Buffer.from(await p.write({ outputType: "nodebuffer" })));
 const untouchedBefore = await cellXml(file, 2); // ô (0,2) "Ghi chú"
 
 const env = { ...process.env, TAKI_USER_DATA: path.join(work, "ud"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir };
-const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
 const page = await app.firstWindow();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
@@ -100,12 +100,12 @@ try {
   const ed = view().locator(".ps-cell-edit");
   await ed.waitFor({ timeout: 5000 });
   check("Nhấp đúp vào ô mở vùng sửa chữ", (await ed.count()) === 1);
-  await page.keyboard.press("Control+a");
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("1.300.000 đ");
   await page.keyboard.press("Tab");
   await page.waitForTimeout(200);
   check("Tab sang ô kế (1,2) và vẫn đang sửa", (await cell(1, 2).locator(".ps-cell-edit").count()) === 1);
-  await page.keyboard.press("Control+a");
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("Tăng nhẹ");
   await page.keyboard.press("Escape");
   await page.waitForTimeout(200);
@@ -256,13 +256,13 @@ try {
 
   // ---- Dán bảng sang bản trình chiếu khác: giữ diện mạo ----
   await cell(0, 1).click();
-  await page.keyboard.press("Control+c");
+  await page.keyboard.press("ControlOrMeta+c");
   await page.waitForTimeout(200);
   await page.locator(".sh-tab", { hasText: "Báo cáo bảng" }).click();
   await view().locator(".ps-stage td").first().waitFor({ timeout: 10000 });
   const tablesBefore = await view().locator(".ps-stage .ps-table").count();
   await view().locator(".ps-stage .ps-slide").first().click({ position: { x: 20, y: 20 } });
-  await page.keyboard.press("Control+v");
+  await page.keyboard.press("ControlOrMeta+v");
   await page.waitForTimeout(400);
   const tables = view().locator(".ps-stage .ps-table");
   check("Dán bảng sang bản trình chiếu khác", (await tables.count()) === tablesBefore + 1);
@@ -294,14 +294,15 @@ print(json.dumps([len(ts), str(c.fill.fore_color.rgb) if c.fill.type == 1 else N
     p2.addSlide().addText("Bản đích", { x: 1, y: 0.5, w: 6, h: 1, fontSize: 28 });
     const file2 = path.join(work, "Bản đích.pptx");
     writeFileSync(file2, Buffer.from(await p2.write({ outputType: "nodebuffer" })));
-    // Chép bảng lần nữa ở cửa sổ 1 (ghi định dạng Taki lên bảng tạm hệ thống).
-    await view().locator(".ps-stage .ps-table").first().locator('td[data-r="0"][data-c="1"]').click();
-    await page.keyboard.press("Control+c");
+    // Chép bảng lần nữa ở cửa sổ 1 (ghi định dạng Taki lên bảng tạm hệ thống). Tab đang mở là "Báo cáo bảng":
+    // bảng ĐẦU là bảng gốc chưa có kiểu, bảng CUỐI là bảng vừa dán mang màu tiêu đề head2 → chép bảng cuối.
+    await view().locator(".ps-stage .ps-table").last().locator('td[data-r="0"][data-c="1"]').click();
+    await page.keyboard.press("ControlOrMeta+c");
     await page.waitForTimeout(300);
     const formats = await app.evaluate(({ clipboard }) => clipboard.availableFormats());
     check("Bảng tạm hệ thống có HTML + văn bản (+ dữ liệu riêng)", formats.includes("text/html") && formats.includes("text/plain"), JSON.stringify(formats));
     const env2 = { ...process.env, TAKI_USER_DATA: path.join(work, "ud2"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir };
-    const app2 = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env: env2 });
+    const app2 = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env: env2 });
     try {
       const pg2 = await app2.firstWindow();
       pg2.on("pageerror", (e) => errors.push("[2] " + e.message));
@@ -311,7 +312,7 @@ print(json.dumps([len(ts), str(c.fill.fore_color.rgb) if c.fill.type == 1 else N
       const v2 = () => pg2.locator("section.sh-view:not([hidden])");
       await v2().locator(".ps-stage .ps-slide").first().waitFor({ timeout: 30000 });
       await v2().locator(".ps-stage .ps-slide").first().click({ position: { x: 20, y: 20 } });
-      await pg2.keyboard.press("Control+v");
+      await pg2.keyboard.press("ControlOrMeta+v");
       await pg2.waitForTimeout(600);
       const t2 = v2().locator(".ps-stage .ps-table");
       check("Dán bảng sang phiên bản ứng dụng khác (bảng tạm hệ thống)", (await t2.count()) === 1);
@@ -322,12 +323,12 @@ print(json.dumps([len(ts), str(c.fill.fore_color.rgb) if c.fill.type == 1 else N
       // Slide: chép ở thanh slide cửa sổ 1, dán ở thanh slide cửa sổ 2.
       await view().locator(".ps-thumbs li").first().click();
       await view().locator(".ps-thumbs").focus();
-      await page.keyboard.press("Control+c");
+      await page.keyboard.press("ControlOrMeta+c");
       await page.waitForTimeout(300);
       const before = await v2().locator(".ps-thumbs li").count();
       await v2().locator(".ps-thumbs li").first().click();
       await v2().locator(".ps-thumbs").focus();
-      await pg2.keyboard.press("Control+v");
+      await pg2.keyboard.press("ControlOrMeta+v");
       await pg2.waitForTimeout(800);
       check("Dán slide sang phiên bản ứng dụng khác", (await v2().locator(".ps-thumbs li").count()) === before + 1, `${before} → ${await v2().locator(".ps-thumbs li").count()} ${await pg2.locator(".sh-toasts").innerText().catch(() => "")} | ${await page.locator(".sh-toasts").innerText().catch(() => "")}`);
       check("Slide dán có bảng", (await v2().locator(".ps-stage .ps-table").count()) >= 1);
@@ -337,12 +338,12 @@ print(json.dumps([len(ts), str(c.fill.fore_color.rgb) if c.fill.type == 1 else N
       const i0 = await imgs();
       await app2.evaluate(({ clipboard }, png) => clipboard.write({ html: `<html><body><img src="${png}"></body></html>`, text: "" }), PNG);
       await v2().locator(".ps-stage .ps-slide").first().click({ position: { x: 20, y: 20 } });
-      await pg2.keyboard.press("Control+v");
+      await pg2.keyboard.press("ControlOrMeta+v");
       await pg2.waitForTimeout(800);
       check("Dán ảnh từ HTML của ứng dụng khác", (await imgs()) === i0 + 1, `${i0} → ${await imgs()}`);
       await app2.evaluate(({ clipboard, nativeImage }, png) => clipboard.writeImage(nativeImage.createFromDataURL(png)), PNG);
       await v2().locator(".ps-stage .ps-slide").first().click({ position: { x: 20, y: 20 } });
-      await pg2.keyboard.press("Control+v");
+      await pg2.keyboard.press("ControlOrMeta+v");
       await pg2.waitForTimeout(800);
       check("Dán ảnh PNG từ bảng tạm hệ thống", (await imgs()) === i0 + 2, `${i0} → ${await imgs()}`);
       // Định dạng Taki hỏng/giả mạo: từ chối, không chèn gì.
@@ -365,7 +366,7 @@ print(json.dumps([len(ts), str(c.fill.fore_color.rgb) if c.fill.type == 1 else N
         const src = view().locator(".ps-stage .ps-shape", { hasText: "Khối màu cam" }).first();
         await src.waitFor({ timeout: 30000 });
         await src.click({ force: true });
-        await page.keyboard.press("Control+c");
+        await page.keyboard.press("ControlOrMeta+c");
         await page.waitForTimeout(300);
         // Cửa sổ 2 có tiêu điểm (người dùng chuyển cửa sổ); bảng tạm trong bộ nhớ của tiến trình 2 không có hình này.
         await app2.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus());

@@ -59,9 +59,12 @@ function makeMd(allowRawHtml: boolean) {
 const mdSafe = makeMd(false);
 const mdRaw = makeMd(true);
 
-/** GFM (bảng, task list, fenced code). Raw HTML mặc định tắt; khi bật vẫn được sanitize. */
-export function renderMarkdown(src: string, opts: { allowRawHtml?: boolean; plainMath?: boolean } = {}): string {
-  const html = (opts.allowRawHtml ? mdRaw : mdSafe).render(src, { plainMath: !!opts.plainMath });
+/**
+ * GFM (bảng, task list, fenced code). Raw HTML mặc định tắt; khi bật vẫn được sanitize.
+ * `docxMath`: HTML làm đầu vào cho exportDocx — công thức thành phương trình Word, Mermaid giữ mã nguồn.
+ */
+export function renderMarkdown(src: string, opts: { allowRawHtml?: boolean; plainMath?: boolean; docxMath?: boolean } = {}): string {
+  const html = (opts.allowRawHtml ? mdRaw : mdSafe).render(src, { plainMath: !!opts.plainMath || !!opts.docxMath, docxMath: !!opts.docxMath });
   return opts.allowRawHtml ? sanitizeHtml(html) : html;
 }
 

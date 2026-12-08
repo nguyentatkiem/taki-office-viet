@@ -30,7 +30,7 @@ const check = (name, cond, extra = "") => {
 async function launch(extraEnv = {}) {
   const ud = extraEnv.TAKI_USER_DATA ?? mkdtempSync(path.join(work, "ud-"));
   const env = { ...process.env, TAKI_USER_DATA: ud, TAKI_MULTI_INSTANCE: "1", PATH: `${bin}:${process.env.PATH}`, ...extraEnv };
-  const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+  const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
   const page = await app.firstWindow();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));

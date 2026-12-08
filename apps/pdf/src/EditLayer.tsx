@@ -168,11 +168,21 @@ export function EditLayer(p: EditLayerProps) {
   const selImg = p.selected?.kind === "image" ? p.objects.images.find((r) => r.id === p.selected!.id) : undefined;
   const selAdd = p.selected?.kind === "added" ? p.objects.added.find((r) => r.id === p.selected!.id) : undefined;
 
-  useEffect(() => {
+  // Đồng bộ ô soạn + kiểu chữ theo đối tượng đang chọn NGAY TRONG LẦN VẼ (không dùng useEffect): lớp sửa được dựng lại
+  // sau mỗi thay đổi nên kiểu chữ về mặc định; effect chạy trễ (cửa sổ bị che/bận) → bấm lưu trước khi effect chạy
+  // sẽ ghi phông mặc định thay cho phông của chữ đã thêm.
+  const selKey = selRun
+    ? `r|${selRun.id}|${selRun.text}`
+    : selAdd
+      ? `a|${selAdd.id}|${selAdd.kind === "text" ? `${selAdd.text}|${selAdd.font}|${selAdd.size}|${selAdd.align}|${hex(selAdd.color)}` : ""}`
+      : "";
+  const [syncedKey, setSyncedKey] = useState<string | null>(null);
+  if (syncedKey !== selKey) {
+    setSyncedKey(selKey);
     setDraft(selRun?.text ?? selAdd?.text ?? "");
     setSubOk(false);
     if (selAdd?.kind === "text") setStyle({ font: selAdd.font ?? "sans", size: selAdd.size ?? 12, color: hex(selAdd.color), align: selAdd.align ?? "left" });
-  }, [selRun?.id, selRun?.text, selAdd?.id, selAdd?.text]); // eslint-disable-line react-hooks/exhaustive-deps
+  }
   useEffect(() => {
     if (!p.adding) setNewBox(null);
   }, [p.adding]);

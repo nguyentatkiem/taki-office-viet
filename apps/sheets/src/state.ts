@@ -273,6 +273,7 @@ export const WARNING_TEXT: Record<string, string> = {
   pivotsReadOnly: "Tệp có PivotTable dùng tính năng chưa hỗ trợ (trường tính toán, nguồn ngoài…): được giữ nguyên khi lưu, ô kết quả chỉ xem, Excel làm mới khi mở.",
   externalLinks: "Tệp có liên kết tới workbook khác. Liên kết ngoài không tự cập nhật; công thức hiển thị giá trị đã lưu.",
   macrosDropped: "Tệp có macro VBA. Macro không được chạy và sẽ không được giữ khi lưu.",
+  commentsMayBeLost: "Tệp có ghi chú ô (comment/note). Ghi chú chưa được hỗ trợ và sẽ mất khi lưu đè — nên dùng Lưu bản sao.",
   drawingsMayBeLost: "Tệp có hình vẽ/ảnh. Một số đối tượng đồ họa có thể không được giữ khi lưu.",
   slicersMayBeLost: "Tệp có slicer/timeline, chưa được hỗ trợ.",
   conditionalFormatsMayChange: "Tệp có định dạng có điều kiện loại chưa hỗ trợ (thanh dữ liệu, bộ biểu tượng…): được giữ khi có thể nhưng chưa hiển thị.",

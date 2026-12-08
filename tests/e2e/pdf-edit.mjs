@@ -51,7 +51,7 @@ const src = path.join(work, "Bao gia mau.pdf");
 const before = sha(src);
 
 const env = { ...process.env, TAKI_USER_DATA: path.join(work, "ud"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: out };
-const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
 const page = await app.firstWindow();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
@@ -72,7 +72,13 @@ try {
   // 1) Sửa chữ: tiếng Việt (Helvetica không có dấu → phông thay thế, cùng vị trí/cỡ).
   await v.getByRole("button", { name: "Chữ: Bao gia so 12" }).click();
   const input = v.getByLabel("Nội dung chữ");
-  check("Ô sửa mang sẵn chữ gốc", (await input.inputValue()) === "Bao gia so 12");
+  // Chữ gốc được đọc từ trang bất đồng bộ sau khi chọn — chờ tối đa 5 giây thay vì đọc ngay.
+  let orig = "";
+  for (let i = 0; i < 50 && orig !== "Bao gia so 12"; i++) {
+    orig = await input.inputValue();
+    if (orig !== "Bao gia so 12") await page.waitForTimeout(100);
+  }
+  check("Ô sửa mang sẵn chữ gốc", orig === "Bao gia so 12", orig);
   await input.fill("Báo giá số 12 — Hà Nội");
   await page.screenshot({ path: path.join(shots, "sua-chu.png") });
   await input.press("Enter");
@@ -127,7 +133,7 @@ try {
   await v.locator(".pf-editobj.is-added.is-text").first().click();
   const ed = v.getByRole("dialog", { name: "Sửa chữ đã thêm" });
   await ed.getByLabel("Nội dung chữ đã thêm").fill("Ghi chú: Đã duyệt\nngày 02/12/2026");
-  await ed.getByLabel("Nội dung chữ đã thêm").press("Control+Enter");
+  await ed.getByLabel("Nội dung chữ đã thêm").press("ControlOrMeta+Enter");
   await page.waitForFunction(() => /ngày 02\/12\/2026/.test(document.querySelector(".pf-editobj.is-added.is-text")?.getAttribute("aria-label") ?? ""), null, { timeout: 15000 });
   check("Sửa chữ đã thêm (2 dòng)", true);
 

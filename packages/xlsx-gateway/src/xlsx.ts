@@ -119,6 +119,8 @@ async function inspectParts(bytes: Uint8Array): Promise<string[]> {
     if (names.some((n) => n.startsWith("xl/pivotTables/") || n.startsWith("xl/pivotCache/"))) warnings.push("pivotsMayBeLost");
     if (names.some((n) => n.startsWith("xl/externalLinks/"))) warnings.push("externalLinks");
     if (names.some((n) => /vbaProject\.bin$/i.test(n))) warnings.push("macrosDropped");
+    // ExcelJS không đọc ghi chú ô (xl/comments*.xml + VML, bình luận dạng luồng) → sẽ mất khi lưu.
+    if (names.some((n) => /^xl\/comments\d*\.xml$/i.test(n) || n.startsWith("xl/threadedComments/"))) warnings.push("commentsMayBeLost");
     // Chỉ cảnh báo khi drawing có thứ ExcelJS/TAKI không giữ được (hình vẽ, nhóm, đường nối, khung không phải biểu đồ).
     const drawingXml = await Promise.all(names.filter((n) => /^xl\/drawings\/[^/]+\.xml$/.test(n)).slice(0, 50).map((n) => zip.file(n)!.async("string")));
     if (drawingXml.some(drawingAtRisk)) warnings.push("drawingsMayBeLost");
@@ -538,7 +540,17 @@ function writeValue(cell: ExcelCell, m: CellModel) {
   cell.value = m.v as ExcelJS.CellValue;
 }
 
+/**
+ * ExcelJS dùng chung MỘT đối tượng style cho mọi ô cùng chỉ số kiểu (s="…") khi đọc tệp:
+ * gán `cell.font`/`cell.numFmt`… là sửa đối tượng chung → lan sang mọi ô khác cùng kiểu.
+ * Tách bản sao riêng cho ô trước khi sửa (các thuộc tính con luôn được gán mới, không sửa tại chỗ).
+ */
+function ownStyle(cell: ExcelCell): void {
+  cell.style = { ...cell.style };
+}
+
 function writeStyle(cell: ExcelCell, st: CellStyle | undefined) {
+  ownStyle(cell);
   const s = st ?? {};
   cell.font = {
     ...(cell.font ?? {}),
@@ -650,8 +662,13 @@ export async function saveXlsx(model: WorkbookModel, handle?: XlsxHandle): Promi
       // Ô không đổi so với tệp gốc: giữ nguyên giá trị gốc (siêu liên kết, rich text…).
       if (!(m.src !== undefined && !m.f && m.src === valueSig(m) && sigOfExcel(cell) === m.src)) writeValue(cell, m);
       const fmt = m.numFmt ?? (m.v instanceof Date ? "dd/mm/yyyy" : undefined);
-      if (fmt && cell.numFmt !== fmt) cell.numFmt = fmt;
-      else if (!fmt && cell.numFmt && cell.numFmt !== "General" && m.t !== "d") cell.numFmt = "General";
+      if (fmt && cell.numFmt !== fmt) {
+        ownStyle(cell);
+        cell.numFmt = fmt;
+      } else if (!fmt && cell.numFmt && cell.numFmt !== "General" && m.t !== "d") {
+        ownStyle(cell);
+        cell.numFmt = "General";
+      }
       if (m.styleChanged || !handle) {
         writeStyle(cell, m.style);
         m.styleChanged = false;

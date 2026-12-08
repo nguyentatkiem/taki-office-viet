@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { KEY } from "./keys.mjs";
 
 // Kiểm thử gửi đường dẫn trực tiếp (không qua hộp thoại Mở): bật móc cấp quyền — chỉ có tác dụng ở bản chưa đóng gói.
 process.env.TAKI_E2E_GRANT_ALL ??= "1";
@@ -43,7 +44,7 @@ function libre(file, to) {
 }
 
 const env = { ...process.env, TAKI_USER_DATA: userData, TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir };
-const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
 const page = await app.firstWindow();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
@@ -73,9 +74,9 @@ try {
   await pm.click();
   await page.keyboard.type("Biên bản cuộc họp dự án");
   await page.keyboard.press("Enter");
-  await page.keyboard.press("Control+b");
+  await page.keyboard.press("ControlOrMeta+b");
   await page.keyboard.type("Thời gian:");
-  await page.keyboard.press("Control+b");
+  await page.keyboard.press("ControlOrMeta+b");
   await page.keyboard.type(" 09:30, ngày 15/01/2026 — Đà Nẵng.");
   check("Gõ trong Word → có thay đổi chưa lưu", await dirty());
   const bold = await pm.locator("strong").count();
@@ -83,7 +84,7 @@ try {
   // Undo/redo
   await page.waitForTimeout(800); // tách nhóm hoàn tác như người gõ thật
   await page.keyboard.type(" XÓA");
-  await page.keyboard.press("Control+z");
+  await page.keyboard.press("ControlOrMeta+z");
   const afterUndo = await pm.innerText();
   check("Ctrl+Z chỉ hoàn tác cụm vừa gõ", !afterUndo.includes("XÓA") && afterUndo.includes("Đà Nẵng"), JSON.stringify(afterUndo.slice(-30)));
   const docxOut = await saveAs("Văn bản mới.docx");
@@ -108,7 +109,7 @@ try {
   }
   await page.waitForTimeout(300);
   check("Gõ trong Excel → có thay đổi chưa lưu", await dirty());
-  await page.keyboard.press("Control+Home");
+  await page.keyboard.press(KEY.docStart);
   await page.waitForTimeout(200);
   const status = await page.locator(".sh-status").innerText();
   const xlsxOut = await saveAs("Bảng tính mới.xlsx");
@@ -170,7 +171,7 @@ try {
   await cm.waitFor({ timeout: 15000 });
   check("HTML mới chưa bị đánh dấu thay đổi", !(await dirty()));
   await cm.click();
-  await page.keyboard.press("Control+End");
+  await page.keyboard.press(KEY.docEnd);
   await page.keyboard.type("<!-- ghi chú: Trang chủ công ty -->");
   check("Gõ trong HTML → thay đổi", await dirty());
   const htmlOut = await saveAs("Trang mới.html");
@@ -224,7 +225,7 @@ try {
   await page.locator(".sh-tab", { hasText: "Trang mới.html" }).click();
   const cm2 = activeView().locator(".cm-content").first();
   await cm2.click();
-  await page.keyboard.press("Control+End");
+  await page.keyboard.press(KEY.docEnd);
   await page.keyboard.type("<!-- lần sửa thứ hai -->");
   await menu("save");
   await page.waitForTimeout(1200);

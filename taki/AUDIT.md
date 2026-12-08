@@ -68,7 +68,16 @@ Ba agent rà mã độc lập (shell/bảo mật; Word/Excel; PowerPoint/PDF/HTM
 | Nền tảng | Trạng thái |
 | --- | --- |
 | Linux x64 AppImage/DEB | Cấu hình có (`apps/shell/electron-builder.cjs`), CI build trong `.github/workflows/taki-desktop.yml`; cài đặt trên máy sạch cần kiểm thử |
-| Windows x64 NSIS, macOS arm64/x64 DMG | Cấu hình có, **chưa build/chưa ký số**. Cập nhật tự động tắt (chưa có feed ký) |
+| Windows x64 NSIS | **Đã build và cài/gỡ thử trên Windows 11** (07/12/2026, xem dưới). **Chưa ký số** → SmartScreen sẽ cảnh báo. Cập nhật tự động tắt (chưa có feed ký) |
+| macOS arm64/x64 DMG | Cấu hình có, **chưa build/chưa ký số** |
+
+### Trình cài Windows (07/12/2026)
+
+- Trình cài có hướng dẫn, tiếng Việt, cài cho người dùng hiện tại (không cần quyền quản trị): Chào mừng (ảnh thanh bên + ô “Mới ở bản …” cuộn được) → Thoả thuận sử dụng (MIT, phải chọn “Tôi đồng ý”) → Thông tin cần biết → Chọn nơi cài (đường dẫn, “Chọn thư mục…”, chọn nhanh ổ đĩa kèm dung lượng trống, dung lượng cần) → Tuỳ chọn thêm (biểu tượng Desktop) → Sẵn sàng cài đặt (tóm tắt) → Đang cài → Đã cài xong (mở ứng dụng ngay). Mã: `apps/shell/build/installer.nsh`; chữ: `apps/shell/build/installer/*.md|txt` → `node scripts/installer-text.mjs` (chạy sẵn trong `dist:win`); ảnh: `scripts/installer-art.py` (thanh bên có thêm bản 4× `installerSidebar-4x.bmp`; trang Chào mừng/Hoàn tất thu nhỏ bản này đúng cỡ ô ảnh bằng HALFTONE, vì MUI phóng bản 164×314 lên bị mờ).
+- Loại tệp trên Windows do `installer.nsh` đăng ký (không dùng `fileAssociations` của electron-builder vì nó ghi đè chương trình mặc định): chỉ thêm vào «Mở bằng»; chỉ nhận làm mặc định khi loại tệp đó chưa có chương trình mặc định, chưa có chương trình nào trong «Mở bằng» và người dùng chưa chọn. Gỡ cài đặt chỉ xoá đúng giá trị của TAKI.
+- **Lỗi tự gây ra rồi đã sửa khi thử:** bản đầu gỡ cài đặt bằng `DeleteRegKey /ifempty` — lệnh này chỉ xét khoá con, không xét giá trị, nên xoá luôn các mục «Mở bằng» của ứng dụng khác (VS Code, trình duyệt, ứng dụng Store) trong `HKCU\Software\Classes\.<đuôi>`. Đã bỏ; máy thử đã được khôi phục từ đăng ký gốc của các ứng dụng đó.
+- Đã thử thật (tự động bấm qua từng trang, chụp màn hình): cài vào `%LOCALAPPDATA%\Programs\taki-office`; có/không tạo biểu tượng Desktop đúng lựa chọn; lối tắt menu Start “TAKI Office Việt”; không chương trình mặc định nào bị đổi; «Mở bằng» có TAKI; mở ứng dụng sau khi cài được; gỡ cài đặt im lặng (`/S`) trả registry 10 đuôi tệp về đúng như trước khi cài, giữ dữ liệu ở `%APPDATA%\taki-office-viet`. Chưa thử: máy sạch, bản cập nhật đè bản cũ, đường dẫn cài ngoài ổ hệ thống, Windows 10. Thư mục cài rỗng có lúc còn lại sau khi gỡ.
+- 08/12/2026, sau khi gộp electron-builder 26 + Electron 43: build lại (129 MB), đi lại đủ các trang (thanh bên nét ở cả Chào mừng lẫn Hoàn tất), cài, mở ứng dụng từ trang Hoàn tất (Electron 43 chạy), gỡ im lặng → registry 10 đuôi tệp giống hệt trước khi cài, thư mục cài và lối tắt đã xoá, dữ liệu `%APPDATA%\taki-office-viet` còn nguyên. Trình gỡ giờ tên `Uninstall taki-office.exe` (electron-builder 26 lấy theo executableName).
 
 ## Lỗi phát hiện khi chụp ảnh tài liệu (02/12/2026)
 
@@ -570,3 +579,13 @@ Bằng chứng (Linux x64, headless — không phải thử giao diện bằng t
 Gia cố: kênh đọc bảng tạm gắn với **thao tác thật gần đây** — Main ghi thời điểm phím (`before-input-event`) và nhấn chuột/chạm (`input-event`) của cửa sổ; quá 2 giây → `PERMISSION_DENIED` (“gesture”), không chạm bảng tạm (`clipboard-read.test.ts` › “gắn với thao tác thật gần đây…”; E2E `ppt-table.mjs` › “Main từ chối đọc bảng tạm khi không có thao tác phím/chuột gần đây”). Trần `MAX_ITERATE_UNITS` = 2000 phần tử/hình: vượt → theo đoạn, áp cả khi tính thời gian (`iterateUnits`) lẫn khi vẽ (`iterateSplittable`) (“cắt ngưỡng: quá MAX_ITERATE_UNITS…”); tách chữ được ghi nhớ theo hình (`useMemo` trong `ParagraphsView`); cắt văn bản dán 100 000 ký tự không tách cặp thay thế (`sliceChars`, test “sliceChars — …”); nhấn đúp Dán chỉ đọc/dán một lần (“nhấn đúp Dán…”). Chuỗi giao diện Slides mới vẫn viết trực tiếp như phần còn lại của `apps/slides` (gói này chưa dùng `t()`), chưa đưa vào `packages/i18n`. Giới hạn mới: hình vượt 2000 phần tử khi lưu vẫn giữ `p:iterate` nhưng mốc “sau hiệu ứng trước” tính như một phần tử. Bằng chứng sau sửa: typecheck, `npm test` 1693/1694 (lỗi duy nhất ở `apps/docs/test/pagination-split.test.ts` của nhánh Word đang sửa), `build:all`, smoke; E2E `ppt-table.mjs` 53, `ppt-anim.mjs` 55, `security.mjs` 24 (headless xvfb).
 
 Giới hạn còn lại: kênh đọc bảng tạm chỉ cho cửa sổ đang có tiêu điểm (không có trình quản lý cửa sổ có thể khác); gói custom data trên Windows/macOS chưa thử; chạy chữ theo từ/chữ cái không áp cho chữ trong bảng/nhóm; hiệu ứng đổi màu nền chạy theo từ vẫn áp cả hình; theo chữ cái không tính khoảng trắng là phần tử (PowerPoint có thể tính khác — chưa đối chiếu với PowerPoint thật); `tmAbs` sửa bằng giây, không đổi qua lại với %.
+
+## Sửa lỗi từ kiểm thử thủ công bằng bộ tệp mẫu (07/12/2026)
+
+| # | Lỗi | Sửa | Kiểm |
+|---|---|---|---|
+| 1 | Excel: in đậm/đổi định dạng số MỘT ô làm mọi ô cùng chỉ số kiểu trong tệp gốc đổi theo khi lưu (ExcelJS dùng chung một đối tượng style cho các ô cùng `s=`; `writeStyle`/`numFmt` sửa thẳng vào đó) | `ownStyle(cell)` tách bản sao style của ô trước khi sửa (`packages/xlsx-gateway/src/xlsx.ts`) | `shared-style.test.ts` › “in đậm A2 chỉ làm A2 đậm”, “đổi định dạng số của B2 chỉ đổi B2” |
+| 2 | Excel: ghi chú ô (`xl/comments*.xml`) mất im lặng khi lưu đè | Cảnh báo `commentsMayBeLost` khi mở và trước khi lưu đè (gợi ý Lưu bản sao). Chưa giữ được ghi chú | `shared-style.test.ts` › “tệp có ghi chú → commentsMayBeLost” |
+| 3 | Hộp thoại rộng (trình nhập CSV bước 3) bị đẩy lệch khỏi cửa sổ khi bảng xem trước rộng: nút “Nhập dữ liệu” nằm ngoài màn hình | `.tk-backdrop` dùng `grid-template-columns: minmax(0, 1fr)`, `.tk-modal` `min-width: 0` (`packages/ui/src/styles.css`) | E2E `run.mjs` › “Trình nhập CSV bước 3 nằm trọn trong cửa sổ” |
+
+Giới hạn còn lại: ghi chú ô Excel vẫn chưa đọc/ghi được (chỉ cảnh báo).

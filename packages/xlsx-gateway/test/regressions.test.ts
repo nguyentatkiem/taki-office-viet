@@ -229,3 +229,32 @@ describe("nhập CSV tự giãn cột", () => {
     expect(s.colWidths[0]).toBeUndefined();
   });
 });
+
+describe("INDEX trên vùng của trang tính khác", () => {
+  it("trả giá trị của trang nguồn, không phải ô cùng địa chỉ ở trang đang tính", async () => {
+    const { newSheet } = await import("../src/model");
+    const data = newSheet("Đơn hàng");
+    const names = ["Bàn", "Ghế", "Tủ", "Sofa"];
+    names.forEach((n, i) => {
+      data.cells.set(key(i + 1, 4), { v: n, t: "s" }); // E2:E5
+      data.cells.set(key(i + 1, 10), { v: (i + 1) * 100 + (i === 2 ? 1000 : 0), t: "n" }); // K2:K5, max ở dòng 3
+    });
+    const sum = newSheet("Tổng hợp");
+    sum.cells.set(key(4, 4), { v: "Ô trùng địa chỉ ở trang hiện tại", t: "s" }); // E5 của trang Tổng hợp
+    const f = {
+      a: "INDEX('Đơn hàng'!E2:E5,4)",
+      b: "INDEX('Đơn hàng'!E2:E5,MATCH(MAX('Đơn hàng'!K2:K5),'Đơn hàng'!K2:K5,0))",
+      c: "INDEX('Đơn hàng'!A2:K5,2,5)",
+      d: "INDEX(E1:E5,5)",
+      e: "SUM(INDEX('Đơn hàng'!K2:K5,0,1))",
+    };
+    Object.values(f).forEach((x, i) => sum.cells.set(key(10 + i, 0), { v: null, t: "n", f: x }));
+    recalc({ activeSheet: 1, sheets: [data, sum] });
+    const v = (i: number) => sum.cells.get(key(10 + i, 0))?.v;
+    expect(v(0)).toBe("Sofa");
+    expect(v(1)).toBe("Tủ");
+    expect(v(2)).toBe("Ghế");
+    expect(v(3)).toBe("Ô trùng địa chỉ ở trang hiện tại"); // vùng không ghi trang → trang hiện tại như cũ
+    expect(v(4)).toBe(100 + 200 + 1300 + 400);
+  });
+});

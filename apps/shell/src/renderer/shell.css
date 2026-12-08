@@ -71,8 +71,7 @@
 .cb-search input { border: none; outline: none; background: transparent; flex: 1; min-width: 0; color: var(--text); }
 .cb-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
 .cb-menu-wrap { position: relative; display: flex; align-items: center; }
-.cb-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 50; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-lg); padding: 6px; min-width: 260px; }
-.sh-tabbar .cb-menu { left: auto; right: -120px; }
+.cb-menu { position: fixed; z-index: 1000; max-height: calc(100vh - 16px); overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-lg); padding: 6px; min-width: 260px; }
 .cb-menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: none; background: transparent; border-radius: 6px; cursor: pointer; text-align: left; }
 .cb-menu button:hover, .cb-menu button:focus-visible { background: var(--chrome); }
 .cb-menu small { margin-left: auto; color: var(--text-3); }

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { DocFormat } from "@taki/core";
 import { t } from "@taki/i18n";
 import { Icon } from "@taki/ui";
@@ -60,17 +61,44 @@ function Cmd({ icon, label, kbd, disabled, onClick, highlight, reason }: { icon:
 
 export function NewMenu({ onNew, onTemplates, compact }: { onNew: (f: DocFormat) => void; onTemplates?: () => void; compact?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
-    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    const close = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!ref.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
+    };
     const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const dismiss = () => setOpen(false);
     window.addEventListener("mousedown", close);
     window.addEventListener("keydown", esc);
+    window.addEventListener("resize", dismiss);
     return () => {
       window.removeEventListener("mousedown", close);
       window.removeEventListener("keydown", esc);
+      window.removeEventListener("resize", dismiss);
     };
+  }, [open]);
+  // Menu nằm trong portal (position: fixed) để không bị thanh lệnh/thanh tab (overflow) che mất.
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+    const btn = ref.current?.getBoundingClientRect();
+    const menu = menuRef.current;
+    if (!btn || !menu) return;
+    const margin = 8;
+    const w = menu.offsetWidth;
+    const h = menu.offsetHeight;
+    let left = btn.left;
+    if (left + w > window.innerWidth - margin) left = Math.max(margin, btn.right - w);
+    left = Math.max(margin, Math.min(left, window.innerWidth - w - margin));
+    let top = btn.bottom + 4;
+    if (top + h > window.innerHeight - margin) top = Math.max(margin, btn.top - h - 4);
+    setPos({ top, left });
   }, [open]);
   return (
     <div className="cb-menu-wrap" ref={ref}>
@@ -85,8 +113,13 @@ export function NewMenu({ onNew, onTemplates, compact }: { onNew: (f: DocFormat)
           <Icon name="chevronDown" size={14} />
         </button>
       )}
-      {open && (
-        <div className="cb-menu" role="menu">
+      {open && createPortal(
+        <div
+          ref={menuRef}
+          className="cb-menu"
+          role="menu"
+          style={{ position: "fixed", top: pos?.top ?? 0, left: pos?.left ?? 0, visibility: pos ? "visible" : "hidden" }}
+        >
           {NEW_FORMATS.filter((f) => f.format !== "pdf").map((f) => (
             <button
               key={f.format}
@@ -115,7 +148,8 @@ export function NewMenu({ onNew, onTemplates, compact }: { onNew: (f: DocFormat)
               <span>Từ kho mẫu…</span>
             </button>
           )}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

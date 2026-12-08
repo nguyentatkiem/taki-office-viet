@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { Icon, orgOff, ToolButton } from "@taki/ui";
+import { FontOptions, Icon, orgOff, ToolButton } from "@taki/ui";
 import type { BorderMode, CellStyle } from "@taki/xlsx-gateway";
 
 export type RibbonTab = "home" | "insert" | "layout" | "formulas" | "data" | "view";
@@ -170,9 +170,7 @@ export function Ribbon({ s, act, tab, setTab }: { s: RibbonState; act(a: Act): v
             </Group>
             <Group label="Phông chữ">
               <select className="tk-select xs-font" aria-label="Phông chữ" disabled={ro} value={st.font ?? "Calibri"} onChange={(e) => act({ a: "font", v: e.target.value })}>
-                {[...new Set([st.font ?? "Calibri", ...FONTS])].map((f) => (
-                  <option key={f}>{f}</option>
-                ))}
+                <FontOptions system={FONTS} current={[st.font ?? "Calibri"]} />
               </select>
               <select className="tk-select xs-size" aria-label="Cỡ chữ" disabled={ro} value={st.fontSize ?? 11} onChange={(e) => act({ a: "size", v: Number(e.target.value) })}>
                 {[...new Set([st.fontSize ?? 11, ...SIZES])].sort((a, b) => a - b).map((n) => (

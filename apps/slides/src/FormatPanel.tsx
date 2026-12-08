@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Icon, ToolButton } from "@taki/ui";
+import { FontOptions, Icon, ToolButton } from "@taki/ui";
 import type { FormatState, SlideActions } from "./actions";
 import { fmtCm, parseCm } from "./ops";
 import { FONTS, SIZES } from "./Ribbon";
@@ -49,7 +49,7 @@ export function FormatPanel({ f, a, onClose, readOnly }: { f: FormatState; a: Sl
           <div className="ps-row">
             <select className="tk-select" style={{ flex: 1 }} aria-label="Phông chữ" disabled={noText} value={f.font === "mixed" ? "" : f.font ?? ""} onChange={(e) => a.runSet({ font: e.target.value })}>
               <option value="">{f.font === "mixed" ? "(Nhiều phông)" : "Mặc định"}</option>
-              {[...new Set([...(f.font && f.font !== "mixed" ? [f.font] : []), ...FONTS])].map((x) => <option key={x} value={x}>{x}</option>)}
+              <FontOptions system={FONTS} current={[f.font && f.font !== "mixed" ? f.font : undefined]} />
             </select>
             <select className="tk-select" aria-label="Cỡ chữ" disabled={noText} value={typeof f.sz === "number" ? String(f.sz) : ""} onChange={(e) => a.runSet({ sz: Number(e.target.value) })}>
               {typeof f.sz !== "number" && <option value="">–</option>}

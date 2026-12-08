@@ -7,6 +7,7 @@ import { Icon, isComposing, mod, nextAiRequestId, type AiService, type EditorHan
 import type { ClassifiedFile, ForeignLock, MenuCommand, OpenedDocument, Result, SaveMode } from "../shared/api";
 import { taki } from "./bridge";
 import { needsPdfPrint, pdfToPrintHtml } from "./printPdf";
+import { withEmbeddedFonts } from "./fonts";
 import { CommandBar } from "./CommandBar";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette";
 import { chooseOpenModes, lockText, presenceText } from "./collab";
@@ -355,7 +356,9 @@ export function App() {
     setJobs((l) => [{ id: jobId, name: suggestedName, format, state: "running" as const }, ...l].slice(0, 20));
     try {
       // Chốt snapshot trước khi hỏi đường dẫn — thay đổi sau đó không lọt vào bản xuất.
-      const payload = format === NATIVE_SAVE[tab.editor] ? { bytes: await h.serialize() } : await h.exportAs(format as ExportFormat);
+      const raw = format === NATIVE_SAVE[tab.editor] ? { bytes: await h.serialize() } : await h.exportAs(format as ExportFormat);
+      // PDF: nhúng phông tiếng Việt đóng gói vào HTML in (cửa sổ in không đọc được tệp phông của ứng dụng).
+      const payload = format === "pdf" ? await withEmbeddedFonts(raw) : raw;
       if (!payload.bytes && !("printHtml" in payload && payload.printHtml) && !("pdfOptions" in payload && payload.pdfOptions?.sections?.length)) {
         setJob({ state: "failed", error: t("errors.FEATURE_UNAVAILABLE") });
         toast(t("errors.FEATURE_UNAVAILABLE"), "warning");
@@ -385,7 +388,7 @@ export function App() {
     const h = handles.current.get(tabId);
     if (!h) return;
     if (tabsRef.current.find((x) => x.id === tabId)?.editor === "pdf") return toast("In PDF trực tiếp chưa hỗ trợ — dùng Lưu bản sao rồi in bằng trình đọc PDF của hệ thống.", "info");
-    const payload = await h.exportAs("pdf").catch(() => ({}) as ExportPayload);
+    const payload = await withEmbeddedFonts(await h.exportAs("pdf").catch(() => ({}) as ExportPayload));
     const secs = payload.pdfOptions?.sections;
     if (!payload.printHtml && !secs?.length) return toast(t("errors.FEATURE_UNAVAILABLE"), "warning");
     let html = payload.printHtml ?? "";
@@ -976,7 +979,8 @@ export function App() {
           jobs={jobs}
           onPreview={async () => {
             const h = handles.current.get(exportFor);
-            const p = await h?.exportAs("pdf").catch(() => null);
+            const raw = await h?.exportAs("pdf").catch(() => null);
+            const p = raw ? await withEmbeddedFonts(raw) : null;
             setExportPreview(p?.printHtml ?? p?.pdfOptions?.sections?.[0]?.html ?? "<p style='font-family:sans-serif;padding:16px'>Không dựng được bản xem trước.</p>");
           }}
           onExport={(f, name, openAfter) => void exportTab(exportFor, f, name, openAfter)}

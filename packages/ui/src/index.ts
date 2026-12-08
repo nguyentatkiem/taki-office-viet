@@ -8,3 +8,4 @@ export * from "./AiPanel";
 export * from "./AiBatchPanel";
 export * from "./aiBatch";
 export * from "./org";
+export * from "./fonts";

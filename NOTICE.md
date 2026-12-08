@@ -40,6 +40,38 @@ TAKI Office Việt (MIT) đóng gói các thư viện mã nguồn mở sau. Gi�
 | zod | 3.23.8 | MIT |
 
 | @fontsource/jetbrains-mono (JetBrains Mono) | 5.1.1 | OFL-1.1 |
+| @fontsource/be-vietnam-pro (Be Vietnam Pro; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/arimo (Arimo; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/inter (Inter; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/roboto (Roboto; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/open-sans (Open Sans; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/noto-sans (Noto Sans; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/source-sans-3 (Source Sans 3; phông tiếng Việt đóng gói) | 5.3.2 | OFL-1.1 |
+| @fontsource/montserrat (Montserrat; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/nunito (Nunito; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/mulish (Mulish; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/lexend (Lexend; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/quicksand (Quicksand; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/raleway (Raleway; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/josefin-sans (Josefin Sans; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/oswald (Oswald; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/tinos (Tinos; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/noto-serif (Noto Serif; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/source-serif-4 (Source Serif 4; phông tiếng Việt đóng gói) | 5.3.2 | OFL-1.1 |
+| @fontsource/lora (Lora; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/merriweather (Merriweather; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/playfair-display (Playfair Display; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/eb-garamond (EB Garamond; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/roboto-slab (Roboto Slab; phông tiếng Việt đóng gói) | 5.3.1 | Apache-2.0 |
+| @fontsource/bitter (Bitter; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/dancing-script (Dancing Script; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/pacifico (Pacifico; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/lobster (Lobster; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/charm (Charm; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/sriracha (Sriracha; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/comfortaa (Comfortaa; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/cousine (Cousine; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
+| @fontsource/roboto-mono (Roboto Mono; phông tiếng Việt đóng gói) | 5.3.1 | OFL-1.1 |
 | JetBrains Mono Regular TTF (`packages/pdf-ops/assets`, phông lớp chữ PDF sau OCR) | 2.304 | OFL-1.1 |
 | @pdf-lib/fontkit | 1.1.1 | MIT |
 | Liberation Sans Regular TTF (`packages/pdf-ops/assets`, phông thay thế khi sửa chữ PDF) | 2.1.5 | OFL-1.1 |

@@ -597,3 +597,22 @@ Lỗi: bảng tính ở giao diện tối, ô có màu nền nhưng không đặ
 Sửa (`apps/sheets/src/Grid.tsx`): chữ tự động trên nền sáng (độ sáng tương đối > 0,4) luôn tô tối `#1d1d1b` như Excel; nền tối hoặc không đọc được màu giữ màu của giao diện; màu chữ đã đặt của ô giữ nguyên. Định dạng có điều kiện đổi nền mà không đặt màu chữ → tính lại theo nền mới. Không đổi dữ liệu tệp (chỉ cách vẽ).
 
 Kiểm: `apps/sheets/test/auto-ink.test.ts` (đọc màu #RGB/#RRGGBB/#RRGGBBAA/rgb(), ô nền sáng/tối, ô có màu chữ riêng, định dạng có điều kiện); chụp app thật trên Windows ở giao diện tối với tệp có dòng xen kẽ và dòng tổng. Chưa chạy E2E xvfb cho thay đổi này.
+
+## Phông tiếng Việt đóng gói (08/12/2026)
+
+Trước đây ô chọn phông của Văn bản, Bảng tính, Trình chiếu chỉ ghi tên phông (Times New Roman, Arial, Roboto, Inter, Montserrat…) — máy không cài phông đó thì chữ rơi về phông khác, bản PDF cũng vậy.
+
+Nay đóng gói 32 phông mã nguồn mở có đủ chữ tiếng Việt (gói `@fontsource`, OFL-1.1; Roboto Slab Apache-2.0), danh sách ở `packages/ui/src/fonts.tsx` › `BUNDLED_FONTS`:
+- không chân: Be Vietnam Pro, Arimo (cùng số đo Arial), Inter, Roboto, Open Sans, Noto Sans, Source Sans 3, Montserrat, Nunito, Mulish, Lexend, Quicksand, Raleway, Josefin Sans, Oswald;
+- có chân: Tinos (cùng số đo Times New Roman), Noto Serif, Source Serif 4, Lora, Merriweather, Playfair Display, EB Garamond, Roboto Slab, Bitter;
+- trang trí, viết tay: Dancing Script, Pacifico, Lobster, Charm, Sriracha, Comfortaa;
+- đơn cách: Cousine (cùng số đo Courier New), Roboto Mono.
+
+Cách làm:
+- Hiển thị: `apps/shell/src/renderer/fonts.ts` chèn @font-face chỉ cho bộ latin + vietnamese (đậm 400/700, thường/nghiêng nếu phông có) kèm `unicode-range` (`fontFaces.ts` tách từ CSS @fontsource; bộ latin-ext/cyrillic/greek không đóng gói). Thêm ~2,9 MB vào bản cài; tệp phông chỉ nạp khi có chữ dùng tới.
+- Ô chọn phông (`FontOptions`): nhóm “Phông của máy” + bốn nhóm phông tiếng Việt; phông đang dùng ngoài danh sách vẫn hiện.
+- Xuất PDF / In / xem trước bản xuất: cửa sổ in cô lập chỉ cho `font-src data:`, nên phông đóng gói được dùng trong HTML in (printHtml và HTML từng section Word) được nhúng dạng data URI (`withEmbeddedFonts` trong `App.tsx`).
+
+Kiểm: `packages/ui/test/fonts.test.tsx` (gói, giấy phép, tệp latin/vietnamese, NOTICE, nhận tên phông trong HTML, ô chọn), `apps/shell/test/font-faces.test.ts`; app thật trên Windows: đặt 5 phông bằng ô chọn phông, chữ hiển thị đúng dấu, xuất PDF giữ đúng phông và lớp chữ trích xuất đúng tiếng Việt. `npm test`: 1659 đạt, 52 lỗi có sẵn trên máy Windows này (shell/slides/pdf-ops/pptx-engine/agent-core, cùng tập lỗi trước thay đổi); typecheck, build:all, smoke đạt. Chưa chạy E2E xvfb.
+
+Giới hạn: phông đóng gói trong đầu/chân trang Word chưa nhúng vào PDF (rơi về phông hệ thống); tệp DOCX/XLSX/PPTX lưu tên phông như thường — mở trên máy khác không có phông này thì Word/Excel/PowerPoint dùng phông thay thế; trình đọc DOCX hiện bỏ qua phông gán trên từng đoạn chữ khi mở tệp (có sẵn từ trước).

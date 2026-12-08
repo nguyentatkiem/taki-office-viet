@@ -11,7 +11,7 @@ import Table from "@tiptap/extension-table";
 import TableRow from "@tiptap/extension-table-row";
 import TableCell from "@tiptap/extension-table-cell";
 import TableHeader from "@tiptap/extension-table-header";
-import { AiBatchPanel, AiPanel, Banner, orgOff, Button, Field, FindBar, Modal, escapeHtml, isComposing, type AiStatus, type EditorHandle, type EditorHost, type EditorProps, type ExportPayload } from "@taki/ui";
+import { AiBatchPanel, AiPanel, Banner, FontOptions, orgOff, Button, Field, FindBar, Modal, escapeHtml, isComposing, type AiStatus, type EditorHandle, type EditorHost, type EditorProps, type ExportPayload } from "@taki/ui";
 import {
   computeFieldResult,
   DEFAULT_MARGINS,
@@ -1331,12 +1331,7 @@ const DocsInner = forwardRef(function DocsInner({ doc, host, active, initialHtml
                     onChange={(e) => (e.target.value === DEFAULT_FONT ? editor.chain().focus().unsetFontFamily().run() : editor.chain().focus().setFontFamily(e.target.value).run())}
                   >
                     {fontVal === "" && <option value="">(nhiều phông)</option>}
-                    {!FONTS.includes(fontVal) && fontVal !== "" && <option value={fontVal}>{fontVal}</option>}
-                    {FONTS.map((f) => (
-                      <option key={f} value={f} style={{ fontFamily: f }}>
-                        {f}
-                      </option>
-                    ))}
+                    <FontOptions system={FONTS} current={[fontVal]} preview />
                   </select>
                   <select className="tk-select dx-size" aria-label="Cỡ chữ" value={sizeVal} disabled={disabled} onChange={(e) => editor.chain().focus().setFontSize(`${e.target.value}pt`).run()}>
                     {sizeVal === "" && <option value="">–</option>}

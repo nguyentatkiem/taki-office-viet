@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ANIM_CLASS_LABEL, ANIM_PRESET_LABEL, presetsFor, type AnimClass, BUILTIN_TABLE_STYLES, builtinTableStyle, resolveTableCell, THEME_PRESETS, type TableStyleDef, type ChartType, type ThemeModel, type Transition, type TransitionType } from "@taki/pptx-engine";
-import { Icon, ToolButton } from "@taki/ui";
+import { FontOptions, Icon, ToolButton } from "@taki/ui";
 import type { DesignState, FormatState, SlideActions, TableStyleOptions } from "./actions";
 
 export const FONTS = ["Arial", "Calibri", "Calibri Light", "Cambria", "Georgia", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", "Roboto", "Noto Sans", "Montserrat"];
@@ -176,9 +176,7 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
                 <div className="ps-row">
                   <select className="tk-select ps-font" aria-label="Phông chữ" value={font} disabled={noText} onChange={(e) => a.runSet({ font: e.target.value })}>
                     {!font && <option value="">{f.font === "mixed" ? "(Nhiều phông)" : "Phông mặc định"}</option>}
-                    {[...new Set([...(font ? [font] : []), ...FONTS])].map((x) => (
-                      <option key={x} value={x}>{x}</option>
-                    ))}
+                    <FontOptions system={FONTS} current={[font]} />
                   </select>
                   <input className="tk-input ps-size" aria-label="Cỡ chữ (pt)" list="ps-sizes" disabled={noText} key={size} defaultValue={size}
                     onKeyDown={(e) => {
@@ -437,10 +435,10 @@ export function Ribbon({ f, a, d, readOnly, sizeInfo, panelOpen, hiddenCurrent }
                 </div>
                 <div className="ps-row">
                   <select className="tk-select ps-font" aria-label="Phông tiêu đề (theme)" disabled={readOnly || !d.theme} value={d.theme?.major ?? ""} onChange={(e) => d.theme && a.applyTheme({ ...d.theme, major: e.target.value })}>
-                    {[...new Set([d.theme?.major ?? "", ...FONTS])].filter(Boolean).map((x) => <option key={x} value={x}>Tiêu đề: {x}</option>)}
+                    <FontOptions system={FONTS} current={[d.theme?.major]} label={(x) => `Tiêu đề: ${x}`} />
                   </select>
                   <select className="tk-select ps-font" aria-label="Phông nội dung (theme)" disabled={readOnly || !d.theme} value={d.theme?.minor ?? ""} onChange={(e) => d.theme && a.applyTheme({ ...d.theme, minor: e.target.value })}>
-                    {[...new Set([d.theme?.minor ?? "", ...FONTS])].filter(Boolean).map((x) => <option key={x} value={x}>Nội dung: {x}</option>)}
+                    <FontOptions system={FONTS} current={[d.theme?.minor]} label={(x) => `Nội dung: ${x}`} />
                   </select>
                 </div>
               </div>

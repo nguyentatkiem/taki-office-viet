@@ -1,6 +1,6 @@
 # Hướng dẫn sử dụng TAKI Office Việt
 
-Phiên bản 0.8.0 (P0 + P1 + P2) · Ảnh chụp lấy trực tiếp từ ứng dụng thật bằng `tests/e2e/screenshots.mjs` và `tests/e2e/screenshots-p2.mjs`; mọi dữ liệu trong ảnh là dữ liệu hư cấu.
+Phiên bản 0.9.0 (P0 + P1 + P2) · Ảnh chụp lấy trực tiếp từ ứng dụng thật bằng `tests/e2e/screenshots.mjs` và `tests/e2e/screenshots-p2.mjs`; mọi dữ liệu trong ảnh là dữ liệu hư cấu.
 
 TAKI Office Việt là bộ văn phòng **miễn phí, chạy hoàn toàn trên máy bạn, mặc định tiếng Việt**. Một cửa sổ có sáu trình biên tập: **Văn bản (DOCX), Bảng tính (XLSX/CSV), Trình chiếu (PPTX), PDF, Trang web (HTML) và Markdown**. Ứng dụng không cần đăng nhập, không gửi tài liệu lên mạng và vẫn dùng được khi mất kết nối.
 

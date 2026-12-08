@@ -33,3 +33,7 @@ declare module "fast-formula-parser" {
     static DepParser: typeof DepParser;
   }
 }
+declare module "fast-formula-parser/formulas/functions/reference" {
+  const ReferenceFunctions: { INDEX: (ctx: unknown, ranges: unknown, ...rest: unknown[]) => unknown };
+  export default ReferenceFunctions;
+}

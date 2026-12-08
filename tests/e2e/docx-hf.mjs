@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { KEY } from "./keys.mjs";
 
 // Kiểm thử gửi đường dẫn trực tiếp (không qua hộp thoại Mở): bật móc cấp quyền — chỉ có tác dụng ở bản chưa đóng gói.
 process.env.TAKI_E2E_GRANT_ALL ??= "1";
@@ -208,7 +209,7 @@ writeFileSync(
 const origDoc = await part(fixture, "word/document.xml");
 
 const env = { ...process.env, TAKI_USER_DATA: path.join(work, "ud"), TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir, TAKI_E2E_PRINT_DIR: printDir };
-const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
 const page = await app.firstWindow();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
@@ -240,7 +241,7 @@ try {
 
   // ---- 2) Sửa một chữ trong đoạn đầu ----
   await pm.locator("p", { hasText: "báo cáo quý IV" }).first().click();
-  await page.keyboard.press("End");
+  await page.keyboard.press(KEY.lineEnd);
   await page.keyboard.type(" Đã duyệt");
 
   // ---- 3) Bấm đúp đầu trang → sửa ----
@@ -278,7 +279,7 @@ try {
 
   // ---- 4b) Sửa tiếp rồi lưu lần 2 (sau lần lưu đầu, shell thay đối tượng tài liệu): vẫn giữ định dạng gốc ----
   await pm.locator("p", { hasText: "Nội dung hư cấu dòng 5." }).first().click();
-  await page.keyboard.press("End");
+  await page.keyboard.press(KEY.lineEnd);
   await page.keyboard.type(" Lần hai");
   await menu("save");
   await confirmSave();
@@ -323,7 +324,7 @@ try {
     check("Chữ hộp văn bản hiện khối chỉ đọc", (await lockedEl.getAttribute("contenteditable")) === "false" && ((await lockedEl.textContent()) ?? "").includes("Chữ trong hộp"));
     const first = view().locator(".ProseMirror p", { hasText: "Đoạn đầu" }).first();
     await first.click();
-    await page.keyboard.press("End");
+    await page.keyboard.press(KEY.lineEnd);
     // Dán HTML chép từ chính tài liệu (có data-tk-id của đoạn gốc) qua sự kiện paste thật của trình soạn.
     await view().locator(".ProseMirror").evaluate((pm, html) => {
       const dt = new DataTransfer();
@@ -549,7 +550,7 @@ try {
     check("Khung trang: đầu trang có logo (ảnh) và chữ của bảng", (await view().locator(".dx-hf-band img").count()) >= 1 && ((await view().locator(".dx-hf-band").first().textContent()) ?? "").includes("CÔNG TY LOGO BẢNG"));
     // Sửa chữ trong đoạn chứa trường rồi lưu.
     await view().locator(".ProseMirror p", { hasText: "Ngày ký:" }).click();
-    await page.keyboard.press("End");
+    await page.keyboard.press(KEY.lineEnd);
     await page.keyboard.type(" (đã ký)");
     await menu("save");
     await confirmSave();
@@ -637,11 +638,11 @@ try {
     await rich.waitFor({ timeout: 5000 });
     check("Hộp sửa chú thích là trình soạn có định dạng (có nút Đậm/Nghiêng)", (await nd.locator('button[aria-label^="Đậm"]').count()) === 1 && ((await rich.textContent()) ?? "").includes("chưa gồm thuế"));
     await rich.click();
-    await page.keyboard.press("Control+a");
+    await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.type("Chú thích hai: ");
-    await page.keyboard.press("Control+b");
+    await page.keyboard.press("ControlOrMeta+b");
     await page.keyboard.type("đã sửa");
-    await page.keyboard.press("Control+b");
+    await page.keyboard.press("ControlOrMeta+b");
     await page.keyboard.type(" trong TAKI.");
     check("Hộp sửa: chữ đậm hiển thị trong trình soạn", (await rich.locator("strong", { hasText: "đã sửa" }).count()) === 1);
     await nd.getByRole("button", { name: "Áp dụng" }).click();
@@ -650,10 +651,10 @@ try {
     check("Sửa chú thích: chữ đậm giữ trên vùng chú thích", (await fnArea("đã sửa trong TAKI").locator("strong", { hasText: "đã sửa" }).count()) === 1);
     // Sửa chú thích nằm trong lịch sử hoàn tác: Ctrl+Z trả lại chữ cũ, Ctrl+Y làm lại.
     await view().locator(".ProseMirror p").first().click();
-    await page.keyboard.press("Control+z");
+    await page.keyboard.press("ControlOrMeta+z");
     await fnArea("chưa gồm thuế").waitFor({ timeout: 5000 }).catch(() => undefined);
     check("Ctrl+Z hoàn tác sửa chú thích", (await fnArea("chưa gồm thuế").count()) === 1 && (await fnArea("đã sửa trong TAKI").count()) === 0);
-    await page.keyboard.press("Control+y");
+    await page.keyboard.press("ControlOrMeta+y");
     await fnArea("đã sửa trong TAKI").waitFor({ timeout: 5000 }).catch(() => undefined);
     check("Ctrl+Y làm lại sửa chú thích", (await fnArea("đã sửa trong TAKI").count()) === 1);
     // Sửa mã trường DATE và công thức.
@@ -919,7 +920,7 @@ try {
     const pend0 = await pendingCount();
     const dirty0 = (await page.locator(".sh-tab.is-active .sh-dirty").count()) === 1;
     await pmW.locator("p", { hasText: "Ảnh WMF chậm" }).click();
-    await page.keyboard.press("End");
+    await page.keyboard.press(KEY.lineEnd);
     // Đo trong trang: phím gõ → chữ vào tài liệu (keydown → DOM đổi) và độ trễ vòng sự kiện, trong lúc worker còn chạy.
     const probe = view().evaluate(
       (root) =>
@@ -969,7 +970,7 @@ try {
     const tDone = Date.now() - tOpen;
     const states = await view().evaluate((root) => [...root.querySelectorAll(".ProseMirror img[data-tk-vector]")].map((i) => i.getAttribute("data-tk-vector")));
     check("EMF nhỏ vẽ được; WMF chậm quá hạn → ô thay thế (worker bị dừng cứng), trong hạn của tài liệu", states.join(",") === "1,0,0,0" && tDone < 8000, `${states.join(",")} sau ${tDone} ms`);
-    await page.keyboard.press("Control+z");
+    await page.keyboard.press("ControlOrMeta+z");
     await page.waitForTimeout(200);
     const after = await view().evaluate((root) => ({ text: root.querySelector(".ProseMirror").textContent, st: [...root.querySelectorAll(".ProseMirror img[data-tk-vector]")].map((i) => i.getAttribute("data-tk-vector")).join(",") }));
     check("Ctrl+Z hoàn tác chữ đã gõ (thay ảnh không nằm trong lịch sử hoàn tác)", !after.text.includes("chậm.Q") && after.st === "1,0,0,0", JSON.stringify(after));
@@ -1077,7 +1078,7 @@ try {
     g = await geo15();
     check("Gõ trong đoạn đã tách: chữ vào tài liệu, vẫn tách qua hai trang, không có phần đệm trong HTML", g.html.includes("CHÈNW3B") && !g.html.includes("dx-pgsp") && g.lineSp === 1 && (await dirty()), JSON.stringify({ lineSp: g.lineSp }));
     check("Một lượt dàn trang < 100 ms (tài liệu nhỏ, đo trong trang)", g.ms >= 0 && g.ms < 100, `${g.ms} ms`);
-    await page.keyboard.press("Control+z");
+    await page.keyboard.press("ControlOrMeta+z");
     await page.waitForTimeout(800);
     g = await geo15();
     check("Ctrl+Z hoàn tác chữ đã gõ (phần đệm không nằm trong lịch sử hoàn tác)", !g.html.includes("CHÈNW3B") && g.lineSp === 1);

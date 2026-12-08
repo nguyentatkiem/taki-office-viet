@@ -152,6 +152,16 @@ describe("mục lục và trường trộn", () => {
     expect(updateAllTocs(ed)).toBe(1);
     expect(ed.getHTML()).toContain("data-entries=\"[{&quot;level&quot;:1,&quot;text&quot;:&quot;Mục tiêu&quot;}");
   });
+  it("getHTML (dùng cho Xuất PDF/In) chứa tiêu đề và các dòng mục lục; đọc lại không nhân đôi", () => {
+    const ed = make(`<div data-toc="true" data-entries="[]"></div><h1>Mục tiêu</h1><h2>Chi tiết &amp; lịch</h2>`);
+    updateAllTocs(ed);
+    const html = ed.getHTML();
+    expect(html).toContain('<div class="dx-toc-head"><strong>Mục lục</strong></div>');
+    expect(html).toContain('<div class="dx-toc-row lvl-1">Mục tiêu</div>');
+    expect(html).toContain('<div class="dx-toc-row lvl-2">Chi tiết &amp; lịch</div>');
+    const ed2 = make(html);
+    expect(ed2.getHTML()).toBe(html);
+  });
   it("trường trộn giữ tên khi đọc/ghi HTML", () => {
     const ed = make(`<p>Kính gửi <span data-merge="Họ tên">«Họ tên»</span></p>`);
     expect(ed.getHTML()).toContain('<span data-merge="Họ tên" class="dx-merge">«Họ tên»</span>');

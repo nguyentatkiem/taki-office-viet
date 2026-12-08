@@ -2,7 +2,7 @@
 // Hộp thoại định dạng có điều kiện: thêm/sửa thanh dữ liệu và bộ biểu tượng. Dữ liệu hư cấu.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { key, newWorkbook, type CfRule } from "@taki/xlsx-gateway";
 import { CondFormatDialog } from "../src/P1Dialogs";
 
@@ -31,6 +31,48 @@ const clickText = async (text: string) => {
   });
 };
 const checkbox = (text: string) => [...document.querySelectorAll("label")].find((l) => l.textContent?.includes(text))!.querySelector("input")!;
+
+describe("CondFormatDialog — quy tắc đang soạn khi bấm Áp dụng", () => {
+  // Gỡ hộp thoại kể cả khi một test hỏng giữa chừng — tránh test sau tìm nhầm phần tử còn sót.
+  const roots: ReturnType<typeof createRoot>[] = [];
+  afterEach(async () => {
+    for (const r of roots.splice(0)) await act(async () => r.unmount());
+    document.body.innerHTML = "";
+  });
+  const mount = async (out: CfRule[][]) => {
+    const w = newWorkbook();
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const root = createRoot(el);
+    roots.push(root);
+    await act(async () => root.render(createElement(CondFormatDialog, { sheet: w.sheets[0], range: { r1: 1, c1: 10, r2: 72, c2: 10 }, onClose: () => {}, onApply: (r: CfRule[]) => out.push(r) })));
+    return root;
+  };
+  it("chọn Thanh dữ liệu rồi bấm thẳng Áp dụng (không bấm Thêm quy tắc) vẫn áp dụng quy tắc đó", async () => {
+    const out: CfRule[][] = [];
+    await mount(out);
+    await setVal('[aria-label="Quy tắc"]', "dataBar");
+    await clickText("Áp dụng");
+    expect(out[0]).toHaveLength(1);
+    expect(out[0][0]).toMatchObject({ kind: "dataBar", ref: "K2:K73" });
+  });
+  it("mở rồi bấm Áp dụng khi chưa chỉnh gì / quy tắc chưa đủ giá trị: không thêm quy tắc", async () => {
+    const out: CfRule[][] = [];
+    await mount(out);
+    await clickText("Áp dụng");
+    await setVal('[aria-label="Quy tắc"]', "gt"); // "Lớn hơn" cần giá trị — chưa nhập
+    await clickText("Áp dụng");
+    expect(out).toEqual([[], []]);
+  });
+  it("đã bấm Thêm quy tắc rồi Áp dụng: không nhân đôi quy tắc", async () => {
+    const out: CfRule[][] = [];
+    await mount(out);
+    await setVal('[aria-label="Quy tắc"]', "dataBar");
+    await clickText("Thêm quy tắc");
+    await clickText("Áp dụng");
+    expect(out[0]).toHaveLength(1);
+  });
+});
 
 describe("CondFormatDialog — thanh dữ liệu và bộ biểu tượng", () => {
   it("thêm thanh dữ liệu màu đặc, có màu số âm, trục giữa; thêm bộ 5 phần tư đảo thứ tự; sửa lại quy tắc", async () => {

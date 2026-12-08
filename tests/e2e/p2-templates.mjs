@@ -62,7 +62,7 @@ async function launch(name, policy) {
     writeFileSync(pf, JSON.stringify(policy));
     env.TAKI_POLICY_FILE = pf;
   }
-  const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+  const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
   const page = await app.firstWindow();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));

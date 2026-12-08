@@ -243,3 +243,17 @@ describe("nút Dán trên ruy-băng → bảng tạm hệ thống (qua Main)", (
     expect(m.log.changed).toBe(c0);
   });
 });
+
+describe("menu thả xuống của ribbon không bị khung ribbon cắt", () => {
+  it("menu Biểu đồ / Hình dạng / Bảng đặt position: fixed ngay dưới nút", async () => {
+    const m = await mount();
+    const ins = tab(m.el, "Chèn");
+    if (ins) await click(ins);
+    await click(btn(m.el, "Biểu đồ ▾"));
+    const menu = m.el.querySelector(".ps-menu") as HTMLElement;
+    expect(menu).toBeTruthy();
+    expect(menu.style.position).toBe("fixed");
+    expect(menu.style.top).toMatch(/^\d+px$/);
+    expect(menu.style.left).toMatch(/^\d+px$/);
+  });
+});

@@ -1,9 +1,27 @@
 import FormulaParser, { DepParser, FormulaError, type CellRef, type ParamObj, type RangeRef } from "fast-formula-parser";
+import ReferenceFunctions from "fast-formula-parser/formulas/functions/reference";
 import { parseDate, parseNumber } from "@taki/vn-tools";
 import { dateToSerial } from "./format";
 import { colIndex, colName, key, quoteSheet, typeOf, type CellModel, type CellValue, type SheetModel, type WorkbookModel } from "./model";
 
 const FE = (FormulaParser as unknown as { FormulaError: typeof FormulaError }).FormulaError ?? FormulaError;
+
+/**
+ * INDEX của thư viện trả tham chiếu ô `{ref:{row,col}}` mà không mang tên trang tính của vùng nguồn,
+ * nên `INDEX('Dữ liệu'!E2:E9;5)` gõ ở trang khác lại đọc ô của trang hiện tại. Gắn lại trang của vùng nguồn.
+ */
+type RefArg = { ref?: { sheet?: string }; refs?: Array<{ ref?: { sheet?: string } }> };
+const NEED_CONTEXT = {
+  INDEX: (ctx: unknown, ranges: unknown, ...rest: unknown[]) => {
+    const res = ReferenceFunctions.INDEX(ctx, ranges, ...rest) as { ref?: { sheet?: string; row?: number } } | undefined;
+    if (res && typeof res === "object" && res.ref && res.ref.row != null && res.ref.sheet == null) {
+      const r = ranges as RefArg | null;
+      const sheets = new Set((r?.refs ?? [r]).map((x) => x?.ref?.sheet).filter((x): x is string => !!x));
+      if (sheets.size === 1) res.ref.sheet = [...sheets][0];
+    }
+    return res;
+  },
+};
 
 /* ---------- Hàm bổ sung mà thư viện chưa có ---------- */
 
@@ -382,6 +400,7 @@ export function recalc(model: WorkbookModel): RecalcResult {
   let current: SheetModel = model.sheets[0];
   const parser = new FormulaParser({
     functions: EXTRA_FUNCTIONS,
+    functionsNeedContext: NEED_CONTEXT as never,
     onVariable,
     onCell: (ref) => {
       const s = byName(ref.sheet, current);

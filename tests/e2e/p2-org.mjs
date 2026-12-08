@@ -39,7 +39,7 @@ writeFileSync(
 
 async function launch(extraEnv) {
   const env = { ...process.env, TAKI_USER_DATA: path.join(work, `ud-${Math.random().toString(36).slice(2)}`), TAKI_MULTI_INSTANCE: "1", ...extraEnv };
-  const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox"], env });
+  const app = await electron.launch({ executablePath: require("electron"), args: [root, "--no-sandbox", "--use-mock-keychain"], env });
   const page = await app.firstWindow();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));

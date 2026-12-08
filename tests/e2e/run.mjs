@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { KEY } from "./keys.mjs";
 
 // Kiểm thử gửi đường dẫn trực tiếp (không qua hộp thoại Mở): bật móc cấp quyền — chỉ có tác dụng ở bản chưa đóng gói.
 process.env.TAKI_E2E_GRANT_ALL ??= "1";
@@ -45,7 +46,7 @@ writeFileSync(fx("đơn hàng rộng.csv"), "\uFEFF" + ["Mã đơn;Ngày đặt;
 writeFileSync(fx("hong.docx"), "day khong phai docx");
 
 const env = { ...process.env, TAKI_USER_DATA: userData, TAKI_MULTI_INSTANCE: "1", TAKI_E2E_SAVE_DIR: saveDir, ELECTRON_DISABLE_SECURITY_WARNINGS: "1" };
-const launch = () => electron.launch({ executablePath: electronBin, args: [root, "--no-sandbox"], env });
+const launch = () => electron.launch({ executablePath: electronBin, args: [root, "--no-sandbox", "--use-mock-keychain"], env });
 const openPaths = (app, paths) => app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send("taki:event", { type: "open-paths", paths: p }), paths);
 const menu = (app, command) => app.evaluate(({ BrowserWindow }, c) => BrowserWindow.getAllWindows()[0].webContents.send("taki:event", { type: "menu", command: c }), command);
 
@@ -92,7 +93,7 @@ try {
   await page.locator(".sh-tab", { hasText: "Ghi chú họp.md" }).click();
   const mdView = page.locator('section.sh-view[aria-label="Ghi chú họp.md"]');
   await mdView.locator(".cm-content").first().click();
-  await page.keyboard.press("Control+End");
+  await page.keyboard.press(KEY.docEnd);
   await page.keyboard.type("\nDòng mới gõ tiếng Việt: Đã kiểm tra.");
   await page.waitForTimeout(300);
   check("Sửa làm tab có dấu chưa lưu", (await page.locator(".sh-tab.is-active .sh-dirty").count()) === 1);
@@ -107,7 +108,7 @@ try {
   await page.locator(".sh-tab", { hasText: "Báo giá Phương Nam.docx" }).click();
   const docView = page.locator('section.sh-view[aria-label="Báo giá Phương Nam.docx"]');
   await docView.locator(".ProseMirror").first().click();
-  await page.keyboard.press("Control+Home");
+  await page.keyboard.press(KEY.docStart);
   await page.keyboard.type("Kính gửi anh Nam. ");
   await menu(app, "save-copy");
   await page.waitForTimeout(800);
@@ -194,9 +195,13 @@ try {
   await page.screenshot({ path: path.join(shots, "08-khoi-phuc.png") });
   if (rec) {
     await page.locator(".tk-modal button", { hasText: "Mở bản khôi phục" }).click();
-    await page.waitForTimeout(2500);
-    const txt = await page.locator(".cm-content").first().innerText().catch(() => "");
-    check("Bản khôi phục chứa nội dung chưa lưu", txt.includes("khôi phục"));
+    // Bản khôi phục mở trong thẻ mới, nạp không đồng bộ → chờ tới 10 giây thay vì đọc sau một khoảng cố định.
+    let txt = "";
+    for (let i = 0; i < 40 && !txt.includes("khôi phục"); i++) {
+      await page.waitForTimeout(250);
+      txt = await page.locator("section.sh-view:not([hidden]) .cm-content").first().innerText().catch(() => "");
+    }
+    check("Bản khôi phục chứa nội dung chưa lưu", txt.includes("khôi phục"), txt.slice(-120));
     check("Tệp nguồn chưa bị ghi đè bởi bản nháp", !readFileSync(fx("Ghi chú họp.md"), "utf8").includes("sẽ được khôi phục"));
   }
 } catch (e) {

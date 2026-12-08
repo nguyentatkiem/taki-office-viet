@@ -162,7 +162,7 @@ export async function convert(scope: PathScope, input: string, output: string, o
       out = enc(doc(baseName(src), renderMarkdown(text(bytes))));
       break;
     case "md->docx":
-      out = await exportDocx(renderMarkdown(text(bytes)));
+      out = await exportDocx(renderMarkdown(text(bytes), { docxMath: true }));
       break;
     case "html->docx":
       out = await exportDocx(bodyOf(sanitizeHtml(text(bytes))));

@@ -333,7 +333,7 @@ async function renderHtml(html: string, size?: { widthPt: number; heightPt: numb
     const pdf = await withTimeout(
       w.webContents.printToPDF({
         printBackground: true,
-        margins: { marginType: "none" },
+        margins: { top: 0, bottom: 0, left: 0, right: 0 },
         preferCSSPageSize: true,
         ...(size ? { pageSize: { width: size.widthPt / 72, height: size.heightPt / 72 } } : {}),
       }),
@@ -361,7 +361,7 @@ async function htmlToPdf(html: string, opts: ExportRequest["pdfOptions"] = {}): 
         printBackground: true,
         landscape: opts?.landscape ?? false,
         pageSize: (typeof opts?.pageSize === "object" ? { width: opts.pageSize.width, height: opts.pageSize.height } : opts?.pageSize) ?? "A4",
-        margins: { marginType: "none" },
+        margins: { top: 0, bottom: 0, left: 0, right: 0 },
         preferCSSPageSize: true,
         ...(hf ? { displayHeaderFooter: true, headerTemplate: hf.header || "<span></span>", footerTemplate: hf.footer || "<span></span>" } : {}),
         ...(pageRanges ? { pageRanges } : {}),

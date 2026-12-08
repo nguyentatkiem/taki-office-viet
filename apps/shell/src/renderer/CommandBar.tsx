@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { DocFormat } from "@taki/core";
 import { t } from "@taki/i18n";
@@ -64,14 +64,21 @@ export function NewMenu({ onNew, onTemplates, compact }: { onNew: (f: DocFormat)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const items = () => [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+  // Đóng menu; nếu con trỏ bàn phím đang trong menu thì trả về nút (menu nằm cuối <body> nên không trả thì focus bị mất).
+  const closeMenu = () => {
+    if (menuRef.current?.contains(document.activeElement)) btnRef.current?.focus();
+    setOpen(false);
+  };
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => {
       const target = e.target as Node;
       if (!ref.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
     };
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    const dismiss = () => setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && closeMenu();
+    const dismiss = () => closeMenu();
     window.addEventListener("mousedown", close);
     window.addEventListener("keydown", esc);
     window.addEventListener("resize", dismiss);
@@ -100,14 +107,34 @@ export function NewMenu({ onNew, onTemplates, compact }: { onNew: (f: DocFormat)
     if (top + h > window.innerHeight - margin) top = Math.max(margin, btn.top - h - 4);
     setPos({ top, left });
   }, [open]);
+  // Menu nằm cuối <body> (portal) nên Tab từ nút không tới được: khi menu đã hiện thì đưa con trỏ vào mục đầu.
+  useEffect(() => {
+    if (open && pos) items()[0]?.focus();
+  }, [open, pos]);
+  const onMenuKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const list = items();
+    const i = list.indexOf(document.activeElement as HTMLButtonElement);
+    const go = (n: number) => {
+      e.preventDefault();
+      list[(n + list.length) % list.length]?.focus();
+    };
+    if (e.key === "ArrowDown") go(i + 1);
+    else if (e.key === "ArrowUp") go(i < 0 ? -1 : i - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(-1);
+    else if (e.key === "Tab") {
+      // Tab/Shift+Tab: đi vòng trong menu thay vì rơi xuống cuối trang.
+      go(e.shiftKey ? i - 1 : i + 1);
+    }
+  };
   return (
     <div className="cb-menu-wrap" ref={ref}>
       {compact ? (
-        <button type="button" className="tb-new" aria-label="Tạo tài liệu mới" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button ref={btnRef} type="button" className="tb-new" aria-label="Tạo tài liệu mới" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
           <Icon name="plus" size={18} />
         </button>
       ) : (
-        <button type="button" className="cb-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button ref={btnRef} type="button" className="cb-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
           <Icon name="plus" size={18} />
           <span>Tạo mới</span>
           <Icon name="chevronDown" size={14} />
@@ -118,6 +145,7 @@ export function NewMenu({ onNew, onTemplates, compact }: { onNew: (f: DocFormat)
           ref={menuRef}
           className="cb-menu"
           role="menu"
+          onKeyDown={onMenuKey}
           style={{ position: "fixed", top: pos?.top ?? 0, left: pos?.left ?? 0, visibility: pos ? "visible" : "hidden" }}
         >
           {NEW_FORMATS.filter((f) => f.format !== "pdf").map((f) => (
